@@ -30,12 +30,12 @@ COMANDI = {
 }
 
 CATEGORIE = {
-    "scansione": ("Scansione", ("startscan", "stopscan", "status", "foto", "pendente")),
-    "webcam": ("Webcam", ("live", "stoplive", "snapshot", "livestatus")),
-    "statistiche": ("Statistiche", ("riepilogo", "ultima", "errori")),
-    "archivio": ("Archivio", ("catalogo", "catalogocsv", "fotocarta", "aggiornavalori")),
-    "manutenzione": ("Manutenzione", ("recupera", "sincronizza", "archiviapendente")),
-    "impostazioni": ("Impostazioni", ("azzeracontatore", "azzerascatola", "azzeracatalogo",
+    "scansione": ("📸 Scansione", ("startscan", "stopscan", "status", "foto", "pendente")),
+    "webcam": ("🎥 Webcam", ("live", "stoplive", "snapshot", "livestatus")),
+    "statistiche": ("📊 Statistiche", ("riepilogo", "ultima", "errori")),
+    "archivio": ("🗂️ Archivio", ("catalogo", "catalogocsv", "fotocarta", "aggiornavalori")),
+    "manutenzione": ("🛠️ Manutenzione", ("recupera", "sincronizza", "archiviapendente")),
+    "impostazioni": ("⚙️ Impostazioni", ("azzeracontatore", "azzerascatola", "azzeracatalogo",
                                       "azzeraconferma", "puliscichat")),
 }
 

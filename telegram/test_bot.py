@@ -390,9 +390,15 @@ class TestBot(TestCase):
         self.assertEqual(diretta.return_value.ferma.call_count, 2)
         invii = [p for metodo, p in api_chiamate if metodo == "sendMessage"]
         self.assertEqual(len(invii), 1)
+        categorie = ["📸 Scansione", "🎥 Webcam", "📊 Statistiche", "🗂️ Archivio", "🛠️ Manutenzione", "⚙️ Impostazioni"]
+        nativo, = [p for metodo, p in api_chiamate if metodo == "setMyCommands"]
+        self.assertEqual([voce["description"] for voce in nativo["commands"]], categorie)
+        self.assertEqual([riga[0]["text"] for riga in invii[0]["reply_markup"]["inline_keyboard"]], categorie)
         modifiche = [p for metodo, p in api_chiamate if metodo == "editMessageText"]
         self.assertEqual([p["message_id"] for p in modifiche], [81] * 5)
         self.assertIn("/snapshot", modifiche[0]["text"])
+        self.assertEqual([riga[0]["text"] for riga in modifiche[0]["reply_markup"]["inline_keyboard"]],
+                         ["/live", "/stoplive", "/snapshot", "/livestatus", "← Categorie"])
         self.assertEqual(modifiche[1]["reply_markup"]["inline_keyboard"][0][0]["web_app"],
                          {"url": "https://video.example.com"})
         self.assertIn("Scegli una categoria", modifiche[-1]["text"])

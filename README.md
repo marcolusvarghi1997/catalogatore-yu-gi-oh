@@ -51,7 +51,7 @@ Il terminale mostra il log. Per arrestare il programma usa `Ctrl+C`. Durante una
 
 ## Comandi Telegram
 
-Il menu nativo mostra **Scansione**, **Webcam**, **Statistiche**, **Archivio**, **Manutenzione** e **Impostazioni**. `/start` e `/help` aprono le categorie. I pulsanti aggiornano il menu nello stesso messaggio e **Categorie** riporta all’elenco. Puoi digitare direttamente qualsiasi comando, anche con i suoi parametri.
+Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**, **🗂️ Archivio**, **🛠️ Manutenzione** e **⚙️ Impostazioni**. `/start` e `/help` aprono le categorie. I pulsanti aggiornano il menu nello stesso messaggio e **Categorie** riporta all’elenco. Puoi digitare direttamente qualsiasi comando, anche con i suoi parametri.
 
 | Comando | Operazione |
 | --- | --- |
