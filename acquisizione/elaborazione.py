@@ -1,8 +1,6 @@
 """Riconosce una carta dai tre scatti già acquisiti."""
 
-from contextlib import suppress
-
-from catalogo.schema import CAMPI_RICONOSCIMENTO, campi_mancanti, da_verificare
+from catalogo.schema import campi_mancanti, da_verificare
 
 from .area import area_pixel
 from .ocr import OCRDaVerificare
@@ -31,15 +29,6 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
         dati = riconoscitore.riconosci(letture.copy())
     except OCRDaVerificare as errore:
         dati, motivo_ocr = errore.dati, str(errore)
-
-    if area_60 is not None and da_verificare(dati):
-        letture.append(riconoscitore.leggi_fotogramma(fotogrammi[60], 60))
-        with suppress(OCRDaVerificare):
-            verifica = riconoscitore.riconosci(letture.copy())
-            if (len(campi_mancanti(verifica)) < len(campi_mancanti(dati))
-                    and all(not dati.get(campo) or dati[campo] == verifica.get(campo)
-                            for campo in (*CAMPI_RICONOSCIMENTO, "Passcode"))):
-                dati, motivo_ocr = verifica, ""
 
     if da_verificare(dati):
         dettagli = [f"Campi mancanti · {', '.join(campi_mancanti(dati))}"]

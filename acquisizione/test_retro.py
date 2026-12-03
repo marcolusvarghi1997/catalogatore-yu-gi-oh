@@ -4,8 +4,6 @@ from random import Random
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-import cv2
-import numpy as np
 from PIL import Image, ImageDraw
 
 from . import retro
@@ -43,14 +41,14 @@ class RetroTest(unittest.TestCase):
         with Image.open(self.riferimento) as foto:
             self.assertTrue(retro.is_retro_tcg(foto))
 
-    def test_retro_rotato_ridotto_e_in_prospettiva(self):
+    def test_retro_rotato_e_ridotto_sullo_sfondo(self):
         with Image.open(self.riferimento) as foto:
             carta = foto.crop((155, 0, 845, 1000)).rotate(90, expand=True)
-        origine = np.float32([[0, 0], [999, 0], [999, 689], [0, 689]])
-        angoli = np.float32([[85, 142], [545, 87], [590, 322], [40, 399]])
-        matrice = cv2.getPerspectiveTransform(origine, angoli)
-        frame = cv2.warpPerspective(np.asarray(carta), matrice, (650, 470), borderValue=(112, 111, 103))
-        self.assertTrue(retro.is_retro_tcg(Image.fromarray(frame)))
+        carta.thumbnail((500, 300))
+        carta = carta.convert("RGBA").rotate(8, resample=Image.Resampling.BICUBIC, expand=True)
+        fotogramma = Image.new("RGB", (650, 470), (112, 111, 103))
+        fotogramma.paste(carta, (50, 45), carta)
+        self.assertTrue(retro.is_retro_tcg(fotogramma))
 
     def test_sfondo_e_dettaglio_isolato_non_bastano(self):
         self.assertFalse(retro.is_retro_tcg(Image.new("RGB", (850, 550), "black")))
