@@ -92,13 +92,11 @@ def chiedi_scatola():
             print(errore)
 
 
-def salva_foto(immagine, scatola, istante, codice, id_scansione, cartella=DATI / "foto"):
+def salva_foto(jpeg, scatola, istante, codice, id_scansione, cartella=DATI / "foto"):
     scatola = valida_scatola(scatola)
     id_scansione = normalizza_id_scansione(id_scansione)
     codice = re.sub(r"[^A-Z0-9-]", "", (codice or "").upper())[:16] or "ND"
     nome = f"{scatola}_{istante:%Y%m%d-%H%M%S}_{codice}_{id_scansione}.jpg"
     destinazione = cartella / scatola / nome
-    scrivi_atomico(destinazione, lambda file: immagine.convert("RGB").save(
-        file, format="JPEG", quality=90, optimize=True,
-    ))
+    scrivi_atomico(destinazione, lambda file: file.write(jpeg))
     return destinazione

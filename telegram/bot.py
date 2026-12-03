@@ -19,7 +19,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import requests
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from acquisizione.fotocamera_android import fotografa
 from archivio.file_locali import DATI, scrivi_atomico
@@ -27,7 +27,7 @@ from archivio.foto import (
     CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, accoda_foto, foto_scansione, normalizza_id_scansione, valida_scatola,
 )
 from archivio.stato import (
-    BLOCCO_SCANNER, FILE_ERRORI, FILE_STATO, PENDENTE, RICHIESTA_ARRESTO, blocco_esclusivo, scrivi_json,
+    BLOCCO_SCANNER, FILE_ERRORI, FILE_STATO, PENDENTE, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr, scrivi_json,
 )
 
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
@@ -162,6 +162,13 @@ def invia_foto(token, chat_id, nome, file, didascalia):
     )
 
 
+def invia_anteprima_archiviata(token, chat_id, nome, file, didascalia):
+    with Image.open(file) as foto, BytesIO() as anteprima:
+        ImageOps.exif_transpose(foto).convert("RGB").save(anteprima, format="JPEG", quality=90)
+        anteprima.seek(0)
+        return invia_foto(token, chat_id, nome, anteprima, didascalia)
+
+
 def invia_foto_carta(token, chat_id, identificativo):
     try:
         identificativo = normalizza_id_scansione(identificativo or "")
@@ -172,7 +179,7 @@ def invia_foto_carta(token, chat_id, identificativo):
         return messaggio("Foto carta", f"Nessun JPEG trovato per l’ID {identificativo}.")
     didascalia = messaggio("Foto carta", f"ID scansione · {identificativo}", limite=1024)
     with foto.open("rb") as file:
-        risposta = invia_foto(token, chat_id, foto.name, file, didascalia)
+        risposta = invia_anteprima_archiviata(token, chat_id, foto.name, file, didascalia)
     risposta.raise_for_status()
     if not risposta.json().get("ok"):
         raise OSError("Telegram ha rifiutato la foto.")
@@ -214,12 +221,13 @@ def inoltra_foto(token, chat_id):
                                ISTRUZIONI_CORREZIONE if esito in {"ND", "RETRO"} else "",
                                limita_testo(motivo, 760), limite=1024)
         try:
-            file = foto.open("rb")
+            with foto.open("rb") as file:
+                risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia)
+        except requests.RequestException:
+            raise
         except OSError as errore:
             registra_problema(f"Foto in coda non accessibile · {nome}", errore)
             continue
-        with file:
-            risposta = invia_foto(token, chat_id, nome, file, didascalia)
         if risposta.status_code in {400, 413}:
             try:
                 dati = risposta.json()
@@ -265,6 +273,8 @@ def formatta_stato(stato, riepilogo=False, componenti=""):
     contesto = f"Scatola · {stato.get('scatola', '—')}\n{etichetta} · {fase}"
     progresso = f"{carte}/{totale}" if totale else str(carte)
     righe = [f"Carte elaborate · {progresso}", f"Tempo trascorso · {timedelta(seconds=secondi)}"]
+    if in_coda := stato.get("coda_ocr"):
+        righe.insert(1, f"Carte in coda OCR · {in_coda}")
     if carte_sessione and secondi:
         righe.append(f"Media · {secondi / carte_sessione:.1f} s/carta · {60 * carte_sessione / secondi:.1f} carte/min")
         if not riepilogo and totale:
@@ -505,13 +515,16 @@ def risposta_comando(comando):
         return messaggio("Ultima carta", "\n".join(dettagli))
     if comando == "pendente":
         dati = leggi_json(PENDENTE)
-        if not dati:
+        in_coda = lavori_ocr(PENDENTE)
+        if not dati and not in_coda:
             return messaggio("Scansione pendente", "Nessuna scansione pendente.")
         campi = {"id": "ID scansione", "scatola": "Scatola", "fase": "Fase", "destinazione": "Destinazione",
                  "foto": "Foto", "foto_recupero": "Foto di recupero", "motivo_verifica": "Verifica OCR"}
         dettagli = [f"{nome} · {dati[campo]}" for campo, nome in campi.items() if dati.get(campo)]
         if (successiva := dati.get("successiva")) and successiva.get("fase") != "nessuna carta":
             dettagli.append(f"Carta successiva · {successiva['fase']}. Controlla la piattaforma prima di ripartire.")
+        if in_coda:
+            dettagli.append(f"Carte in coda OCR · {len(in_coda)}. Riprendono al prossimo avvio della scansione.")
         return messaggio("Scansione pendente", "\n".join(dettagli) or "Dettagli della scansione non disponibili.")
     if comando == "errori":
         return errori_recenti()

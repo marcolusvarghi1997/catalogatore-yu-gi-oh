@@ -39,6 +39,7 @@ public final class Scatto extends Activity {
     private CameraCaptureSession sessione;
     private CaptureRequest richiestaFoto;
     private int apertura;
+    private int fotogrammi;
     private boolean richiesto;
     private boolean permessoInCorso;
     private final Runnable scadenza = () -> errore("Tempo di scatto scaduto.");
@@ -75,6 +76,7 @@ public final class Scatto extends Activity {
             return;
         }
         destinazione = file;
+        fotogrammi = 0;
         handler.postDelayed(scadenza, 12000);
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             if (sessione == null) {
@@ -239,13 +241,10 @@ public final class Scatto extends Activity {
                     imposta3A(preview, autofocus);
                     impostaZoom(preview, false);
                     sessione.setRepeatingRequest(preview.build(), new CameraCaptureSession.CaptureCallback() {
-                        private int fotogrammi;
-
                         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r,
                                                                  TotalCaptureResult dati) {
-                            if (s != sessione) return;
-                            if (fotogrammi < 4) fotogrammi++;
-                            if (destinazione == null || richiesto || fotogrammi < 4) return;
+                            if (s != sessione || destinazione == null || richiesto) return;
+                            if (fotogrammi < 4 && ++fotogrammi < 4) return;
                             Integer af = dati.get(CaptureResult.CONTROL_AF_STATE);
                             Integer ae = dati.get(CaptureResult.CONTROL_AE_STATE);
                             boolean fuoco = !autofocus || af == null

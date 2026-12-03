@@ -1,31 +1,28 @@
 """Ciclo del catalogatore, richiamabile da Python."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, suppress
 from datetime import datetime
+from queue import SimpleQueue
 from time import monotonic
 from uuid import uuid4
 
 from acquisizione.area import AREA_60, area_pixel, leggi_area
 from acquisizione.fotocamera_android import fotografa
-from acquisizione.ocr import OCRDaVerificare, Riconoscitore, cataloghi_predefiniti, ruota_foto
-from acquisizione.prospettiva import ritaglia_carta
-from acquisizione.riferimenti import allinea_riferimenti, leggi_riferimenti
+from acquisizione.ocr import Riconoscitore, cataloghi_predefiniti
+from acquisizione.retro import piattaforma_vuota
 from archivio.file_locali import scrivi_atomico
-from archivio.foto import (
-    LIMITE_SCANSIONI, MOTIVO_FOTO_RECUPERO, salva_foto, salva_progressivo, valida_scatola,
-)
+from archivio.foto import LIMITE_SCANSIONI, salva_progressivo, valida_scatola
 from archivio.stato import (
     BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
-    blocco_esclusivo, pubblica_stato, registra_errore, scrivi_json,
+    blocco_esclusivo, lavori_ocr, pubblica_stato, registra_errore, scrivi_json,
 )
 from catalogo.google_sheets import CatalogoGoogle
 from catalogo.locale import FILE_CATALOGO, CatalogoLocale
-from catalogo.schema import campi_mancanti, da_verificare
 from catalogo.sincronizzazione import CatalogoSincronizzato
+from elabora_scansioni import elabora_coda, elabora_scansione, salva_lavoro
 from esp32 import protocollo
 from esp32.windows import arresta, porta_esp32
-from acquisizione.retro import is_retro_tcg, piattaforma_vuota
 
 
 def valida_parametri(totale):
@@ -163,8 +160,10 @@ class CollegamentoWindows(protocollo.Collegamento):
         return riga
 
 
-def scarica_carta(collegamento, ir_active):
+def scarica_carta(collegamento, ir_active, avviato=None):
     collegamento.invia("EJECT")
+    if avviato is not None:
+        avviato()
     try:
         durata = 2 * protocollo.TEMPO_SERVO + protocollo.TEMPO_APERTURA + protocollo.tempo_massimo_recupero()
         collegamento.attendi("DONE", durata + 3)
@@ -180,23 +179,6 @@ def scarica_carta(collegamento, ir_active):
                                     "Usa /recupera per un nuovo ciclo.") from errore
     protocollo.conferma_ir_libero(collegamento, ir_active)
     collegamento.concluso_recupero()
-
-
-def attendi_lavoro(esecutore, collegamento, scadenza, funzione, *argomenti):
-    if monotonic() >= scadenza:
-        raise TimeoutError("Tempo scaduto durante foto, OCR o catalogazione.")
-    return attendi_risultato(esecutore.submit(funzione, *argomenti), collegamento, scadenza)
-
-
-def attendi_risultato(risultato, collegamento, scadenza):
-    while not risultato.done():
-        if monotonic() >= scadenza:
-            raise TimeoutError("Tempo scaduto durante foto, OCR o catalogazione.")
-        collegamento.verifica_collegamento()
-    if monotonic() >= scadenza:
-        raise TimeoutError("Tempo scaduto durante foto, OCR o catalogazione.")
-    collegamento.verifica_collegamento()
-    return risultato.result()
 
 
 def nuova_carta(sessione, foglio, ir_active, locale):
@@ -229,58 +211,22 @@ def carica_carta(collegamento, sessione, pendente):
     return True
 
 
-def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
-              ir_active, locale, segnala, area_60=None, riferimento=None, foto_da_verificare=None,
-              pendente_caricato=None, anticipa=None):
+def scansione(collegamento, sessione, coda, foglio, *, ir_active, locale, segnala, area_60=None):
     inizio = monotonic()
-    pendente = pendente_caricato
-    if pendente is None:
-        pendente = nuova_carta(sessione, foglio, ir_active, locale)
-        scrivi_json(PENDENTE, pendente)
-        if not carica_carta(collegamento, sessione, pendente):
-            PENDENTE.unlink()
-            return False
+    pendente = nuova_carta(sessione, foglio, ir_active, locale)
     scrivi_json(PENDENTE, pendente)
-    recupero = None
-    with suppress(FileNotFoundError):
-        recupero = FOTO_DOPO_RECUPERO.stat().st_mtime_ns
-    identificativo = pendente["id"]
-    scatola = pendente["scatola"]
-    istante = datetime.fromisoformat(pendente["data"])
-
-    def lavoro(funzione, *argomenti):
-        return attendi_lavoro(esecutore, collegamento, scadenza, funzione, *argomenti)
-
+    if not carica_carta(collegamento, sessione, pendente):
+        PENDENTE.unlink()
+        return False
+    scrivi_json(PENDENTE, pendente)
+    dopo_recupero = FOTO_DOPO_RECUPERO.exists()
+    angolo_foto = protocollo.ANGOLI_SCATTO[1]
+    fotogrammi = {}
     tentativi_falliti = []
 
     def segnala_tentativo(messaggio):
         segnala(messaggio)
         tentativi_falliti.append(messaggio)
-
-    letture = []
-    foto_scelta = None
-    foto_carta = None
-    bordo = None
-    retro = False
-    scaricata = False
-    errore_movimento = None
-    successiva = None
-    foto_recupero = None
-    motivo_ocr = ""
-    angolo_foto = protocollo.ANGOLI_SCATTO[1]
-
-    def foto_orientata():
-        foto = foto_carta if foto_carta is not None else foto_scelta
-        if bordo is not None:
-            return ruota_foto(foto, 90)
-        if retro:
-            return foto
-        rotazioni = {lettura["rotazione"] for lettura in letture if lettura.get("rotazione") is not None}
-        a_60 = [lettura["rotazione"] for lettura in letture if lettura["angolo"] == angolo_foto
-                and lettura.get("rotazione") is not None]
-        if a_60:
-            return ruota_foto(foto, a_60[-1])
-        return ruota_foto(foto, rotazioni.pop()) if len(rotazioni) == 1 else foto
 
     for angolo in protocollo.ANGOLI_SCATTO:
         if angolo != protocollo.ANGOLO_MIN:
@@ -288,174 +234,41 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
             segnala(f"Nuova foto a {angolo}°.")
             collegamento.invia(f"RETAKE {angolo}")
             collegamento.attendi("RETAKE_READY", protocollo.TEMPO_SERVO + 2)
-        scadenza = monotonic() + protocollo.TIMEOUT_ACQUISIZIONE_E_SALVATAGGIO
         sessione.aggiorna(fase=f"fotografia a {angolo}°", angolo=angolo)
         immagine = fotografa(collegamento.verifica_collegamento, segnala_tentativo)
-        if angolo == angolo_foto:
-            allineata, bordo = lavoro(allinea_riferimenti, immagine, riferimento)
-            area = area_pixel(area_60, allineata.size) if area_60 is not None else None
-            foto_scelta = allineata.crop(area) if area is not None else allineata
-            if area_60 is not None and piattaforma_vuota(foto_scelta):
+        if tentativi_falliti:
+            registra_errore("fotocamera ripresa", "\n".join(tentativi_falliti))
+            tentativi_falliti.clear()
+        if angolo == angolo_foto and area_60 is not None:
+            ritaglio = immagine.crop(area_pixel(area_60, immagine.size))
+            if piattaforma_vuota(ritaglio):
                 sessione.aggiorna(fase="scarico a vuoto")
                 scarica_carta(collegamento, ir_active)
                 PENDENTE.unlink()
                 segnala("Piattaforma vuota a 60°. Riprendo la ricerca della carta.")
                 return None
-            sessione.aggiorna(fase="rilevamento bordi a 60°")
-            if bordo is not None and area is not None:
-                bordo = bordo - area[:2]
-            foto_carta = lavoro(ritaglia_carta, foto_scelta, area is not None, bordo)
-        dopo_foto = monotonic() + protocollo.PAUSA_FOTO
-        if tentativi_falliti:
-            registra_errore("fotocamera ripresa", "\n".join(tentativi_falliti))
-            tentativi_falliti.clear()
-        sessione.aggiorna(fase=f"verifica visiva del retro a {angolo}°")
-        ritaglio = foto_scelta if angolo == angolo_foto else immagine
-        retro = retro or lavoro(is_retro_tcg, ritaglio)
-        if retro:
-            if foto_scelta is None:
-                continue
-            dati = {
-                "Esito riconoscimento": "Carta capovolta",
-                "Fonte riconoscimento": "Riconoscimento visivo del retro",
-            }
-            break
-        sessione.aggiorna(fase=f"riconoscimento OCR a {angolo}°")
-        lettura_in_corso = None
-        if angolo == protocollo.ANGOLI_SCATTO[-1] and anticipa is not None and anticipa():
-            lettura_in_corso = esecutore.submit(riconoscitore.leggi_fotogramma, immagine, angolo)
-            foto_recupero = PENDENTE.with_name(f"foto_recupero_{identificativo}.jpg")
-            scrivi_atomico(foto_recupero, lambda file: foto_orientata().save(file, format="JPEG", quality=90))
-            pendente["foto_recupero"] = foto_recupero.name
-            scrivi_json(PENDENTE, pendente)
-            sessione.riserva_id()
-            try:
-                sessione.aggiorna(fase="scarico della carta")
-                while monotonic() < dopo_foto:
-                    collegamento.verifica_collegamento()
-                scarica_carta(collegamento, ir_active)
-                scaricata = True
-                pendente["fase"] = "carta scaricata, OCR in corso"
-                if anticipa():
-                    successiva = nuova_carta(sessione, foglio, ir_active, locale)
-                    pendente["successiva"] = successiva
-                    scrivi_json(PENDENTE, pendente)
-                    carica_carta(collegamento, sessione, successiva)
-                scrivi_json(PENDENTE, pendente)
-            except (OSError, protocollo.ErroreESP32) as errore:
-                errore_movimento = errore
-            scadenza = monotonic() + protocollo.TIMEOUT_ACQUISIZIONE_E_SALVATAGGIO
-            sessione.aggiorna(fase=f"riconoscimento OCR a {angolo}°")
-        try:
-            lettura = (attendi_risultato(lettura_in_corso, collegamento, scadenza) if lettura_in_corso is not None
-                       else lavoro(riconoscitore.leggi_fotogramma, immagine, angolo))
-            letture.append(lettura)
-            dati = lavoro(riconoscitore.riconosci, letture.copy())
-            motivo_ocr = ""
-        except OCRDaVerificare as errore:
-            dati = errore.dati
-            motivo_ocr = str(errore)
-        except ValueError as errore:
-            if foto_scelta is not None and foto_recupero is None:
-                sessione.riserva_id()
-                foto = lavoro(salva_foto, foto_orientata(), scatola, istante, "ND", identificativo)
-                pendente["foto"] = foto.name
-            scrivi_json(PENDENTE, dict(pendente, fase="riconoscimento da verificare", ocr=letture))
-            raise
-    if not retro and (da_verificare(dati) or (bordo is None and foto_carta is not None and not any(
-            lettura["angolo"] == angolo_foto and lettura.get("rotazione") is not None for lettura in letture))):
-        ritaglio = foto_carta if foto_carta is not None else foto_scelta if area_60 is not None else None
-    else:
-        ritaglio = None
-    if ritaglio is not None:
-        lettura = lavoro(riconoscitore.leggi_fotogramma, ritaglio, angolo_foto)
-        letture.append(dict(lettura, zona="bordi carta" if foto_carta is not None else "ritaglio calibrato"))
-        with suppress(OCRDaVerificare):
-            verifica = lavoro(riconoscitore.riconosci, letture)
-            if (len(campi_mancanti(verifica)) < len(campi_mancanti(dati))
-                    and all(not dati.get(campo) or dati[campo] == verifica.get(campo)
-                            for campo in ("Nome carta", "Codice set", "Passcode"))):
-                dati = verifica
-                motivo_ocr = ""
-    dati = dati.copy()
-    da_compilare = not retro and da_verificare(dati)
-    if da_compilare:
-        mancanti = campi_mancanti(dati)
-        dettagli = [f"Campi mancanti · {', '.join(mancanti)}"]
-        if motivo_ocr:
-            dettagli.append(motivo_ocr)
-        elif dati.get("Nome carta") and not dati.get("Codice set"):
-            dettagli.append(f"Nome riconosciuto · {dati['Nome carta']}")
-            if dati.get("Codice set OCR"):
-                dettagli.append("Il codice letto non corrisponde con certezza a una stampa.")
-            else:
-                dettagli.append("L’OCR non ha letto un codice set utilizzabile.")
-        if dati.get("Codice set OCR") and not dati.get("Codice set"):
-            dettagli.append(f"Codice letto dalla fotocamera · {dati['Codice set OCR']}")
-        motivo_ocr = "\n".join(dettagli)
-        pendente["motivo_verifica"] = motivo_ocr
-        pendente["ocr"] = letture
-    codice_foto = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
-    if foto_recupero is None:
-        sessione.riserva_id()
-    foto = lavoro(salva_foto, foto_orientata(), scatola, istante, codice_foto, identificativo)
-    if recupero is not None:
-        motivo_ocr = "\n".join(filter(None, (MOTIVO_FOTO_RECUPERO, motivo_ocr)))
-        pendente["motivo_foto"] = motivo_ocr
-    dati["ID scansione"] = identificativo
-    dati.update({"Data e ora": istante.isoformat(timespec="seconds"), "Scatola": scatola,
-                 "File foto": foto.name, "Durata (s)": round(monotonic() - inizio, 2)})
-    pendente.update(foto=foto.name, riga=dati, fase="salvataggio in corso")
-    pendente.pop("foto_recupero", None)
+        fotogrammi[angolo] = immagine.info["jpeg_originale"]
+
+    dopo_foto = monotonic() + protocollo.PAUSA_FOTO
+    pendente.update(fase="scarico della carta", angolo_foto=angolo_foto, dopo_recupero=dopo_recupero,
+                    durata=round(monotonic() - inizio, 2))
+    lavoro = salva_lavoro(PENDENTE, pendente, fotogrammi)
+    sessione.riserva_id()
+    pendente["lavoro_ocr"] = lavoro.name
     scrivi_json(PENDENTE, pendente)
-    if foto_recupero is not None:
-        with suppress(OSError):
-            foto_recupero.unlink()
-    sessione.aggiorna(fase=f"salvataggio {pendente['destinazione']}")
-    lavoro(foglio.registra, dati)
-    scrivi_json(PENDENTE, dict(pendente, fase="salvataggio e scarico confermati" if scaricata
-                              else "salvataggio confermato, scarico in attesa"))
-
-    def accoda():
-        try:
-            foto_da_verificare(foto.name, motivo_ocr)
-            return True
-        except Exception as errore:
-            with suppress(OSError):
-                registra_errore("coda foto", f"{foto.name}: {type(errore).__name__}: {errore}")
-            return False
-
-    if recupero is not None and foto_da_verificare is not None and accoda():
-        with suppress(FileNotFoundError):
-            if FOTO_DOPO_RECUPERO.stat().st_mtime_ns == recupero:
-                FOTO_DOPO_RECUPERO.unlink()
-    if errore_movimento is not None:
-        raise errore_movimento
-    if not scaricata:
-        sessione.aggiorna(fase="scarico della carta")
-        while monotonic() < dopo_foto:
-            collegamento.verifica_collegamento()
+    if dopo_recupero:
+        FOTO_DOPO_RECUPERO.unlink(missing_ok=True)
+    sessione.aggiorna(fase="scarico della carta")
+    while monotonic() < dopo_foto:
         collegamento.verifica_collegamento()
-        scarica_carta(collegamento, ir_active)
-    ultima = dati.get("Nome carta") or f"{dati.get('Esito riconoscimento', 'Da compilare')} ({identificativo})"
-    sessione.aggiorna(carte=sessione.dati["carte"] + 1, ultima_carta=ultima,
-                      ultima_foto=foto.name, ultimo_id=identificativo, angolo_foto=angolo_foto)
-    sessione.lcd()
-    if recupero is None and (da_compilare or retro) and foto_da_verificare is not None:
-        accoda()
-    if successiva is not None and successiva["fase"] != "nessuna carta":
-        scrivi_json(PENDENTE, successiva)
-    else:
-        PENDENTE.unlink()
-    esito = "da compilare · " if da_compilare and dati.get("Nome carta") else ""
-    segnala(f"{scatola} · {ultima} · foto salvata a {angolo_foto}° · {esito}{sessione.dati['carte']} scaricate")
-    return successiva if successiva is not None else True
+    scarica_carta(collegamento, ir_active, avviato=lambda: coda.put(lavoro))
+    PENDENTE.unlink()
+    return True
 
 
 def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnala,
            arresto_richiesto, pronto=None, foto_da_verificare=None, avviso_recupero=None):
     area_60 = leggi_area(AREA_60)
-    riferimento = leggi_riferimenti()
     catalogo_locale = CatalogoLocale(FILE_CATALOGO)
     if locale:
         catalogo_locale.verifica_intestazioni()
@@ -466,6 +279,15 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
         sessione.aggiorna(fase="sincronizzazione catalogo")
         foglio.sincronizza()
         sessione.aggiorna(foglio="sincronizzato all’avvio")
+    riconoscitore = None
+    sospese = lavori_ocr(PENDENTE)
+    if sospese:
+        sessione.aggiorna(fase="ripresa OCR", coda_ocr=len(sospese))
+        riconoscitore = Riconoscitore(catalogo or cataloghi_predefiniti())
+        for numero, lavoro in enumerate(sospese, 1):
+            dati, _ = elabora_scansione(lavoro, riconoscitore, foglio, area_60, foto_da_verificare)
+            sessione.aggiorna(coda_ocr=len(sospese) - numero)
+            segnala(f"Scansione {dati['ID scansione']} recuperata dall’OCR in coda.")
     iniziali, sessione.progressivo = catalogo_locale.stato_scatola(sessione.dati["scatola"])
     sessione.aggiorna(carte=iniziali, carte_iniziali=iniziali)
     sessione.lcd()
@@ -473,8 +295,24 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
     if totale is not None and iniziali >= totale:
         sessione.aggiorna(motivo_fine="totale_raggiunto")
         return 0
-    riconoscitore = Riconoscitore(catalogo or cataloghi_predefiniti())
-    sessione.aggiorna(ocr="caricato")
+    if riconoscitore is None:
+        riconoscitore = Riconoscitore(catalogo or cataloghi_predefiniti())
+    sessione.aggiorna(ocr="caricato", coda_ocr=0)
+    coda = SimpleQueue()
+    risultati = SimpleQueue()
+    scaricate = iniziali
+
+    def pubblica_risultati():
+        while not risultati.empty():
+            dati, angolo = risultati.get_nowait()
+            id_ = dati["ID scansione"]
+            ultima = dati.get("Nome carta") or f"{dati.get('Esito riconoscimento', 'Da compilare')} ({id_})"
+            carte = sessione.dati["carte"] + 1
+            sessione.aggiorna(carte=carte, coda_ocr=max(0, scaricate - carte), ultima_carta=ultima,
+                              ultima_foto=dati["File foto"], ultimo_id=id_, angolo_foto=angolo)
+            sessione.lcd()
+            segnala(f"{sessione.dati['scatola']} · {ultima} · foto salvata a {angolo}° · {carte} catalogate")
+
     with ThreadPoolExecutor(max_workers=1) as esecutore, protocollo.apri_porta(porta_seriale) as porta:
         porta.reset_input_buffer()
         collegamento = CollegamentoWindows(porta, sessione, avviso_recupero)
@@ -482,6 +320,8 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
         sessione.aggiorna(esp32=[stato, ir], porta_esp32=porta_seriale)
         if stato != "IDLE":
             raise protocollo.ErroreESP32(f"ESP32 in stato {stato}. Verifica il ciclo in corso.")
+        esito = 0
+        ocr = None
         try:
             if arresto_richiesto():
                 return 0
@@ -492,30 +332,39 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
             protocollo.configura_esp32(collegamento, ir_active)
             if pronto is not None and not arresto_richiesto():
                 pronto()
+            ocr = esecutore.submit(elabora_coda, coda, risultati, riconoscitore, foglio, area_60, foto_da_verificare)
             vuote = 0
-            caricata = None
-            while caricata is not None or not arresto_richiesto():
-                altre = not once and (totale is None or sessione.dati["carte"] + 1 < totale)
-                esito = scansione(collegamento, sessione, esecutore, riconoscitore, foglio,
-                                  ir_active=ir_active, locale=locale, segnala=segnala, area_60=area_60,
-                                  riferimento=riferimento,
-                                  foto_da_verificare=foto_da_verificare, pendente_caricato=caricata,
-                                  anticipa=(lambda: not arresto_richiesto() and sessione.progressivo < LIMITE_SCANSIONI)
-                                  if altre else None)
-                caricata = esito if isinstance(esito, dict) else None
-                if esito is None:
+            while not arresto_richiesto():
+                pubblica_risultati()
+                if ocr.done():
+                    ocr.result()
+                acquisita = scansione(collegamento, sessione, coda, foglio, ir_active=ir_active,
+                                      locale=locale, segnala=segnala, area_60=area_60)
+                if acquisita is None:
                     vuote += 1
                     if vuote >= 3:
                         raise protocollo.ErroreESP32("Tre rilevamenti IR consecutivi con piattaforma vuota.")
                     continue
                 vuote = 0
-                if not esito or (caricata is not None and caricata["fase"] == "nessuna carta"):
+                if not acquisita:
                     segnala("Nessuna altra carta rilevata.")
                     sessione.aggiorna(motivo_fine="timeout_carta")
-                    return int(once)
-                if once or (totale is not None and sessione.dati["carte"] >= totale):
+                    esito = int(once)
+                    break
+                scaricate += 1
+                sessione.aggiorna(coda_ocr=scaricate - sessione.dati["carte"])
+                if once or (totale is not None and scaricate >= totale):
                     sessione.aggiorna(motivo_fine="totale_raggiunto")
-                    return 0
-            return 0
+                    break
         finally:
             arresta(collegamento)
+            coda.put(None)
+        if ocr is not None:
+            sessione.aggiorna(fase="completamento OCR")
+            while not ocr.done():
+                wait((ocr,), timeout=.25)
+                pubblica_risultati()
+                sessione.aggiorna()
+            pubblica_risultati()
+            ocr.result()
+        return esito

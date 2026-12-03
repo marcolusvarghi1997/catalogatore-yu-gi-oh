@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 import requests
 
 from archivio.foto import CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, valida_scatola
-from archivio.stato import PENDENTE, blocco_esclusivo, scrivi_json
+from archivio.stato import CARTELLA_OCR, PENDENTE, blocco_esclusivo, lavori_ocr, scrivi_json
 
 from .cardmarket import quotazioni_euro
 from .google_sheets import CatalogoGoogle
@@ -41,9 +41,12 @@ def reset_catalogo(scatola=None):
 def _reset_catalogo(locale, scatola):
     dati = locale.percorso.parent
     foto, coda = dati / "foto", dati / CARTELLA_CODA_FOTO.name
+    ocr = dati / CARTELLA_OCR
     bersaglio_foto = foto / scatola if scatola is not None else foto
-    if any(cartella.resolve() != cartella for cartella in (foto, coda, bersaglio_foto)):
+    if any(cartella.resolve() != cartella for cartella in (foto, coda, ocr, bersaglio_foto)):
         raise ValueError("L’archivio foto contiene un percorso reindirizzato.")
+    if scatola is not None and lavori_ocr(dati / PENDENTE.name):
+        raise ValueError("Ci sono scansioni in attesa di OCR. Riprendile prima di azzerare una scatola.")
     azzeramento = leggi_azzeramento(RESET_IN_CORSO)
     if azzeramento is not None and azzeramento.get("scatola") != scatola:
         precedente = azzeramento.get("scatola")
@@ -83,7 +86,7 @@ def _reset_catalogo(locale, scatola):
             if da_csv:
                 locale.scrivi({id_: riga for id_, riga in locali.items() if id_ not in da_csv})
             locale.cancella_azzeramento_scatola(scatola)
-        cartelle = (foto, coda) if scatola is None else (bersaglio_foto,)
+        cartelle = (foto, coda, ocr) if scatola is None else (bersaglio_foto,)
         for cartella in cartelle:
             with suppress(FileNotFoundError):
                 rmtree(cartella)

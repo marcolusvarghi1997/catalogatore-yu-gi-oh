@@ -13,8 +13,13 @@ FILE_ERRORI = DATI / "errori_scanner.jsonl"
 BLOCCO_SCANNER = DATI / "scanner.lock"
 RICHIESTA_ARRESTO = DATI / "arresto_scanner.txt"
 PENDENTE = DATI / "scansione_pendente.json"
+CARTELLA_OCR = "ocr_pendente"
 COUNT_FILE = DATI / "conteggio.txt"
 FOTO_DOPO_RECUPERO = DATI / "foto_dopo_recupero_ir"
+
+
+def lavori_ocr(pendente):
+    return sorted(pendente.with_name(CARTELLA_OCR).glob("*.zip"))
 
 
 @contextmanager

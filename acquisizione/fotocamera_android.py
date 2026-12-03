@@ -45,6 +45,7 @@ def _leggi_jpeg(dati):
     minimo, massimo = foto.resize((64, 48), Image.Resampling.BOX).convert("L").getextrema()
     if massimo - minimo < 8:
         raise OSError("Scatto buio o uniforme.")
+    foto.info["jpeg_originale"] = dati
     return foto
 
 

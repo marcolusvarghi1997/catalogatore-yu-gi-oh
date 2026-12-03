@@ -9,7 +9,7 @@ from archivio.file_locali import DATI, scrivi_atomico
 from archivio.foto import leggi_progressivo
 from archivio.stato import blocco_esclusivo, scrivi_json
 
-from .schema import COLONNE, leggi_catalogo, riga_da_dati
+from .schema import COLONNE, COLONNE_VALORE, leggi_catalogo, riga_da_dati, verifica_uguaglianza
 
 
 RESET_IN_CORSO = DATI / "azzera_catalogo.json"
@@ -97,11 +97,14 @@ class CatalogoLocale:
         scrittore.writerows(catalogo.values())
         scrivi_atomico(self.percorso, lambda file: file.write(testo.getvalue().encode("utf-8-sig")))
 
-    def registra(self, dati):
+    def registra(self, dati, *, consenti_esistente=False):
         riga = riga_da_dati(dati)
         with self.transazione():
             _, catalogo = self.leggi()
             if riga[0] in catalogo:
+                if consenti_esistente:
+                    verifica_uguaglianza(riga, catalogo[riga[0]], consenti_completamento=True, ignora=COLONNE_VALORE)
+                    return list(catalogo).index(riga[0]) + 2, catalogo[riga[0]]
                 raise ValueError("Scansione già registrata nel CSV locale.")
             catalogo[riga[0]] = riga
             self.scrivi(catalogo)

@@ -21,6 +21,14 @@ from minimonitor import counter
 from telegram import bot
 
 
+def jpeg_di_prova():
+    with io.BytesIO() as file:
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (40, 30), "green").save(file, format="JPEG", quality=100, exif=exif)
+        return file.getvalue()
+
+
 def ricerca_prezzi_lenta(avviata, riprendi, invio, preventivi):
     def aggiorna_valori(cache):
         cache["pid"] = os.getpid()
@@ -51,7 +59,7 @@ class TestBot(TestCase):
         foto.mkdir(parents=True)
         nomi = ("SCT01_20261202-100000_ND_aaaaaaaaaaaa.jpg", "SCT01_20261202-100001_ND_bbbbbbbbbbbb.jpg")
         for nome in nomi:
-            (foto / nome).write_bytes(b"JPEG")
+            (foto / nome).write_bytes(jpeg_di_prova())
             bot.accoda_foto(nome, "Campi mancanti · Codice set\nL’OCR non ha letto il codice.")
         rifiuto = requests.Response()
         rifiuto.status_code = 400
@@ -87,7 +95,7 @@ class TestBot(TestCase):
     def test_foto_retro_ha_didascalia_carta_capovolta(self):
         foto = self.dati / "foto" / "SCT01" / "SCT01_20261202-100000_RETRO_aaaaaaaaaaaa.jpg"
         foto.parent.mkdir(parents=True)
-        foto.write_bytes(b"JPEG")
+        foto.write_bytes(jpeg_di_prova())
         bot.accoda_foto(foto.name)
 
         with patch.object(bot, "invia_foto", return_value=Mock(status_code=200)) as invia:
@@ -101,7 +109,7 @@ class TestBot(TestCase):
         from archivio.foto import MOTIVO_FOTO_RECUPERO, salva_foto
 
         archivio = self.dati / "foto"
-        foto = salva_foto(Image.new("RGB", (40, 30)), "SCT01", datetime(2026, 12, 3), "LOB-EN001", "12", archivio)
+        foto = salva_foto(jpeg_di_prova(), "SCT01", datetime(2026, 12, 3), "LOB-EN001", "12", archivio)
         bot.accoda_foto(foto.name, MOTIVO_FOTO_RECUPERO)
         self.assertEqual(foto.name, "SCT01_20261203-000000_LOB-EN001_000012.jpg")
         self.assertEqual(bot.foto_scansione("12", archivio), foto)
@@ -231,7 +239,7 @@ class TestBot(TestCase):
         foto = self.dati / "foto" / "SCT01"
         foto.mkdir(parents=True)
         nome = "SCT01_20261202-100000_ND_aaaaaaaaaaaa.jpg"
-        (foto / nome).write_bytes(b"JPEG")
+        (foto / nome).write_bytes(jpeg_di_prova())
         bot.accoda_foto(nome)
         for codice, descrizione in ((429, "Too Many Requests"), (503, "Service Unavailable"), (400, "chat not found")):
             with self.subTest(codice=codice):
@@ -834,7 +842,8 @@ class TestBot(TestCase):
         from datetime import datetime
 
         identificativo = "abc123def456"
-        foto = salva_foto(Image.new("RGB", (40, 30), "green"), "boX7a", datetime(2026, 12, 3),
+        originale = jpeg_di_prova()
+        foto = salva_foto(originale, "boX7a", datetime(2026, 12, 3),
                           "RETRO", identificativo, self.dati)
         self.assertEqual(foto.parent.name, "BOX7A")
         self.assertEqual(foto_scansione(identificativo.upper(), self.dati), foto)
@@ -855,7 +864,11 @@ class TestBot(TestCase):
             self.assertIsNone(bot.invia_foto_carta("token-finto", 123, identificativo))
             self.assertIn("Nessun JPEG", bot.invia_foto_carta("token-finto", 123, "123456789abc"))
             self.assertIn("12 caratteri", bot.invia_foto_carta("token-finto", 123, ".."))
-        self.assertEqual(jpeg_inviati, [foto.read_bytes()])
+        self.assertEqual(foto.read_bytes(), originale)
+        self.assertEqual(len(jpeg_inviati), 1)
+        with Image.open(io.BytesIO(jpeg_inviati[0])) as anteprima:
+            self.assertEqual(anteprima.size, (30, 40))
+            self.assertFalse(anteprima.getexif())
 
     def test_prezzi_incrementali_ogni_minuto_e_rinnovo_dopo_dodici_ore(self):
         with patch.object(bot, "monotonic", return_value=0) as ora, patch.object(bot, "Thread") as thread:

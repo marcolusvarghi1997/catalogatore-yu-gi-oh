@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from archivio.foto import accoda_foto, chiedi_scatola
-from archivio.stato import registra_errore
+from archivio.stato import PENDENTE, lavori_ocr, registra_errore
 from ciclo_scansione import avvia_scansione, valida_parametri
 from esp32 import protocollo
 import operazioni_scanner as operazioni
@@ -43,8 +43,10 @@ def main(argv=None):
             if dati := operazioni.leggi_pendente():
                 dati.pop("riga", None)
                 print(json.dumps(dati, indent=2, ensure_ascii=False))
-            else:
+            elif not lavori_ocr(PENDENTE):
                 print("Nessuna scansione pendente.")
+            if in_coda := lavori_ocr(PENDENTE):
+                print(f"Carte in coda OCR: {len(in_coda)}. Riprendono al prossimo avvio della scansione.")
         elif args.verifica_foglio:
             operazioni.verifica_foglio()
         elif args.prova_foto:
