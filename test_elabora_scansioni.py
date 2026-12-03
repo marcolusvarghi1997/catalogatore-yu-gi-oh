@@ -102,6 +102,22 @@ class ElaboraScansioniTest(TestCase):
         self.assertTrue(risultati.empty())
         self.assertEqual(lavori_ocr(self.pendente), [])
 
+    def test_riprova_la_segnalazione_senza_ripetere_ocr_o_catalogazione(self):
+        lavoro = self.accoda()
+        self.riconoscitore.riconosci.side_effect = None
+        self.riconoscitore.riconosci.return_value = {"Nome carta": "Kuriboh"}
+        avvisa = Mock(side_effect=[PermissionError("Coda foto occupata"), None])
+        with patch.object(self.csv, "registra", wraps=self.csv.registra) as registra:
+            with self.assertRaises(PermissionError):
+                elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, avvisa)
+            self.assertTrue(lavoro.is_file())
+            dati, _ = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, avvisa)
+            registra.assert_called_once()
+        self.riconoscitore.riconosci.assert_called_once()
+        self.assertEqual(avvisa.call_count, 2)
+        self.assertEqual(dati["ID scansione"], "000001")
+        self.assertFalse(lavoro.exists())
+
     def test_rifiuta_una_destinazione_diversa_e_conserva_il_lavoro(self):
         lavoro = self.accoda(id_foglio="foglio-1")
         google = Mock(id_foglio="foglio-2")
