@@ -1,0 +1,423 @@
+"""Ciclo del catalogatore, richiamabile da Python."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, suppress
+from datetime import datetime
+from time import monotonic
+from uuid import uuid4
+
+from PIL import Image
+
+from acquisizione.area import AREA_60, area_pixel, leggi_area
+from acquisizione.fotocamera_windows import RISOLUZIONE, apri_fotocamera
+from acquisizione.ocr import OCRDaVerificare, Riconoscitore, cataloghi_predefiniti
+from archivio.file_locali import scrivi_atomico
+from archivio.foto import (
+    LIMITE_SCANSIONI, MOTIVO_FOTO_RECUPERO, salva_foto, salva_progressivo, valida_scatola,
+)
+from archivio.stato import (
+    BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
+    blocco_esclusivo, pubblica_stato, registra_errore, scrivi_json,
+)
+from catalogo.google_sheets import CatalogoGoogle
+from catalogo.locale import FILE_CATALOGO, CatalogoLocale
+from catalogo.schema import campi_mancanti, da_verificare
+from catalogo.sincronizzazione import CatalogoSincronizzato
+from esp32 import protocollo
+from esp32.windows import arresta, porta_esp32
+from acquisizione.retro import is_retro_tcg, piattaforma_vuota
+
+
+def valida_parametri(camera, totale):
+    if camera < 0 or (totale is not None and totale < 1):
+        raise ValueError("L’indice della webcam deve essere non negativo e --totale positivo.")
+
+
+def avvia_scansione(scatola, *, port=None, camera=0, risoluzione=RISOLUZIONE, catalogo=None,
+                    ir_active=protocollo.IR_ATTIVO, once=False, totale=None, locale=False, segnala=print,
+                    arresto_richiesto=lambda: False, pronto=None, all_avvio=None, foto_da_verificare=None,
+                    avviso_recupero=None):
+    """Esegue una sessione in modo sincrono e passa i messaggi a segnala.
+
+    La scatola può essere un codice o una funzione che lo restituisce.
+    Restituisce 1 se once è attivo e non viene rilevata alcuna carta, altrimenti 0.
+    Controlla arresto_richiesto prima di iniziare ogni carta.
+    Chiama all_avvio con il blocco acquisito, prima dei controlli sulla sessione.
+    Chiama pronto dopo i controlli di avvio, prima di alimentare la prima carta.
+    Passa nome e motivo a foto_da_verificare per una carta incompleta, capovolta o dopo il recupero IR.
+    Gli errori della sessione vengono propagati al chiamante.
+    """
+    sessione = None
+    with ExitStack() as risorse:
+        try:
+            valida_parametri(camera, totale)
+            if ir_active not in (0, 1):
+                raise ValueError("Il livello attivo del sensore IR deve essere 0 o 1.")
+            if not risorse.enter_context(blocco_esclusivo(BLOCCO_SCANNER)):
+                raise OSError("Un'altra sessione dello scanner è già aperta.")
+            if all_avvio is not None:
+                all_avvio()
+            if PENDENTE.exists():
+                raise OSError("C’è una carta da verificare. Usa --pendente e segui il README.")
+            codice = valida_scatola(scatola() if callable(scatola) else scatola)
+            sessione = Sessione(codice, totale)
+            sessione.aggiorna(fase="avvio", ir_active=ir_active)
+            porta = porta_esp32(port)
+            esito = esegui(porta, sessione, camera=camera, risoluzione=risoluzione, catalogo=catalogo,
+                           ir_active=ir_active, once=once, locale=locale, segnala=segnala,
+                           arresto_richiesto=lambda: arresto_richiesto() or sessione.arresto_richiesto(),
+                           pronto=pronto, foto_da_verificare=foto_da_verificare, avviso_recupero=avviso_recupero)
+            sessione.aggiorna(fase="fermo")
+            return esito
+        except (KeyboardInterrupt, EOFError):
+            if sessione:
+                with suppress(OSError):
+                    sessione.aggiorna(fase="fermo")
+            raise
+        except Exception as errore:
+            fase = sessione.dati["fase"] if sessione else "avvio"
+            messaggio = f"{type(errore).__name__}: {errore}"
+            with suppress(OSError):
+                registra_errore(fase, messaggio)
+                if sessione:
+                    sessione.aggiorna(fase="errore", ultimo_errore=messaggio)
+            raise
+
+
+class Sessione:
+    def __init__(self, scatola, totale):
+        self.inizio = monotonic()
+        self.aggiornamento = 0
+        self.progressivo = 0
+        self.dati = {"sessione": uuid4().hex, "scatola": scatola, "totale_previsto": totale, "carte": 0, "fase": "avvio"}
+
+    def prossimo_id(self):
+        if self.progressivo >= LIMITE_SCANSIONI:
+            raise ValueError("Raggiunto l’ultimo ID scansione disponibile (100000).")
+        return f"{self.progressivo + 1:06d}"
+
+    def riserva_id(self):
+        salva_progressivo(self.progressivo + 1)
+        self.progressivo += 1
+
+    def arresto_richiesto(self):
+        try:
+            return RICHIESTA_ARRESTO.read_text(encoding="ascii") == self.dati["sessione"]
+        except FileNotFoundError:
+            return False
+
+    def aggiorna(self, **dati):
+        self.dati.update(dati)
+        ora = monotonic()
+        if dati or ora - self.aggiornamento >= 3:
+            self.dati["secondi"] = ora - self.inizio
+            pubblica_stato(self.dati)
+            self.aggiornamento = ora
+
+    def lcd(self):
+        try:
+            scrivi_atomico(CONTEGGIO, lambda file: file.write(f"{self.dati['carte']}\n".encode("ascii")))
+        except OSError as errore:
+            with suppress(OSError):
+                registra_errore("contatore display", errore)
+
+
+class CollegamentoWindows(protocollo.Collegamento):
+    def __init__(self, porta, sessione, avviso_recupero=None):
+        super().__init__(porta, self.salva_stato)
+        self.sessione = sessione
+        self.avviso_recupero = avviso_recupero
+        self.recupero = False
+
+    def salva_stato(self, stato):
+        stato = list(stato)
+        if self.sessione.dati.get("esp32") != stato:
+            self.sessione.aggiorna(esp32=stato)
+
+    def avvia_recupero(self):
+        if not self.recupero:
+            FOTO_DOPO_RECUPERO.touch()
+            self.recupero = True
+            self.sessione.aggiorna(fase="recupero automatico IR")
+            if self.avviso_recupero:
+                self.avviso_recupero(False)
+
+    def concluso_recupero(self):
+        if self.recupero:
+            self.recupero = False
+            if self.avviso_recupero:
+                self.avviso_recupero(True)
+
+    def verifica_collegamento(self):
+        riga = super().verifica_collegamento()
+        if riga.startswith("RECOVERING "):
+            self.avvia_recupero()
+        elif riga == "CAPTURE":
+            self.concluso_recupero()
+        fasi = {"FEEDING": "motori in movimento", "DETECTED": "carta rilevata", "CAPTURE": "fotografia",
+                "DONE": "scarico completato"}
+        if riga in fasi:
+            self.sessione.aggiorna(fase=fasi[riga])
+        else:
+            self.sessione.aggiorna()
+        return riga
+
+
+def scarica_carta(collegamento, ir_active):
+    collegamento.invia("EJECT")
+    try:
+        durata = 2 * protocollo.TEMPO_SERVO + protocollo.TEMPO_APERTURA + protocollo.tempo_massimo_recupero()
+        collegamento.attendi("DONE", durata + 3)
+    except protocollo.ErroreESP32 as errore:
+        if str(errore) != "IR_BLOCKED":
+            raise
+        FOTO_DOPO_RECUPERO.touch()
+        if not collegamento.recupero:
+            raise protocollo.ErroreESP32("IR ancora occupato dopo lo scarico. Carica il nuovo catalogatore.ino "
+                                        "per il recupero automatico senza riaprire la piattaforma. "
+                                        "Usa /recupera per sbloccare lo scanner.") from errore
+        raise protocollo.ErroreESP32("IR ancora occupato dopo il recupero automatico. "
+                                    "Usa /recupera per un nuovo ciclo.") from errore
+    protocollo.conferma_ir_libero(collegamento, ir_active)
+    collegamento.concluso_recupero()
+
+
+def attendi_lavoro(esecutore, collegamento, scadenza, funzione, *argomenti):
+    if monotonic() >= scadenza:
+        raise TimeoutError("Tempo scaduto durante foto, OCR o catalogazione.")
+    risultato = esecutore.submit(funzione, *argomenti)
+    while not risultato.done():
+        if monotonic() >= scadenza:
+            raise TimeoutError("Tempo scaduto durante foto, OCR o catalogazione.")
+        collegamento.verifica_collegamento()
+    if monotonic() >= scadenza:
+        raise TimeoutError("Tempo scaduto durante foto, OCR o catalogazione.")
+    collegamento.verifica_collegamento()
+    return risultato.result()
+
+
+def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
+              fotocamera, ir_active, locale, segnala, area_60=None, foto_da_verificare=None):
+    inizio = monotonic()
+    istante = datetime.now().astimezone()
+    identificativo = sessione.prossimo_id()
+    scatola = sessione.dati["scatola"]
+    pendente = {"id": identificativo, "scatola": scatola, "data": istante.isoformat(), "ir_active": ir_active,
+                "destinazione": "locale" if locale else "CSV e Google Sheets", "fase": "attesa carta"}
+    if isinstance(foglio, CatalogoSincronizzato):
+        pendente["id_foglio"] = foglio.google.id_foglio
+    scrivi_json(PENDENTE, pendente)
+    sessione.aggiorna(fase="attesa carta", angolo=None)
+    collegamento.invia("BEGIN")
+    normale = protocollo.PAUSA_AVVIO_DC + protocollo.TIMEOUT + protocollo.RITARDO_STEPPER + protocollo.RITARDO_DC
+    try:
+        collegamento.attendi("CAPTURE", protocollo.TEMPO_SERVO + max(normale, protocollo.tempo_massimo_recupero()) + 3)
+    except protocollo.ErroreESP32 as errore:
+        if str(errore) == "DETECT_TIMEOUT":
+            PENDENTE.unlink()
+            return False
+        if str(errore) == "IR_BLOCKED":
+            FOTO_DOPO_RECUPERO.touch()
+            raise protocollo.ErroreESP32("IR ancora occupato dopo il recupero automatico. "
+                                        "Usa /recupera per un nuovo ciclo.") from errore
+        raise
+
+    pendente["fase"] = "carta sulla piattaforma"
+    scrivi_json(PENDENTE, pendente)
+    dopo_recupero = FOTO_DOPO_RECUPERO.exists()
+
+    def lavoro(funzione, *argomenti):
+        return attendi_lavoro(esecutore, collegamento, scadenza, funzione, *argomenti)
+
+    tentativi_falliti = []
+
+    def segnala_tentativo(messaggio):
+        segnala(messaggio)
+        tentativi_falliti.append(messaggio)
+
+    letture = []
+    foto_scelta = None
+    retro = False
+    motivo_ocr = ""
+    angolo_foto = protocollo.ANGOLI_SCATTO[1]
+    for angolo in protocollo.ANGOLI_SCATTO:
+        if angolo != protocollo.ANGOLO_MIN:
+            sessione.aggiorna(fase=f"inclinazione a {angolo}°", angolo=angolo)
+            segnala(f"Nuova foto a {angolo}°.")
+            collegamento.invia(f"RETAKE {angolo}")
+            collegamento.attendi("RETAKE_READY", protocollo.TEMPO_SERVO + 2)
+        scadenza = monotonic() + protocollo.TIMEOUT_ACQUISIZIONE_E_SALVATAGGIO
+        sessione.aggiorna(fase=f"fotografia a {angolo}°", angolo=angolo)
+        immagine = fotocamera.fotografa(collegamento.verifica_collegamento, segnala_tentativo)
+        if angolo == angolo_foto:
+            foto_scelta = immagine.crop(area_pixel(area_60, immagine.size)) if area_60 is not None else immagine
+            if area_60 is not None and piattaforma_vuota(foto_scelta):
+                sessione.aggiorna(fase="scarico a vuoto")
+                scarica_carta(collegamento, ir_active)
+                PENDENTE.unlink()
+                segnala("Piattaforma vuota a 60°. Riprendo la ricerca della carta.")
+                return None
+        dopo_foto = monotonic() + protocollo.PAUSA_FOTO
+        if tentativi_falliti:
+            registra_errore("fotocamera ripresa", "\n".join(tentativi_falliti))
+            tentativi_falliti.clear()
+        sessione.aggiorna(fase=f"verifica visiva del retro a {angolo}°")
+        ritaglio = foto_scelta if angolo == angolo_foto else immagine
+        retro = retro or lavoro(is_retro_tcg, ritaglio)
+        if retro:
+            if foto_scelta is None:
+                continue
+            dati = {
+                "Esito riconoscimento": "Carta capovolta",
+                "Fonte riconoscimento": "Riconoscimento visivo del retro",
+            }
+            break
+        sessione.aggiorna(fase=f"riconoscimento OCR a {angolo}°")
+        try:
+            lettura = lavoro(riconoscitore.leggi_fotogramma, immagine, angolo)
+            letture.append(lettura)
+            dati = lavoro(riconoscitore.riconosci, letture.copy())
+            motivo_ocr = ""
+        except OCRDaVerificare as errore:
+            dati = errore.dati
+            motivo_ocr = str(errore)
+        except ValueError as errore:
+            sessione.riserva_id()
+            foto = lavoro(salva_foto, foto_scelta or immagine, scatola, istante, "ND", identificativo)
+            scrivi_json(PENDENTE, dict(pendente, foto=foto.name, fase="riconoscimento da verificare",
+                                      ocr=getattr(errore, "letture", [])))
+            raise
+    if not retro and da_verificare(dati) and area_60 is not None:
+        dimensioni = tuple(int(lato * 1.35) for lato in foto_scelta.size)
+        ingrandita = foto_scelta.resize(dimensioni, Image.Resampling.BICUBIC)
+        lettura = lavoro(riconoscitore.leggi_fotogramma, ingrandita, angolo_foto)
+        letture.append(dict(lettura, zona="ritaglio ingrandito"))
+        with suppress(OCRDaVerificare):
+            verifica = lavoro(riconoscitore.riconosci, letture)
+            if (len(campi_mancanti(verifica)) < len(campi_mancanti(dati))
+                    and all(not dati.get(campo) or dati[campo] == verifica.get(campo)
+                            for campo in ("Nome carta", "Codice set", "Passcode"))):
+                dati = verifica
+                motivo_ocr = ""
+    dati = dati.copy()
+    da_compilare = not retro and da_verificare(dati)
+    if da_compilare:
+        mancanti = campi_mancanti(dati)
+        dettagli = [f"Campi mancanti · {', '.join(mancanti)}"]
+        if motivo_ocr:
+            dettagli.append(motivo_ocr)
+        elif dati.get("Nome carta") and not dati.get("Codice set"):
+            dettagli.append(f"Nome riconosciuto · {dati['Nome carta']}")
+            if dati.get("Codice set OCR"):
+                dettagli.append("Il codice letto non corrisponde con certezza a una stampa.")
+            else:
+                dettagli.append("L’OCR non ha letto un codice set utilizzabile.")
+        if dati.get("Codice set OCR") and not dati.get("Codice set"):
+            dettagli.append(f"Codice letto dalla fotocamera · {dati['Codice set OCR']}")
+        motivo_ocr = "\n".join(dettagli)
+        pendente["motivo_verifica"] = motivo_ocr
+        pendente["ocr"] = letture
+    codice_foto = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
+    sessione.riserva_id()
+    foto = lavoro(salva_foto, foto_scelta, scatola, istante, codice_foto, identificativo)
+    if dopo_recupero:
+        motivo_ocr = "\n".join(filter(None, (MOTIVO_FOTO_RECUPERO, motivo_ocr)))
+        pendente["motivo_foto"] = motivo_ocr
+    dati["ID scansione"] = identificativo
+    dati.update({"Data e ora": istante.isoformat(timespec="seconds"), "Scatola": scatola,
+                 "File foto": foto.name, "Durata (s)": round(monotonic() - inizio, 2)})
+    pendente.update(foto=foto.name, riga=dati, fase="salvataggio in corso")
+    scrivi_json(PENDENTE, pendente)
+    sessione.aggiorna(fase=f"salvataggio {pendente['destinazione']}")
+    lavoro(foglio.registra, dati)
+    scrivi_json(PENDENTE, dict(pendente, fase="salvataggio confermato, scarico in attesa"))
+
+    def accoda():
+        try:
+            foto_da_verificare(foto.name, motivo_ocr)
+            return True
+        except Exception as errore:
+            with suppress(OSError):
+                registra_errore("coda foto", f"{foto.name}: {type(errore).__name__}: {errore}")
+            return False
+
+    if dopo_recupero and foto_da_verificare is not None and accoda():
+        FOTO_DOPO_RECUPERO.unlink(missing_ok=True)
+    sessione.aggiorna(fase="scarico della carta")
+    while monotonic() < dopo_foto:
+        collegamento.verifica_collegamento()
+    collegamento.verifica_collegamento()
+    scarica_carta(collegamento, ir_active)
+    ultima = dati.get("Nome carta") or f"{dati.get('Esito riconoscimento', 'Da compilare')} ({identificativo})"
+    sessione.aggiorna(carte=sessione.dati["carte"] + 1, ultima_carta=ultima,
+                      ultima_foto=foto.name, ultimo_id=identificativo, angolo_foto=angolo_foto)
+    sessione.lcd()
+    if not dopo_recupero and (da_compilare or retro) and foto_da_verificare is not None:
+        accoda()
+    PENDENTE.unlink()
+    esito = "da compilare · " if da_compilare and dati.get("Nome carta") else ""
+    segnala(f"{scatola} · {ultima} · foto salvata a {angolo_foto}° · {esito}{sessione.dati['carte']} scaricate")
+    return True
+
+
+def esegui(porta_seriale, sessione, *, camera, risoluzione, catalogo, ir_active, once, locale, segnala,
+           arresto_richiesto, pronto=None, foto_da_verificare=None, avviso_recupero=None):
+    area_60 = leggi_area(AREA_60)
+    catalogo_locale = CatalogoLocale(FILE_CATALOGO)
+    if locale:
+        catalogo_locale.verifica_intestazioni()
+        foglio = catalogo_locale
+        sessione.aggiorna(foglio="scansione locale")
+    else:
+        foglio = CatalogoSincronizzato(catalogo_locale, CatalogoGoogle.da_ambiente())
+        sessione.aggiorna(fase="sincronizzazione catalogo")
+        foglio.sincronizza()
+        sessione.aggiorna(foglio="sincronizzato all’avvio")
+    iniziali, sessione.progressivo = catalogo_locale.stato_scatola(sessione.dati["scatola"])
+    sessione.aggiorna(carte=iniziali, carte_iniziali=iniziali)
+    sessione.lcd()
+    totale = sessione.dati["totale_previsto"]
+    if totale is not None and iniziali >= totale:
+        sessione.aggiorna(motivo_fine="totale_raggiunto")
+        return 0
+    riconoscitore = Riconoscitore(catalogo or cataloghi_predefiniti())
+    sessione.aggiorna(ocr="caricato")
+    with (ThreadPoolExecutor(max_workers=1) as esecutore,
+          apri_fotocamera(camera, risoluzione) as fotocamera,
+          protocollo.apri_porta(porta_seriale) as porta):
+        porta.reset_input_buffer()
+        collegamento = CollegamentoWindows(porta, sessione, avviso_recupero)
+        stato, ir = collegamento.stato()
+        sessione.aggiorna(esp32=[stato, ir], porta_esp32=porta_seriale)
+        if stato != "IDLE":
+            raise protocollo.ErroreESP32(f"ESP32 in stato {stato}. Verifica il ciclo in corso.")
+        try:
+            if arresto_richiesto():
+                return 0
+            sessione.aggiorna(fase="avvio fotocamera", fotocamera="verifica in corso")
+            fotocamera.fotografa(collegamento.verifica_collegamento, segnala)
+            sessione.aggiorna(fotocamera=f"verificata · {risoluzione[0]}×{risoluzione[1]}")
+            protocollo.configura_esp32(collegamento, ir_active)
+            if pronto is not None and not arresto_richiesto():
+                pronto()
+            vuote = 0
+            while not arresto_richiesto():
+                esito = scansione(collegamento, sessione, esecutore, riconoscitore, foglio, fotocamera=fotocamera,
+                                  ir_active=ir_active, locale=locale, segnala=segnala, area_60=area_60,
+                                  foto_da_verificare=foto_da_verificare)
+                if esito is None:
+                    vuote += 1
+                    if vuote >= 3:
+                        raise protocollo.ErroreESP32("Tre rilevamenti IR consecutivi con piattaforma vuota.")
+                    continue
+                vuote = 0
+                if not esito:
+                    segnala("Nessuna altra carta rilevata.")
+                    sessione.aggiorna(motivo_fine="timeout_carta")
+                    return int(once)
+                if once or (totale is not None and sessione.dati["carte"] >= totale):
+                    sessione.aggiorna(motivo_fine="totale_raggiunto")
+                    return 0
+            return 0
+        finally:
+            arresta(collegamento)

@@ -1,0 +1,101 @@
+"""Intestazioni, normalizzazione e validazione delle righe di catalogo."""
+
+from decimal import Decimal
+import re
+
+from archivio.foto import normalizza_id_scansione
+
+
+COLONNE_ORIGINALI = (
+    "ID scansione", "Data e ora", "Scatola", "Nome carta", "Codice set",
+    "Passcode", "Lingua", "Rarità", "Edizione", "Set", "Tipo", "Sottotipo",
+    "Attributo", "Razza", "Archetipo", "Livello / rango / link", "ATK", "DEF",
+    "Scala Pendulum", "Frecce Link", "Testo carta", "Fonte riconoscimento",
+    "Confidenza OCR", "Durata (s)", "File foto",
+)
+COLONNE_LEGACY = COLONNE_ORIGINALI + (
+    "Nome OCR", "Confidenza nome OCR", "Codice set OCR", "Confidenza codice set OCR",
+    "Passcode OCR", "Confidenza passcode OCR", "Edizione OCR", "Confidenza edizione OCR",
+    "ATK OCR", "Confidenza ATK OCR", "DEF OCR", "Confidenza DEF OCR",
+    "Testo OCR", "Dettaglio OCR (JSON)", "ID YGOPRODeck", "Nome catalogo IT",
+    "Nome catalogo EN", "Testo catalogo IT", "Testo catalogo EN", "Frame",
+    "Tipi stampati", "Livello", "Rango", "Valore Link", "Testo Pendulum",
+    "Testo mostro Pendulum", "Codice rarità", "Rarità possibili", "URL YGOPRODeck",
+    "URL immagine catalogo", "Banlist TCG (catalogo)", "Banlist OCG (catalogo)",
+    "Banlist Goat (catalogo)",
+)
+CODICE_CARTA = "Codice univoco carta"
+CAMPI_RICONOSCIMENTO = ("Nome carta", "Codice set", CODICE_CARTA)
+COLONNA_CARDMARKET = "Prezzo Cardmarket (€)"
+COLONNE_VALORE = ("Valore carta (€)", COLONNA_CARDMARKET, "Link riferimento valore")
+PRIME_COLONNE = ("ID scansione", "Nome carta", "Codice set", CODICE_CARTA)
+COLONNE = PRIME_COLONNE + COLONNE_VALORE + ("Esito riconoscimento",) + tuple(
+    colonna for colonna in COLONNE_LEGACY if colonna not in PRIME_COLONNE and colonna != "Passcode"
+)
+CELLE_VALORE = slice(COLONNE.index(COLONNE_VALORE[0]), COLONNE.index(COLONNE_VALORE[-1]) + 1)
+COLONNE_PRECEDENTI = tuple(colonna for colonna in COLONNE if colonna != COLONNA_CARDMARKET)
+COLONNE_NUMERICHE = {
+    "Livello / rango / link", "ATK", "DEF", "Scala Pendulum", "Confidenza OCR",
+    "Durata (s)", "Confidenza nome OCR", "Confidenza codice set OCR", "Confidenza passcode OCR",
+    "Confidenza edizione OCR", "Confidenza ATK OCR", "Confidenza DEF OCR",
+    "ID YGOPRODeck", "Livello", "Rango", "Valore Link", COLONNE_VALORE[0], COLONNA_CARDMARKET,
+}
+NUMERO = re.compile(r"-?\d{1,12}(?:\.\d{1,8})?(?:[eE]-0?[1-8])?")
+
+
+def campi_mancanti(riga):
+    mancanti = [campo for campo in CAMPI_RICONOSCIMENTO[:2] if not riga.get(campo)]
+    if not (riga.get(CODICE_CARTA) or riga.get("Passcode")):
+        mancanti.append(CODICE_CARTA)
+    return mancanti
+
+
+def da_verificare(riga):
+    return riga.get("Esito riconoscimento") != "Carta capovolta" and bool(campi_mancanti(riga))
+
+
+def testo_cella(valore, colonna):
+    valore = "" if valore is None else str(valore)
+    if colonna in COLONNE_NUMERICHE and NUMERO.fullmatch(valore):
+        numero = Decimal(valore)
+        return format(numero.normalize(), "f") if numero else "0"
+    return valore
+
+
+def riga_catalogo(valori, intestazioni=COLONNE):
+    if not valori:
+        raise ValueError("ID scansione non valido.")
+    if len(valori) > len(intestazioni):
+        raise ValueError(f"Troppe colonne per la scansione {valori[0]}.")
+    return riga_da_dati(dict(zip(intestazioni, valori)))
+
+
+def riga_da_dati(dati):
+    identificativo = normalizza_id_scansione(dati.get(PRIME_COLONNE[0], ""))
+    codice = dati.get(CODICE_CARTA, dati.get("Passcode", ""))
+    if isinstance(codice, (int, float)) and 0 <= codice < 100_000_000 and int(codice) == codice:
+        codice = f"{int(codice):08d}"
+    return [identificativo] + [testo_cella(codice if colonna == CODICE_CARTA else dati.get(colonna), colonna)
+                             for colonna in COLONNE[1:]]
+
+
+def leggi_catalogo(righe, origine):
+    if not righe or tuple(righe[0]) not in (COLONNE_ORIGINALI, COLONNE_LEGACY, COLONNE_PRECEDENTI, COLONNE):
+        raise ValueError(f"Le intestazioni di {origine} non corrispondono al catalogatore.")
+    catalogo = {}
+    for numero, valori in enumerate(righe[1:], 2):
+        try:
+            riga = riga_catalogo(valori, righe[0])
+            if riga[0] in catalogo:
+                raise ValueError(f"ID scansione duplicato: {riga[0]}.")
+            catalogo[riga[0]] = riga
+        except ValueError as errore:
+            raise ValueError(f"{origine}, riga {numero}: {errore}") from errore
+    return catalogo
+
+
+def verifica_uguaglianza(prima, seconda, *, consenti_completamento=False, ignora=()):
+    diverse = [colonna for colonna, a, b in zip(COLONNE, prima, seconda)
+               if colonna not in ignora and a != b and (a or not consenti_completamento)]
+    if diverse:
+        raise ValueError(f"Conflitto per la scansione {prima[0]} nelle colonne {', '.join(diverse)}.")

@@ -1,0 +1,353 @@
+"""Confronta l’OCR con il catalogo locale YGOPRODeck."""
+
+from argparse import ArgumentParser
+from collections import defaultdict
+from difflib import SequenceMatcher
+import json
+from pathlib import Path
+import os
+import re
+import sys
+from unicodedata import normalize
+
+from archivio.file_locali import DATI
+
+CARATTERI_SIMILI = str.maketrans({"I": "1", "L": "1", "O": "0", "S": "5", "Z": "2", "B": "8"})
+CODICE_OCR = re.compile(r"\b[A-Z0-9]{2,9}-[A-Z]{0,3}[0-9OILSZB]{2,4}\b")
+CODICE_GREZZO = re.compile(r"\b[A-Z0-9]{2,9}-[A-Z0-9]{2,7}\b")
+STATS_OCR = re.compile(r"\b(ATK|DEF)\s*[/.:]?\s*(\d{1,5}|[?∞])(?!\d)", re.IGNORECASE)
+EDIZIONI = {
+    "1STEDITION": "Prima edizione", "1EDITION": "Prima edizione", "PRIMAEDIZIONE": "Prima edizione",
+    "1EDIZIONE": "Prima edizione", "1AEDIZIONE": "Prima edizione",
+    "1OEDIZIONE": "Prima edizione",
+    "LIMITEDEDITION": "Edizione limitata", "EDIZIONELIMITATA": "Edizione limitata",
+}
+PASSCODE_OCR = re.compile(r"(?<![A-Z0-9])[0-9]{8}(?=$|[^A-Z0-9]|1(?:ST|A|O)?(?:EDITION|EDIZIONE))")
+DISTACCO_MINIMO = .10
+MINIMO_CODICE_SET = .72
+
+
+class OCRDaVerificare(ValueError):
+    def __init__(self, messaggio, letture, dati):
+        super().__init__(messaggio)
+        self.letture = letture
+        self.dati = dati
+
+
+def cataloghi_predefiniti():
+    inglese = DATI / "cardinfo.json"
+    italiano = DATI / "cardinfo-it.json"
+    return [inglese, italiano] if italiano.is_file() else [inglese]
+
+
+def chiave(testo):
+    ascii_testo = normalize("NFKD", testo.upper()).encode("ascii", errors="ignore").decode()
+    return re.sub(r"[^A-Z0-9]", "", ascii_testo)
+
+
+class Riconoscitore:
+    def __init__(self, percorsi):
+        self.carte = {}
+        self.italiano = {}
+        self.inglese = {}
+        self.nomi = defaultdict(set)
+        self.stampe = defaultdict(list)
+        for percorso in percorsi:
+            for carta in json.loads(percorso.read_bytes())["data"]:
+                nome = chiave(carta["name"])
+                if not nome:
+                    continue
+                identita = carta["id"]
+                self.carte.setdefault(identita, carta)
+                if percorso.stem.lower().endswith("-it"):
+                    self.italiano.setdefault(identita, carta)
+                elif not carta.get("name_en"):
+                    self.inglese.setdefault(identita, carta)
+                self.nomi[nome].add(identita)
+                for stampa in carta.get("card_sets", []):
+                    chiave_set = chiave(stampa["set_code"])
+                    self.stampe[chiave_set].append((identita, stampa))
+        directml = str(Path(sys.prefix) / "directml")
+        abilita_gpu = os.environ.get("CATALOGATORE_OCR", "").lower() != "cpu"
+        if abilita_gpu and Path(directml).is_dir() and directml not in sys.path:
+            sys.path.insert(0, directml)
+        from onnxruntime import get_available_providers
+        from rapidocr_onnxruntime import RapidOCR
+
+        usa_dml = abilita_gpu and "DmlExecutionProvider" in get_available_providers()
+        self.ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1,
+                            det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml)
+
+    def leggi_fotogramma(self, immagine, angolo):
+        import cv2
+        import numpy as np
+
+        frame = np.asarray(immagine)[:, :, ::-1].copy()
+        orizzontale = frame.shape[1] > frame.shape[0]
+        vista = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE) if orizzontale else frame
+        rotazione = -90 if orizzontale else 0
+
+        def leggi(foto, gradi):
+            risultati, _ = self.ocr(foto, use_cls=False)
+            risultati = risultati or []
+            righe = [(testo, float(score)) for _, testo, score in risultati]
+            titoli = [(testo, float(score)) for punti, testo, score in risultati
+                      if min(y for _, y in punti) < foto.shape[0] * .42]
+            fondo = [(testo, float(score)) for punti, testo, score in risultati
+                     if min(y for _, y in punti) >= foto.shape[0] * .64]
+            return {"angolo": angolo, "zona": "foto intera", "rotazione": gradi,
+                    "righe": righe, "titoli": titoli, "fondo": fondo}
+
+        def qualita(lettura):
+            indizi = [score for testo, score in lettura["titoli"] if score >= .72 and chiave(testo) in self.nomi]
+            indizi += [score for testo, score in lettura["righe"] if score >= .72 and chiave(testo) in self.stampe]
+            return max(indizi, default=0), sum(score for testo, score in lettura["righe"]
+                                               if score >= .72 and len(chiave(testo)) >= 5)
+
+        lettura = leggi(vista, rotazione)
+        if not qualita(lettura)[0]:
+            opposta = leggi(cv2.rotate(vista, cv2.ROTATE_180), rotazione + 180)
+            lettura = max((lettura, opposta), key=qualita)
+        return lettura
+
+    def riconosci(self, letture):
+        righe = [riga for lettura in letture for riga in lettura["righe"]]
+        titoli = [riga for lettura in letture for riga in lettura["titoli"]]
+        fondo = [riga for lettura in letture for riga in lettura["fondo"]]
+        stampati = dati_stampati(fondo, righe)
+        traccia = {
+            "Testo OCR": "\n".join(dict.fromkeys(testo for testo, _ in righe)),
+            "Dettaglio OCR (JSON)": json.dumps(
+                [{k: v for k, v in lettura.items() if k not in ("titoli", "fondo")} for lettura in letture],
+                ensure_ascii=False, separators=(",", ":")),
+        }
+        try:
+            return self.abbina(righe, stampati, titoli) | traccia
+        except ValueError as errore:
+            raise OCRDaVerificare(str(errore), letture, stampati | traccia) from errore
+
+    def abbina(self, righe, stampati, titoli):
+        codici, passcode, nomi = {}, {}, {}
+        codice_stampato = chiave(stampati["Codice set OCR"])
+        if codice_stampato in self.stampe:
+            codici[codice_stampato] = stampati["Confidenza codice set OCR"]
+        if stampati["Passcode OCR"] and (identita := int(stampati["Passcode OCR"])) in self.carte:
+            passcode[identita] = stampati["Confidenza passcode OCR"]
+        for testo, confidenza in righe:
+            if confidenza < 0.70:
+                continue
+            valore = chiave(testo)
+            if valore in self.stampe:
+                codici[valore] = max(codici.get(valore, 0), confidenza)
+        for testo, confidenza in titoli:
+            valore = chiave(testo)
+            if confidenza >= .70 and len(valore) >= 3 and valore in self.nomi:
+                for identita in self.nomi[valore]:
+                    nomi[identita] = max(nomi.get(identita, 0), confidenza)
+
+        fiducia_set = {}
+        for codice, score in codici.items():
+            for identita, _ in self.stampe[codice]:
+                fiducia_set[identita] = max(score, fiducia_set.get(identita, 0))
+        candidati = set(fiducia_set) | set(passcode) | set(nomi)
+        nome_letto = ("", "")
+        if candidati:
+            indizi = (fiducia_set, passcode, nomi)
+            identita, _ = statistica_ocr((carta, sum(segnale.get(carta, 0) for segnale in indizi))
+                                        for carta in candidati)
+            if identita == "":
+                raise ValueError("Le letture indicano carte diverse con confidenze troppo vicine.")
+            fonte = "OCR + codice set" if identita in fiducia_set else (
+                "OCR + passcode" if identita in passcode else "OCR + nome")
+            nome_letto = evidenza(titoli, lambda testo: identita in self.nomi.get(chiave(testo), ()))
+            confidenza = max(segnale.get(identita, 0) for segnale in indizi)
+        else:
+            identita, confidenza, testo = self._nome_probabile(titoli)
+            nome_letto = (testo, round(confidenza, 3))
+            fonte = "OCR + somiglianza del nome"
+
+        carta = self.carte[identita]
+        set_letti = [(codice, score) for codice, score in codici.items()
+                     if any(candidato == identita for candidato, _ in self.stampe[codice])]
+        codice_scelto, _ = statistica_ocr(set_letti)
+        stampe = [stampa for candidato, stampa in self.stampe.get(codice_scelto, ()) if candidato == identita]
+        if not codici:
+            identita_forte = max(passcode.get(identita, 0), nomi.get(identita, 0)) >= .90
+            stampe = self._stampa_probabile(carta, righe, identita_forte)
+            if stampe:
+                fonte += " (stampa stimata)"
+        codice_set = univoco(stampe, "set_code")
+        lingua = re.search(r"-([A-Z]{2})[A-Z]?[0-9]+$", codice_set)
+        codice_letto = evidenza(righe, lambda testo: bool(codice_set) and chiave(testo) == chiave(codice_set))
+        if not codice_letto[0]:
+            codice_letto = evidenza(righe, lambda testo: bool(codice_set)
+                                    and somiglianza_stampa(codice_set, testo) >= 0.88, minimo=MINIMO_CODICE_SET)
+        if not codice_letto[0] and codice_set:
+            codice_letto = evidenza(righe, lambda testo: stesso_prefisso(codice_set, testo), minimo=MINIMO_CODICE_SET)
+        statistiche = defaultdict(list)
+        for testo, score in righe:
+            if score >= 0.75:
+                for campo, valore in STATS_OCR.findall(testo):
+                    statistiche[campo.upper()].append((valore, score))
+        atk, fiducia_atk = statistica_ocr(statistiche["ATK"])
+        difesa, fiducia_difesa = statistica_ocr(statistiche["DEF"])
+        italiano = self.italiano.get(identita, {})
+        inglese = self.inglese.get(identita, {})
+        tipo_rango = carta.get("frameType", "").startswith("xyz")
+        immagini = carta.get("card_images") or [{}]
+        banlist = carta.get("banlist_info") or {}
+        return {
+            **stampati,
+            "Nome carta": carta["name"], "Codice set": codice_set,
+            "Passcode": f"{identita:08d}" if identita < 100_000_000 else stampati["Passcode"],
+            "Lingua": lingua[1] if lingua else "", "Rarità": univoco(stampe, "set_rarity"),
+            "Set": univoco(stampe, "set_name"), "Tipo": carta.get("type", ""),
+            "Sottotipo": carta.get("humanReadableCardType", ""), "Attributo": carta.get("attribute", ""),
+            "Razza": carta.get("race", ""), "Archetipo": carta.get("archetype", ""),
+            "Livello / rango / link": carta.get("level", carta.get("linkval", "")),
+            "ATK": carta.get("atk", ""), "DEF": carta.get("def", ""), "Scala Pendulum": carta.get("scale", ""),
+            "Frecce Link": ", ".join(carta.get("linkmarkers", [])), "Testo carta": carta.get("desc", ""),
+            "Fonte riconoscimento": fonte, "Confidenza OCR": round(confidenza, 3),
+            "Nome OCR": nome_letto[0], "Confidenza nome OCR": nome_letto[1],
+            "Codice set OCR": codice_letto[0] or stampati["Codice set OCR"],
+            "Confidenza codice set OCR": codice_letto[1] or stampati["Confidenza codice set OCR"],
+            "ATK OCR": atk, "Confidenza ATK OCR": fiducia_atk,
+            "DEF OCR": difesa, "Confidenza DEF OCR": fiducia_difesa,
+            "ID YGOPRODeck": identita, "Nome catalogo IT": italiano.get("name", ""),
+            "Nome catalogo EN": inglese.get("name") or carta.get("name_en", ""),
+            "Testo catalogo IT": italiano.get("desc", ""), "Testo catalogo EN": inglese.get("desc", ""),
+            "Frame": carta.get("frameType", ""), "Tipi stampati": ", ".join(carta.get("typeline", [])),
+            "Livello": carta.get("level", "") if not tipo_rango and "linkval" not in carta else "",
+            "Rango": carta.get("level", "") if tipo_rango else "", "Valore Link": carta.get("linkval", ""),
+            "Testo Pendulum": carta.get("pend_desc", ""), "Testo mostro Pendulum": carta.get("monster_desc", ""),
+            "Codice rarità": univoco(stampe, "set_rarity_code"),
+            "Rarità possibili": ", ".join(sorted({s["set_rarity"] for s in stampe if s.get("set_rarity")})),
+            "URL YGOPRODeck": carta.get("ygoprodeck_url", ""), "URL immagine catalogo": immagini[0].get("image_url", ""),
+            "Banlist TCG (catalogo)": banlist.get("ban_tcg", ""), "Banlist OCG (catalogo)": banlist.get("ban_ocg", ""),
+            "Banlist Goat (catalogo)": banlist.get("ban_goat", ""),
+        }
+
+    def _stampa_probabile(self, carta, righe, consenti_prefisso):
+        osservati = [(testo, confidenza) for testo, confidenza in righe
+                     if confidenza >= MINIMO_CODICE_SET and CODICE_OCR.fullmatch(testo.strip().upper())]
+        punteggi = {}
+        for stampa in carta.get("card_sets", []):
+            codice = chiave(stampa["set_code"])
+            confronti = [(somiglianza_stampa(codice, testo), confidenza) for testo, confidenza in osservati]
+            punteggi[codice] = max((simile * confidenza for simile, confidenza in confronti if simile >= .88), default=0)
+        migliore, _ = statistica_ocr((codice, score) for codice, score in punteggi.items() if score)
+        if migliore:
+            return [stampa for stampa in carta["card_sets"] if chiave(stampa["set_code"]) == migliore]
+        if consenti_prefisso:
+            letti = [testo for testo, confidenza in righe
+                     if confidenza >= MINIMO_CODICE_SET and CODICE_GREZZO.fullmatch(testo.upper())]
+            candidate = [stampa for stampa in carta.get("card_sets", [])
+                         if any(stesso_prefisso(stampa["set_code"], testo) for testo in letti)]
+            if univoco(candidate, "set_code"):
+                return candidate
+        return []
+
+    def _nome_probabile(self, righe):
+        migliori = {}
+        for testo, confidenza in righe:
+            valore = chiave(testo)
+            if confidenza < 0.80 or not 8 <= len(valore) <= 48:
+                continue
+            for nome, identita in self.nomi.items():
+                if abs(len(nome) - len(valore)) > max(2, len(valore) // 8):
+                    continue
+                punteggio = SequenceMatcher(None, valore, nome).ratio()
+                if punteggio >= 0.86:
+                    evidenza_nome = punteggio * confidenza, punteggio, confidenza, testo
+                    for carta in identita:
+                        migliori[carta] = max(migliori.get(carta, evidenza_nome), evidenza_nome)
+        graduatoria = sorted(migliori, key=migliori.get, reverse=True)
+        if graduatoria:
+            prima = graduatoria[0]
+            qualita, punteggio, confidenza, testo = migliori[prima]
+            seconda = migliori[graduatoria[1]][0] if len(graduatoria) > 1 else 0
+            if punteggio >= .94 and qualita - seconda >= .06:
+                return prima, confidenza, testo
+        raise ValueError("Nessun abbinamento OCR sufficientemente affidabile.")
+
+
+def evidenza(righe, corrisponde, minimo=0.70):
+    compatibili = [(testo, score) for testo, score in righe if score >= minimo and corrisponde(testo)]
+    if not compatibili:
+        return "", ""
+    testo, score = max(compatibili, key=lambda riga: riga[1])
+    return testo, round(score, 3)
+
+
+def dati_stampati(fondo, fascia):
+    passcode, fiducia_passcode = statistica_ocr([
+        (codice, score) for testo, score in fondo if score >= .73 for codice in PASSCODE_OCR.findall(testo.upper())
+    ])
+    codici = [(codice, score) for testo, score in fascia if score >= MINIMO_CODICE_SET
+              for codice in CODICE_OCR.findall(re.sub(r"\s*[-–—]\s*", "-", testo.upper()))]
+    codice_set, fiducia_set = statistica_ocr(codici)
+    edizione = ""
+    edizione_letta, fiducia_edizione = "", ""
+    for candidata in ("Prima edizione", "Edizione limitata"):
+        edizione_letta, fiducia_edizione = evidenza(fondo + fascia, lambda testo: any(
+            valore == candidata and token in re.sub(r"^[0-9]{8}", "", chiave(testo))
+            for token, valore in EDIZIONI.items()
+        ), minimo=.73)
+        if edizione_letta:
+            edizione = candidata
+            break
+    return {"Passcode": passcode, "Passcode OCR": passcode, "Confidenza passcode OCR": fiducia_passcode,
+            "Codice set OCR": codice_set, "Confidenza codice set OCR": fiducia_set,
+            "Edizione": edizione, "Edizione OCR": edizione_letta, "Confidenza edizione OCR": fiducia_edizione}
+
+
+def statistica_ocr(letture):
+    migliori = {}
+    for valore, score in letture:
+        migliori[valore] = max(migliori.get(valore, 0), score)
+    if not migliori:
+        return "", ""
+    graduatoria = sorted(migliori, key=migliori.get, reverse=True)
+    valore = graduatoria[0]
+    score = migliori[valore]
+    if len(graduatoria) > 1 and score - migliori[graduatoria[1]] < DISTACCO_MINIMO:
+        return "", ""
+    return valore, round(score, 3)
+
+
+def somiglianza_stampa(codice, testo):
+    if not CODICE_OCR.fullmatch(testo.strip().upper()):
+        return 0
+    atteso = chiave(codice).translate(CARATTERI_SIMILI)
+    letto = chiave(testo).translate(CARATTERI_SIMILI)
+    return SequenceMatcher(None, atteso, letto).ratio() if len(atteso) == len(letto) else 0
+
+
+def stesso_prefisso(codice, testo):
+    prefisso, separatore, suffisso = testo.strip().upper().partition("-")
+    atteso, _, finale = codice.upper().partition("-")
+    return bool(separatore and prefisso == atteso and len(suffisso) == len(finale) and suffisso.isalnum())
+
+
+def univoco(stampe, campo):
+    valori = {stampa[campo] for stampa in stampe if stampa.get(campo)}
+    return valori.pop() if len(valori) == 1 else ""
+
+
+def main():
+    from PIL import Image
+
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("foto", type=Path, nargs="+")
+    parser.add_argument("--catalogo", type=Path, action="append")
+    parser.add_argument("--angolo", type=int, choices=(40, 60, 80), default=60)
+    args = parser.parse_args()
+    riconoscitore = Riconoscitore(args.catalogo or cataloghi_predefiniti())
+    for foto in args.foto:
+        try:
+            with Image.open(foto) as immagine:
+                lettura = riconoscitore.leggi_fotogramma(immagine.convert("RGB"), args.angolo)
+                dati = riconoscitore.riconosci([lettura])
+            print(foto.name, json.dumps(dati, ensure_ascii=True))
+        except ValueError as errore:
+            print(foto.name, errore)

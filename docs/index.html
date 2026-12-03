@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Scanner Yu-Gi-Oh! per Windows con ESP32, OCR, bot Telegram, CSV e Google Sheets.">
+  <title>Catalogatore Yu-Gi-Oh!</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 17px/1.6 system-ui, sans-serif;
+      color: #eff3fb;
+      background: #101523;
+      --panel: #1a2235;
+      --line: #36445f;
+      --muted: #bec9de;
+      --accent: #cbe886;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:hover { text-decoration-thickness: .14em; }
+    a:focus-visible { outline: 2px solid #fff; outline-offset: 5px; }
+    header, main, footer { width: min(100% - 2.5rem, 67rem); margin-inline: auto; }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding-block: 1.3rem;
+      border-bottom: 1px solid var(--line);
+    }
+    header p { margin: 0; font-weight: 650; }
+    header a { color: inherit; }
+    .introduzione {
+      display: grid;
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+      align-items: center;
+      gap: clamp(2rem, 7vw, 6rem);
+      padding-block: clamp(2.8rem, 7vw, 6rem);
+    }
+    h1 { font-size: clamp(2.5rem, 6vw, 4.8rem); line-height: 1.04; letter-spacing: -.05em; }
+    h1, h2 { margin: 0 0 .65rem; }
+    h2 { font-size: clamp(1.55rem, 3vw, 2.15rem); line-height: 1.2; }
+    p { margin: 0 0 1.05rem; }
+    .introduzione p, .flusso p, .dettagli p, footer { color: var(--muted); }
+    .pulsante {
+      display: inline-block;
+      padding: .62rem 1rem;
+      margin-top: .25rem;
+      background: var(--accent);
+      border-radius: .4rem;
+      color: #182118;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .pulsante:hover { background: #e4f6b8; }
+    .flusso {
+      list-style: none;
+      margin: 0;
+      padding: .45rem 1.35rem;
+      border: 1px solid var(--line);
+      border-radius: .75rem;
+      background: var(--panel);
+    }
+    .flusso li { padding-block: .9rem; }
+    .flusso li + li { border-top: 1px solid var(--line); }
+    .flusso h2 { font-size: 1.08rem; line-height: 1.3; }
+    .flusso p { margin: 0; }
+    .dettagli {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 2rem;
+      padding-block: 2rem;
+      border-top: 1px solid var(--line);
+    }
+    footer { border-top: 1px solid var(--line); padding-block: 1.4rem; }
+
+    @media (max-width: 46rem) {
+      .introduzione, .dettagli { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p>Catalogatore Yu-Gi-Oh!</p>
+    <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh">GitHub</a>
+  </header>
+  <main>
+    <section class="introduzione">
+      <div>
+        <h1>Catalogatore Yu-Gi-Oh!</h1>
+        <p>Scanner per Windows con ESP32 e webcam. Riconosce la carta, la associa a una scatola e registra la scansione in un catalogo consultabile.</p>
+        <a class="pulsante" href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#installazione">Guida all’installazione</a>
+      </div>
+      <ol class="flusso" aria-label="Ciclo di scansione">
+        <li><h2>Acquisizione</h2><p>L’ESP32 posiziona la carta e la webcam la fotografa da più angoli.</p></li>
+        <li><h2>Riconoscimento</h2><p>L’OCR cerca nome, codice set e codice univoco nel catalogo YGOPRODeck.</p></li>
+        <li><h2>Salvataggio</h2><p>Il programma conserva il JPEG e sincronizza la riga tra CSV e Google Sheets.</p></li>
+      </ol>
+    </section>
+    <section class="dettagli" aria-label="Funzioni del catalogatore">
+      <div>
+        <h2>Controllo da Telegram</h2>
+        <p>Avvia o interrompi una scansione, consulta lo stato dello scanner e rispondi alle foto per integrare i campi che l’OCR non ha riconosciuto.</p>
+        <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#comandi-telegram">Comandi del bot</a>
+      </div>
+      <div>
+        <h2>Quotazioni affiancate</h2>
+        <p>Il catalogo mostra il minimo rilevato da TCGplayer e Trading Card Mint in euro e la quotazione Cardmarket del set abbinato.</p>
+        <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#catalogo-e-acquisizione">Come vengono calcolati i prezzi</a>
+      </div>
+    </section>
+  </main>
+  <footer>
+    Windows · Python 3.12 · ESP32
+  </footer>
+</body>
+</html>

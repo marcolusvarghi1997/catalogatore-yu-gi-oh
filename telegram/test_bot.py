@@ -1,0 +1,882 @@
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
+from functools import partial
+import os
+from html import unescape
+from multiprocessing import get_context
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest import TestCase
+from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError, URLError
+
+import requests
+from PIL import Image
+
+from ciclo_scansione import Sessione
+from minimonitor import counter
+from telegram import bot
+
+
+def ricerca_prezzi_lenta(avviata, riprendi, invio, preventivi):
+    def aggiorna_valori(cache):
+        cache["pid"] = os.getpid()
+        avviata.set()
+        if not riprendi.wait(15):
+            raise TimeoutError("Il test non ha sbloccato la ricerca prezzi.")
+        return 1, 1
+
+    with patch("catalogo.manutenzione.aggiorna_valori", side_effect=aggiorna_valori):
+        bot.esegui_aggiornamento_prezzi(invio, preventivi)
+
+
+class TestBot(TestCase):
+    def setUp(self):
+        self.dati = Path(self.enterContext(TemporaryDirectory()))
+        self.coda = self.dati / "telegram_foto"
+        self.cursore = self.dati / "telegram_cursore.json"
+        self.errori = self.dati / "errori.jsonl"
+        self.enterContext(patch.multiple(bot, DATI=self.dati, CARTELLA_CODA_FOTO=self.coda,
+                                         CURSORE=self.cursore, FILE_ERRORI=self.errori,
+                                         RESET_IN_CORSO=self.dati / "azzera_catalogo.json"))
+        self.enterContext(patch("archivio.foto.CARTELLA_CODA_FOTO", self.coda))
+        self.enterContext(patch("archivio.foto.PROGRESSIVO_SCANSIONI", self.dati / "progressivo.json"))
+        self.enterContext(redirect_stderr(io.StringIO()))
+
+    def test_rifiuto_di_una_foto_non_blocca_la_successiva(self):
+        foto = self.dati / "foto" / "SCT01"
+        foto.mkdir(parents=True)
+        nomi = ("SCT01_20261202-100000_ND_aaaaaaaaaaaa.jpg", "SCT01_20261202-100001_ND_bbbbbbbbbbbb.jpg")
+        for nome in nomi:
+            (foto / nome).write_bytes(b"JPEG")
+            bot.accoda_foto(nome, "Campi mancanti · Codice set\nL’OCR non ha letto il codice.")
+        rifiuto = requests.Response()
+        rifiuto.status_code = 400
+        rifiuto._content = b'{"ok":false,"description":"Bad Request: PHOTO_INVALID_DIMENSIONS"}'
+        successo = requests.Response()
+        successo.status_code = 200
+        successo._content = b'{"ok":true}'
+        with patch.object(bot.requests, "post", side_effect=[rifiuto, successo]) as invio:
+            bot.inoltra_foto("token-finto", 123)
+        self.assertEqual(invio.call_count, 2)
+        self.assertEqual(invio.call_args.kwargs["data"]["parse_mode"], "HTML")
+        self.assertIn("<b>Carta da verificare</b>", invio.call_args.kwargs["data"]["caption"])
+        self.assertIn("Campi mancanti · Codice set", invio.call_args.kwargs["data"]["caption"])
+        self.assertTrue((self.coda / f"{nomi[0]}.invio_fallito").is_file())
+        self.assertTrue((self.coda / f"{nomi[1]}.inviata").is_file())
+        self.assertTrue((foto / nomi[0]).is_file())
+        bot.accoda_foto(nomi[0])
+        self.assertFalse((self.coda / f"{nomi[0]}.da_inviare").exists())
+        duplicato = self.coda / f"{nomi[1]}.da_inviare"
+        duplicato.touch()
+        with patch.object(bot, "invia_foto") as invia:
+            bot.inoltra_foto("token-finto", 123)
+        invia.assert_not_called()
+        self.assertFalse(duplicato.exists())
+
+    def test_il_menu_usa_solo_comandi_attaccati_e_i_vecchi_comandi_restano_riconosciuti(self):
+        self.assertTrue(all(nome.isascii() and nome.isalnum() for nome in bot.COMANDI))
+        privato = {"chat": {"id": 123, "type": "private"}}
+        for testo in ("/recupera", "/recupera_piattaforma"):
+            self.assertEqual(bot.comando_autorizzato({**privato, "text": testo}, 123), ("recupera", None))
+        self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/recupera altro"}, 123))
+
+    def test_foto_retro_ha_didascalia_carta_capovolta(self):
+        foto = self.dati / "foto" / "SCT01" / "SCT01_20261202-100000_RETRO_aaaaaaaaaaaa.jpg"
+        foto.parent.mkdir(parents=True)
+        foto.write_bytes(b"JPEG")
+        bot.accoda_foto(foto.name)
+
+        with patch.object(bot, "invia_foto", return_value=Mock(status_code=200)) as invia:
+            bot.inoltra_foto("token-finto", 123)
+
+        self.assertIn("<b>Carta capovolta</b>", invia.call_args.args[-1])
+        self.assertNotIn("Dati di riconoscimento incompleti", invia.call_args.args[-1])
+        self.assertTrue((self.coda / f"{foto.name}.inviata").is_file())
+
+    def test_inoltra_anche_il_jpeg_completo_dopo_recupero_ir(self):
+        from archivio.foto import MOTIVO_FOTO_RECUPERO, salva_foto
+
+        archivio = self.dati / "foto"
+        foto = salva_foto(Image.new("RGB", (40, 30)), "SCT01", datetime(2026, 12, 3), "LOB-EN001", "12", archivio)
+        bot.accoda_foto(foto.name, MOTIVO_FOTO_RECUPERO)
+        self.assertEqual(foto.name, "SCT01_20261203-000000_LOB-EN001_000012.jpg")
+        self.assertEqual(bot.foto_scansione("12", archivio), foto)
+
+        with patch.object(bot, "invia_foto", return_value=Mock(status_code=200)) as invia:
+            bot.inoltra_foto("token-finto", 123)
+
+        _, _, nome, _, didascalia = invia.call_args.args
+        self.assertEqual(nome, foto.name)
+        self.assertIn("ID scansione · 000012", didascalia)
+        self.assertIn(MOTIVO_FOTO_RECUPERO, didascalia)
+
+    def test_offset_scaduto_e_avviso_fallito_non_bloccano_il_polling(self):
+        self.cursore.write_text('{"update": 400, "update_salvato_il": 100}', encoding="utf-8")
+        controllo = bot.ControlloScansione()
+        controllo.avvisi.append("Avviso rifiutato")
+        offset_ricevuti = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "sendMessage":
+                raise OSError("Invio sospeso")
+            if metodo == "getUpdates":
+                offset_ricevuti.append(payload["offset"])
+                if len(offset_ricevuti) == 1:
+                    return [{"update_id": 25}]
+                raise KeyboardInterrupt
+
+        with patch.object(bot, "api_telegram", side_effect=api), \
+                patch.object(bot, "ControlloScansione", return_value=controllo), \
+                patch.object(controllo, "verifica_aggiornamento"), \
+                patch.object(bot, "time", return_value=100 + bot.DURATA_AGGIORNAMENTI_TELEGRAM):
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+
+        self.assertEqual(offset_ricevuti, [0, 26])
+        self.assertEqual(len(controllo.avvisi), 1)
+
+    def test_polling_ritenta_con_attesa_progressiva_e_conserva_il_cursore(self):
+        self.cursore.write_text('{"update": 31, "update_salvato_il": 100}', encoding="utf-8")
+        problemi = [
+            URLError(TimeoutError()), requests.ConnectionError(), requests.ReadTimeout(),
+            requests.ReadTimeout(), requests.ReadTimeout(), [], requests.ConnectionError(), KeyboardInterrupt(),
+        ]
+        sessione = Mock()
+        offset_ricevuti = []
+
+        def api(_token, metodo, payload, **kwargs):
+            if metodo == "getUpdates":
+                self.assertIs(kwargs["sessione"], sessione)
+                offset_ricevuti.append(payload["offset"])
+                esito = problemi.pop(0)
+                if isinstance(esito, BaseException):
+                    raise esito
+                return esito
+
+        log, ripristino = io.StringIO(), io.StringIO()
+        with patch.object(bot, "api_telegram", side_effect=api), \
+                patch.object(bot.requests, "Session", return_value=sessione), \
+                patch.object(bot.ControlloScansione, "verifica_aggiornamento"), \
+                patch.object(bot, "sleep") as attendi, patch.object(bot, "time", return_value=100), \
+                redirect_stderr(log), redirect_stdout(ripristino):
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+        self.assertEqual(attendi.call_args_list, [call(n) for n in (2, 4, 8, 16, 30, 2)])
+        self.assertEqual(offset_ricevuti, [31] * 8)
+        self.assertEqual(log.getvalue().count("Connessione a Telegram interrotta"), 2)
+        self.assertEqual(ripristino.getvalue().count("Connessione a Telegram ripristinata"), 1)
+        sessione.close.assert_called_once_with()
+
+    def test_status_riporta_i_componenti_a_riposo(self):
+        with patch.multiple(bot, FILE_STATO=self.dati / "stato.json", PENDENTE=self.dati / "pendente.json",
+                            BLOCCO_SCANNER=self.dati / "scanner.lock"), \
+                patch.object(counter, "BLOCCO_DISPLAY", self.dati / "display.lock"), \
+                patch.object(counter, "porta_display", return_value="COM3"), \
+                patch.object(bot, "porta_esp32", return_value="COM4"), \
+                patch.object(bot, "diagnostica_esp32", return_value=("IDLE", 1)), \
+                patch.object(bot, "fotografa", return_value=Image.new("RGB", (1920, 1080))):
+            risposta = bot.risposta_comando("status")
+        for atteso in ("COM4 · IDLE", "IR · libero · D0=1", "Motore DC · fermo", "Motore passo-passo · fermo",
+                       "Servo piattaforma · fermo", "1920×1080", "Display Turing · COM3", "OCR", "Google Sheets"):
+            self.assertIn(atteso, risposta)
+
+    def test_status_durante_scansione_usa_la_telemetria_senza_riaprire_le_periferiche(self):
+        stato = self.dati / "stato.json"
+        bot.scrivi_json(stato, {"fase": "attesa carta", "scatola": "BOX01", "carte": 6, "esp32": ["FEED", 0],
+                              "fotocamera": "verificata", "aggiornato": datetime.now().astimezone().isoformat()})
+        blocco = self.dati / "scanner.lock"
+        with patch.multiple(bot, FILE_STATO=stato, PENDENTE=self.dati / "pendente.json", BLOCCO_SCANNER=blocco), \
+                patch.object(counter, "porta_display", return_value=None), \
+                patch.object(bot, "diagnostica_esp32") as seriale, patch.object(bot, "fotografa") as foto, \
+                bot.blocco_esclusivo(blocco):
+            risposta = bot.stato_corrente()
+        self.assertIn("Carte elaborate · 6", risposta)
+        self.assertIn("IR · occupato", risposta)
+        self.assertIn("Motore DC · in movimento comandato", risposta)
+        seriale.assert_not_called()
+        foto.assert_not_called()
+
+    def test_avvisi_di_recupero_e_timeout_carta(self):
+        stato = self.dati / "stato.json"
+        controllo = bot.ControlloScansione()
+
+        def simula(_scatola, **opzioni):
+            opzioni["avviso_recupero"](False)
+            opzioni["avviso_recupero"](True)
+            bot.scrivi_json(stato, {"sessione": "nuova", "carte": 2, "motivo_fine": "timeout_carta"})
+
+        with patch.object(bot, "FILE_STATO", stato), patch("ciclo_scansione.avvia_scansione", side_effect=simula):
+            controllo.esegui("BOX01", None)
+        avvio, recupero, fine = controllo.avvisi
+        self.assertIn("Recupero automatico avviato", avvio)
+        self.assertIn("Recupero automatico riuscito", recupero)
+        self.assertIn("Scansione terminata per timeout", fine)
+        self.assertIn("Carte elaborate · 2", fine)
+
+    def test_recupera_manuale_avvia_un_nuovo_ciclo_e_riferisce_ir_ancora_bloccato(self):
+        controllo = bot.ControlloScansione()
+        with patch.object(bot, "PENDENTE", self.dati / "pendente.json"), \
+                patch("operazioni_scanner.controlla_esp32") as controlla:
+            controllo.manutenzione("recupera", None, False)
+            self.assertTrue(controlla.call_args.kwargs["recupera"])
+            self.assertIn("sensore IR è libero", controllo.avvisi.pop())
+            controlla.side_effect = bot.protocollo.ErroreESP32("IR_BLOCKED")
+            controllo.manutenzione("recupera", None, False)
+        self.assertIn("IR ancora occupato dopo i tentativi", controllo.avvisi.pop())
+        self.assertEqual(controlla.call_count, 2)
+
+    def test_problemi_temporanei_o_di_chat_lasciano_la_foto_in_coda(self):
+        foto = self.dati / "foto" / "SCT01"
+        foto.mkdir(parents=True)
+        nome = "SCT01_20261202-100000_ND_aaaaaaaaaaaa.jpg"
+        (foto / nome).write_bytes(b"JPEG")
+        bot.accoda_foto(nome)
+        for codice, descrizione in ((429, "Too Many Requests"), (503, "Service Unavailable"), (400, "chat not found")):
+            with self.subTest(codice=codice):
+                risposta = requests.Response()
+                risposta.status_code = codice
+                risposta._content = json.dumps({"ok": False, "description": descrizione}).encode()
+                with patch.object(bot.requests, "post", return_value=risposta), self.assertRaises(requests.HTTPError):
+                    bot.inoltra_foto("token-finto", 123)
+                self.assertTrue((self.coda / f"{nome}.da_inviare").is_file())
+
+    def test_ripristina_cursore_senza_ripetere_gli_errori_precedenti(self):
+        def riga(messaggio):
+            return json.dumps({"data": "2026-12-02T18:20:00+01:00", "fase": "OCR", "messaggio": messaggio}).encode() + b"\n"
+
+        vecchio = riga("Errore già registrato")
+        nuovo = riga("Nuovo errore <OCR> & rete")
+        self.errori.write_bytes(vecchio + nuovo[:10])
+        self.cursore.write_bytes(b"{")
+        cursore = bot.carica_cursore()
+        self.assertEqual(cursore["errori"], len(vecchio))
+        self.assertEqual(bot.carica_cursore(), cursore)
+        copia, = self.dati.glob("*.corrotto.json")
+        self.assertEqual(copia.read_bytes(), b"{")
+        with self.errori.open("ab") as file:
+            file.write(nuovo[10:])
+        inviati = []
+        bot.inoltra_errori(inviati.append, cursore, cursore.update)
+        self.assertEqual(inviati, ["<b>Errore del catalogatore</b>\n\n02/12/2026 · 18:20:00\n"
+                                  "Fase · OCR\nNuovo errore &lt;OCR&gt; &amp; rete"])
+        self.assertEqual(cursore["errori"], len(vecchio + nuovo))
+
+    def test_impaginazione_rispetta_il_limite_senza_spezzare_caratteri_o_entita(self):
+        testo = bot.messaggio("Scansione", "<carta> & 🃏" * 1000, limite=1024)
+        self.assertTrue(testo.startswith("<b>Scansione</b>\n\n&lt;carta&gt; &amp; 🃏"))
+        self.assertTrue(testo.endswith("…"))
+        visibile = unescape(testo.replace("<b>", "").replace("</b>", ""))
+        self.assertLessEqual(len(visibile.encode("utf-16-le")) // 2, 1024)
+
+    def test_comandi_scansione_solo_dalla_chat_privata_e_senza_ripetere_avvii(self):
+        def aggiornamento(numero, testo, *, chat=123, data=100, **campi):
+            return {"update_id": numero, "message": {
+                "chat": {"id": chat, "type": "private"}, "text": testo, "date": data, **campi,
+            }}
+
+        risposta = {"reply_to_message": {"message_id": 42}}
+        comandi = [
+            aggiornamento(1, "/startscan", chat=456),
+            aggiornamento(2, "/startscan", data=99),
+            aggiornamento(3, "/start"),
+            aggiornamento(4, "/startscan@Bot SCT02"),
+            aggiornamento(5, "120"),
+            aggiornamento(6, "120", chat=456, **risposta),
+            aggiornamento(7, "120", forward_origin={"type": "user"}, **risposta),
+            aggiornamento(8, "120", data=99, **risposta),
+            aggiornamento(9, "120", **risposta),
+            aggiornamento(10, "120", **risposta),
+            aggiornamento(11, "/stopscan"),
+        ]
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "setMyCommands":
+                self.assertEqual(payload["scope"], {"type": "chat", "chat_id": 123})
+                self.assertTrue({"startscan", "stopscan"} <= {voce["command"] for voce in payload["commands"]})
+                return True
+            if metodo == "getUpdates":
+                rimasti = [comando for comando in comandi if comando["update_id"] >= payload["offset"]]
+                if not rimasti:
+                    raise KeyboardInterrupt
+                return rimasti
+            risposte.append(payload["text"])
+            if payload.get("reply_markup") == {"force_reply": True}:
+                return {"message_id": 42}
+            if payload["text"] == "Avvio in corso":
+                raise OSError("Risposta Telegram persa")
+
+        with patch.object(bot, "ControlloScansione") as controllo, patch.object(bot, "api_telegram", side_effect=api), \
+                patch.object(bot, "time", return_value=100), patch.object(bot, "sleep"):
+            scansione = controllo.return_value
+            scansione.avvisi = []
+            scansione.lavoro = None
+            scansione.avvia.return_value = "Avvio in corso"
+            scansione.ferma.return_value = "Arresto richiesto"
+            bot.ascolta("token-finto", 123)
+
+        scansione.avvia.assert_called_once_with("SCT02", 120)
+        scansione.ferma.assert_called_once_with()
+        self.assertIn("Serve un nuovo comando", risposte[0])
+        self.assertIn("Elenco dei comandi disponibili", risposte[1])
+        self.assertIn("Scatola · SCT02", risposte[2])
+        self.assertIn("Serve un nuovo comando", risposte[3])
+        self.assertIn("Serve un nuovo comando", risposte[4])
+        self.assertEqual(risposte[5:], ["Avvio in corso", "Arresto richiesto"])
+        self.assertEqual(bot.leggi_json(self.cursore)["update"], 12)
+
+    def test_catalogo_restituisce_il_link_configurato_a_ogni_richiesta_privata(self):
+        richieste = iter([
+            ("/catalogo", 456, "private"),
+            ("/catalogo", 123, "group"),
+            ("/help", 123, "private"),
+            ("/catalogo", 123, "private"),
+            ("/catalogo@Bot", 123, "private"),
+        ])
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "setMyCommands":
+                comandi = {voce["command"] for voce in payload["commands"]}
+                self.assertTrue({"catalogo", "catalogocsv"} <= comandi)
+            elif metodo == "getUpdates":
+                richiesta = next(richieste, None)
+                if richiesta is None:
+                    raise KeyboardInterrupt
+                testo, chat, tipo = richiesta
+                return [{"update_id": payload["offset"], "message": {
+                    "chat": {"id": chat, "type": tipo}, "text": testo,
+                }}]
+            elif metodo == "sendMessage":
+                self.assertEqual(payload["chat_id"], 123)
+                risposte.append(payload["text"])
+
+        with patch.dict(os.environ, {"CATALOGATORE_FOGLIO_ID": "  foglio-prova_123  "}), \
+                patch.object(bot, "api_telegram", side_effect=api):
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+
+        guida, primo_link, secondo_link = risposte
+        self.assertIn("/catalogo", guida)
+        self.assertIn("/catalogocsv", guida)
+        self.assertIn("https://docs.google.com/spreadsheets/d/foglio-prova_123/edit", primo_link)
+        self.assertEqual(primo_link, secondo_link)
+
+    def test_catalogo_csv_invia_il_file_corrente_solo_alla_chat_privata_autorizzata(self):
+        catalogo = self.dati / "catalogo_locale.csv"
+        primo = b"\xef\xbb\xbfNome carta;Codice set\r\nKuriboh;MRD-I071\r\n"
+        secondo = primo + b"Exodia;LOB-I101\r\n"
+        richieste = iter([
+            (456, "private", None),
+            (123, "group", None),
+            (123, "private", None),
+            (123, "private", primo),
+            (123, "private", secondo),
+        ])
+        messaggi = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                richiesta = next(richieste, None)
+                if richiesta is None:
+                    raise KeyboardInterrupt
+                chat, tipo, contenuto = richiesta
+                if contenuto is not None:
+                    catalogo.write_bytes(contenuto)
+                return [{"update_id": payload["offset"], "message": {
+                    "chat": {"id": chat, "type": tipo}, "text": "/catalogocsv", "date": 100,
+                }}]
+            if metodo == "sendMessage":
+                messaggi.append(payload)
+
+        with patch.object(bot, "FILE_CATALOGO", catalogo), patch.object(bot, "time", return_value=100), \
+                patch.object(bot, "api_telegram", side_effect=api), patch.object(bot.requests, "post") as invio:
+            invio.return_value.json.return_value = {"ok": True}
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+
+        self.assertEqual(len(messaggi), 1)
+        self.assertEqual(messaggi[0]["chat_id"], 123)
+        self.assertIn("non è ancora disponibile", messaggi[0]["text"])
+        self.assertEqual(invio.call_count, 2)
+        for chiamata, contenuto in zip(invio.call_args_list, (primo, secondo)):
+            self.assertTrue(chiamata.args[0].endswith("/sendDocument"))
+            self.assertEqual(chiamata.kwargs["data"], {"chat_id": 123})
+            self.assertEqual(chiamata.kwargs["files"], {"document": (catalogo.name, contenuto, "text/csv")})
+
+    def test_pulisci_chat_cancella_solo_i_messaggi_della_chat_privata_autorizzata(self):
+        richieste = iter([
+            {"chat": {"id": 456, "type": "private"}},
+            {"chat": {"id": 123, "type": "group"}},
+            {"date": 99},
+            {"forward_origin": {"type": "user"}},
+            {},
+        ])
+        cancellati = set()
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "setMyCommands":
+                self.assertIn("puliscichat", {voce["command"] for voce in payload["commands"]})
+            elif metodo == "getUpdates":
+                richiesta = next(richieste, None)
+                if richiesta is None:
+                    raise KeyboardInterrupt
+                return [{"update_id": payload["offset"], "message": {
+                    "chat": {"id": 123, "type": "private"}, "text": "/puliscichat",
+                    "date": 100, "message_id": 520, **richiesta,
+                }}]
+            elif metodo == "deleteMessages":
+                self.assertEqual(payload["chat_id"], 123)
+                self.assertEqual(bot.leggi_json(self.cursore)["update"], 5)
+                identificativi = payload["message_ids"]
+                self.assertLessEqual(len(identificativi), 100)
+                if 518 in identificativi:
+                    corpo = io.BytesIO(b'''{"description":"Bad Request: message can't be deleted for everyone"}''')
+                    raise HTTPError("https://example.com", 400, "Bad Request", {}, corpo)
+                self.assertTrue(cancellati.isdisjoint(identificativi))
+                cancellati.update(identificativi)
+                return True
+            elif metodo == "sendMessage":
+                risposte.append(payload["text"])
+
+        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100):
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+
+        self.assertEqual(cancellati, set(range(21, 521)) - {518})
+        self.assertEqual(len(risposte), 2)
+        self.assertTrue(all("Serve un nuovo comando" in risposta for risposta in risposte))
+
+    def test_start_scan_chiede_scatola_e_totale_e_permette_di_correggere_la_risposta(self):
+        messaggi = [
+            ("/startscan", None), ("SCT0 120", 31), ("SCT02 0", 32), ("box7a auto", 33),
+        ]
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                if not messaggi:
+                    raise KeyboardInterrupt
+                testo, id_richiesta = messaggi.pop(0)
+                ricevuto = {"chat": {"id": 123, "type": "private"}, "text": testo, "date": 100}
+                if id_richiesta is not None:
+                    ricevuto["reply_to_message"] = {"message_id": id_richiesta}
+                return [{"update_id": 4 - len(messaggi), "message": ricevuto}]
+            if metodo == "sendMessage":
+                risposte.append(payload)
+                return {"message_id": 30 + len(risposte)}
+
+        controllo = bot.ControlloScansione()
+        with patch.object(bot, "ControlloScansione", return_value=controllo), \
+                patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
+                patch.multiple(bot, BLOCCO_SCANNER=self.dati / "scanner.lock", PENDENTE=self.dati / "pendente.json"), \
+                patch("ciclo_scansione.avvia_scansione") as avvia:
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+
+        self.assertIn("SCT02 120", risposte[0]["text"])
+        self.assertIn("Usa cinque lettere o cifre", risposte[1]["text"])
+        self.assertIn("numero intero positivo", risposte[2]["text"])
+        for risposta in risposte[:3]:
+            self.assertEqual(risposta["reply_markup"], {"force_reply": True})
+        self.assertIn("Scatola · BOX7A", risposte[3]["text"])
+        self.assertIn("Carte previste · automatico", risposte[3]["text"])
+        avvia.assert_called_once()
+        self.assertEqual(avvia.call_args.args, ("BOX7A",))
+        self.assertIsNone(avvia.call_args.kwargs["totale"])
+        self.assertIs(avvia.call_args.kwargs["foto_da_verificare"], bot.accoda_foto)
+
+    def test_comandi_con_parametro_accettano_le_risposte_alle_rispettive_richieste(self):
+        comandi = [
+            ("/fotocarta", None), ("0", 31), ("123", 32),
+            ("/archiviapendente", None), ("124", 33),
+            ("/azzeracontatore", None), ("box7a", 34),
+            ("/azzeracatalogo", None), ("/azzeraconferma", None), ("a0b1c2", 35),
+            ("/startscan BOX7A 130", None),
+        ]
+        moduli = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                indice = max(payload["offset"] - 1, 0)
+                if indice == len(comandi):
+                    raise KeyboardInterrupt
+                testo, id_risposta = comandi[indice]
+                ricevuto = {"chat": {"id": 123, "type": "private"}, "date": 100, "text": testo}
+                if id_risposta:
+                    ricevuto["reply_to_message"] = {"message_id": id_risposta}
+                return [{"update_id": indice + 1, "message": ricevuto}]
+            if metodo == "sendMessage" and payload.get("reply_markup") == {"force_reply": True}:
+                moduli.append(payload["text"])
+                return {"message_id": 30 + len(moduli)}
+
+        controllo = bot.ControlloScansione()
+        with patch.object(bot, "ControlloScansione", return_value=controllo), \
+                patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
+                patch.object(bot, "token_hex", return_value="a0b1c2"), \
+                patch.object(bot, "invia_foto_carta", return_value=None) as invia, \
+                patch.object(controllo, "avvia_manutenzione", return_value=None) as manutenzione, \
+                patch.object(controllo, "azzera_contatore", return_value=None) as azzera, \
+                patch.object(controllo, "avvia", return_value=None) as avvia:
+            self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
+
+        self.assertEqual(len(moduli), 5)
+        self.assertIn("da 1 a 100000", moduli[1])
+        invia.assert_called_once_with("99:token-finto", 123, "000123")
+        self.assertEqual(manutenzione.call_args_list, [call("archiviapendente", "000124"), call("azzeracatalogo")])
+        azzera.assert_called_once_with("BOX7A")
+        avvia.assert_called_once_with("BOX7A", 130)
+
+    def test_azzera_contatore_riprende_da_zero_conservando_righe_e_altre_scatole(self):
+        locale = bot.CatalogoLocale(self.dati / "catalogo.csv")
+        for id_, scatola in (("aaaaaaaaaaaa", "BOX7A"), ("000001", "BOX7A"), ("000002", "SCT01")):
+            locale.registra({"ID scansione": id_, "Scatola": scatola})
+        self.assertEqual(locale.stato_scatola("BOX7A"), (2, 2))
+        blocco = self.dati / "scanner.lock"
+        controllo = bot.ControlloScansione()
+        with patch.multiple(bot, BLOCCO_SCANNER=blocco, FILE_CATALOGO=locale.percorso, PENDENTE=self.dati / "pendente"):
+            with bot.blocco_esclusivo(blocco):
+                self.assertIn("Scanner occupato", controllo.azzera_contatore("BOX7A"))
+            self.assertIn("Contatore azzerato", controllo.azzera_contatore("BOX7A"))
+        self.assertEqual(locale.stato_scatola("BOX7A"), (0, 2))
+        locale.registra({"ID scansione": "000003", "Scatola": "BOX7A"})
+        self.assertEqual(bot.CatalogoLocale(locale.percorso).stato_scatola("BOX7A"), (1, 3))
+        self.assertEqual(locale.stato_scatola("SCT01"), (1, 3))
+        self.assertEqual(len(locale.leggi()[1]), 4)
+
+    def test_azzera_scatola_richiede_conferma_per_la_sola_scatola_indicata(self):
+        comandi = iter([
+            {"text": "/azzerascatola BOX7B"}, {"text": "/azzerascatola"},
+            {"text": "box7a", "reply_to_message": {"message_id": 33}},
+            {"text": "/azzeraconferma abbaba"}, {"text": "/azzeraconferma a0b1c2", "forward_origin": {"type": "user"}},
+            {"text": "/azzeraconferma a0b1c2"}, {"text": "/azzeraconferma a0b1c2"},
+        ])
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                comando = next(comandi, None)
+                if comando is None:
+                    raise KeyboardInterrupt
+                return [{"update_id": payload["offset"], "message": {
+                    "chat": {"id": 123, "type": "private"}, "date": 100, **comando,
+                }}]
+            if metodo == "sendMessage":
+                risposte.append(payload)
+                return {"message_id": 33}
+
+        controllo = bot.ControlloScansione()
+        with patch.object(bot, "ControlloScansione", return_value=controllo), \
+                patch.object(controllo, "avvia_manutenzione", return_value="Cancellazione avviata") as avvia, \
+                patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
+                patch.object(bot, "token_hex", side_effect=["abbaba", "a0b1c2"]):
+            self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
+
+        avvia.assert_called_once_with("azzerascatola", "BOX7A")
+        self.assertIn("Scatola · BOX7B", risposte[0]["text"])
+        self.assertEqual(risposte[1]["reply_markup"], {"force_reply": True})
+        for testo in ("Scatola · BOX7A", "Google Sheets", "foto archiviate", "/azzeraconferma a0b1c2"):
+            self.assertIn(testo, risposte[2]["text"])
+        self.assertIn("Conferma non valida", risposte[3]["text"])
+        self.assertIn("Serve un nuovo comando", risposte[4]["text"])
+        self.assertIn("Conferma non valida", risposte[6]["text"])
+
+    def test_cancellazione_scatola_richiede_lo_scanner_libero_e_salvaguarda_la_carta_in_sospeso(self):
+        blocco, pendente = self.dati / "scanner.lock", self.dati / "pendente.json"
+        controllo = bot.ControlloScansione()
+        with patch.multiple(bot, BLOCCO_SCANNER=blocco, PENDENTE=pendente), \
+                patch("catalogo.manutenzione.reset_catalogo", return_value=3) as reset:
+            with bot.blocco_esclusivo(blocco):
+                controllo.manutenzione("azzerascatola", "BOX7A", False)
+                self.assertIn("Operazione interrotta", controllo.avvisi.pop())
+            bot.scrivi_json(pendente, {"scatola": "BOX7A"})
+            controllo.manutenzione("azzerascatola", "BOX7A", False)
+            self.assertIn("carta in sospeso", controllo.avvisi.pop())
+            reset.assert_not_called()
+
+            bot.scrivi_json(pendente, {"scatola": "SCT01"})
+            controllo.manutenzione("azzerascatola", "BOX7A", False)
+            self.assertIn("Scansioni rimosse · 3", controllo.avvisi.pop())
+            reset.assert_called_once_with("BOX7A")
+
+    def test_risposte_alle_foto_aggiungono_campi_e_ultima_mostra_i_dati_aggiornati(self):
+        locale = bot.CatalogoLocale(self.dati / "catalogo.csv")
+        prima, ultima = "000001", "000002"
+        locale.registra({"ID scansione": prima, "Nome carta": "Kuriboh", "Passcode": "04000200"})
+        locale.registra({"ID scansione": ultima, "Codice set": "LOB-EN005", "Scatola": "SCT01"})
+        _, online = locale.leggi()
+        google = Mock()
+        google.leggi.return_value = bot.COLONNE, online
+
+        def scrivi(numero, aggiornamenti):
+            riga = list(online.values())[numero - 2]
+            for colonna, valore in aggiornamenti.items():
+                riga[colonna - 1] = valore
+
+        google.completa.side_effect = scrivi
+        foto = {"photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True}}
+        comandi = [
+            ("LOB-EN001", prima, 456, foto), ("LOB-EN001", prima, 123, {**foto, "from": {"id": 95, "is_bot": True}}),
+            ("lob-en001", prima, 123, foto), ("Mago Nero", ultima, 123, foto),
+            ("set: ALT-EN001\nid: 04674609", ultima, 123, foto),
+            ("nome: Mago Nero\nid: 04674609", ultima, 123, foto), ("/ultima", ultima, 123, foto),
+        ]
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                if payload["offset"] > len(comandi):
+                    raise KeyboardInterrupt
+                return [{"update_id": i, "message": {
+                    "chat": {"id": chat, "type": "private"}, "date": 100, "text": testo,
+                    "reply_to_message": {**originale, "caption": f"Carta da verificare\n\nID scansione · {id_}"},
+                }} for i, (testo, id_, chat, originale) in enumerate(comandi, 1)]
+            if metodo == "sendMessage":
+                risposte.append(payload["text"])
+
+        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
+                patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), \
+                patch.multiple(bot, FILE_CATALOGO=locale.percorso, FILE_STATO=self.dati / "stato.json"):
+            self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
+
+        self.assertEqual(len(risposte), 5)
+        self.assertIn("LOB-EN001", risposte[0])
+        self.assertIn("una riga per campo", risposte[1])
+        self.assertIn("ciascun campo mancante", risposte[2])
+        self.assertIn("Carta aggiornata", risposte[3])
+        for dato in ("Nome carta · Mago Nero", "Codice set · LOB-EN005", "Codice univoco carta · 04674609",
+                     "ID scansione · 000002", "Scatola · SCT01"):
+            self.assertIn(dato, risposte[4])
+        self.assertEqual(google.completa.call_args_list, [call(2, {3: "LOB-EN001"}),
+                                                          call(3, {2: "Mago Nero", 4: "04674609"})])
+        self.assertEqual(locale.leggi()[1], online)
+
+    def test_foto_invia_un_jpeg_solo_su_richiesta_diretta_della_chat_privata(self):
+        comandi = [
+            {"chat": {"id": 456, "type": "private"}, "date": 100},
+            {"chat": {"id": 123, "type": "group"}, "date": 100},
+            {"chat": {"id": 123, "type": "private"}, "date": 99},
+            {"chat": {"id": 123, "type": "private"}, "date": 100, "forward_origin": {"type": "user"}},
+            {"chat": {"id": 123, "type": "private"}, "date": 100},
+        ]
+        risposte = []
+        invii = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "setMyCommands":
+                self.assertIn("foto", {voce["command"] for voce in payload["commands"]})
+            if metodo == "getUpdates":
+                if payload["offset"] > len(comandi):
+                    raise KeyboardInterrupt
+                return [{"update_id": numero, "message": {"text": "/foto", **comando}}
+                        for numero, comando in enumerate(comandi, 1)]
+            if metodo == "sendMessage":
+                risposte.append(payload["text"])
+
+        def post(url, *, data, files, timeout):
+            nome, file, formato = files["photo"]
+            invii.append((url, data, nome, formato, file.read()))
+            risposta = requests.Response()
+            risposta.status_code = 200
+            risposta._content = b'{"ok":true}'
+            return risposta
+
+        immagine = Image.new("RGB", (40, 30), "green")
+        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
+                patch.object(bot, "BLOCCO_SCANNER", self.dati / "scanner.lock"), \
+                patch.object(bot, "fotografa", return_value=immagine) as scatto, \
+                patch.object(bot.requests, "post", side_effect=post):
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+
+        scatto.assert_called_once()
+        self.assertEqual(scatto.call_args.args[:2], (0, bot.RISOLUZIONE))
+        self.assertEqual(len(risposte), 3)
+        self.assertIn("Serve un nuovo comando", risposte[0])
+        self.assertIn("Serve un nuovo comando", risposte[1])
+        self.assertIn("Foto richiesta", risposte[2])
+        (url, data, nome, formato, jpeg), = invii
+        self.assertTrue(url.endswith("/sendPhoto"))
+        self.assertEqual(data["chat_id"], 123)
+        self.assertIn("Webcam dello scanner", data["caption"])
+        self.assertEqual((nome, formato), ("scanner.jpg", "image/jpeg"))
+        with Image.open(io.BytesIO(jpeg)) as ricevuta:
+            self.assertEqual(ricevuta.format, "JPEG")
+            self.assertEqual(ricevuta.size, immagine.size)
+
+    def test_foto_avvisa_se_lo_scanner_e_occupato_o_lo_scatto_fallisce(self):
+        blocco = self.dati / "scanner.lock"
+        controllo = bot.ControlloScansione()
+        with patch.object(bot, "BLOCCO_SCANNER", blocco), \
+                patch.object(bot, "fotografa", side_effect=OSError("Webcam non disponibile.")) as scatto, \
+                patch.object(bot, "invia_foto") as invio:
+            with bot.blocco_esclusivo(blocco):
+                controllo.scatta_foto("token-finto", 123)
+            scatto.assert_not_called()
+            self.assertIn("Scanner occupato", controllo.avvisi.popleft())
+            controllo.scatta_foto("token-finto", 123)
+            self.assertIn("Webcam non disponibile.", controllo.avvisi.popleft())
+        invio.assert_not_called()
+
+    def test_arresto_riguarda_solo_la_sessione_attiva_anche_se_avviata_in_locale(self):
+        stato = self.dati / "stato.json"
+        blocco = self.dati / "scanner.lock"
+        arresto = self.dati / "arresto.txt"
+        sessione = Sessione("SCT01", None)
+        bot.scrivi_json(stato, sessione.dati)
+        controllo = bot.ControlloScansione()
+        with patch.multiple(bot, FILE_STATO=stato, BLOCCO_SCANNER=blocco, RICHIESTA_ARRESTO=arresto), \
+                patch("ciclo_scansione.RICHIESTA_ARRESTO", arresto):
+            self.assertIn("Nessuna scansione attiva", controllo.ferma())
+            self.assertFalse(arresto.exists())
+            with bot.blocco_esclusivo(blocco):
+                self.assertIn("Arresto richiesto", controllo.ferma())
+                self.assertTrue(sessione.arresto_richiesto())
+                self.assertFalse(Sessione("SCT01", None).arresto_richiesto())
+
+    def test_azzera_richiede_codice_corrispondente_e_utilizzabile_una_volta(self):
+        richieste = iter([
+            ("/azzeraconferma a0b1c2", 123), ("/azzeracatalogo", 123),
+            ("/azzeraconferma a0b1c2", 456), ("/azzeraconferma sbagliato", 123),
+            ("/azzeraconferma a0b1c2", 123), ("/azzeraconferma a0b1c2", 123),
+        ])
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                richiesta = next(richieste, None)
+                if richiesta is None:
+                    raise KeyboardInterrupt
+                testo, chat = richiesta
+                return [{"update_id": payload["offset"], "message": {
+                    "chat": {"id": chat, "type": "private"}, "text": testo, "date": 100,
+                }}]
+            if metodo == "sendMessage":
+                risposte.append(payload["text"])
+
+        controllo = bot.ControlloScansione()
+        with patch.object(bot, "ControlloScansione", return_value=controllo), \
+                patch.object(controllo, "avvia_manutenzione", return_value="Azzeramento avviato") as avvia, \
+                patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
+                patch.object(bot, "token_hex", return_value="a0b1c2"):
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+        avvia.assert_called_once_with("azzeracatalogo")
+        self.assertIn("/azzeraconferma a0b1c2", risposte[1])
+        self.assertIn("tutte le foto dello scanner", risposte[1])
+        self.assertEqual(sum("Conferma non valida" in risposta for risposta in risposte), 3)
+
+    def test_invio_foto_archiviata_con_id_e_scatola_libera(self):
+        from archivio.foto import foto_scansione, salva_foto
+        from datetime import datetime
+
+        identificativo = "abc123def456"
+        foto = salva_foto(Image.new("RGB", (40, 30), "green"), "boX7a", datetime(2026, 12, 3),
+                          "RETRO", identificativo, self.dati)
+        self.assertEqual(foto.parent.name, "BOX7A")
+        self.assertEqual(foto_scansione(identificativo.upper(), self.dati), foto)
+        self.assertIsNone(foto_scansione("123456789abc", self.dati))
+        risposta = requests.Response()
+        risposta.status_code = 200
+        risposta._content = b'{"ok":true}'
+        jpeg_inviati = []
+
+        def invia(_token, chat, nome, file, didascalia):
+            self.assertEqual((chat, nome), (123, foto.name))
+            self.assertIn(identificativo, didascalia)
+            jpeg_inviati.append(file.read())
+            return risposta
+
+        with patch.object(bot, "foto_scansione", side_effect=lambda id_: foto_scansione(id_, self.dati)), \
+                patch.object(bot, "invia_foto", side_effect=invia):
+            self.assertIsNone(bot.invia_foto_carta("token-finto", 123, identificativo))
+            self.assertIn("Nessun JPEG", bot.invia_foto_carta("token-finto", 123, "123456789abc"))
+            self.assertIn("12 caratteri", bot.invia_foto_carta("token-finto", 123, ".."))
+        self.assertEqual(jpeg_inviati, [foto.read_bytes()])
+
+    def test_prezzi_incrementali_ogni_minuto_e_rinnovo_dopo_dodici_ore(self):
+        with patch.object(bot, "monotonic", return_value=0) as ora, patch.object(bot, "Thread") as thread:
+            controllo = bot.ControlloScansione()
+            thread.return_value.is_alive.return_value = False
+            controllo.preventivi["codice"] = "preventivo"
+            ora.return_value = 59
+            controllo.verifica_aggiornamento()
+            thread.assert_not_called()
+            ora.return_value = 60
+            controllo.verifica_aggiornamento()
+            thread.assert_called_once()
+            self.assertIn("codice", controllo.preventivi)
+            ora.return_value = 43200
+            controllo.verifica_aggiornamento()
+            self.assertEqual(thread.call_count, 2)
+            self.assertEqual(controllo.preventivi, {})
+
+    def test_ricerca_prezzi_e_scansione_possono_partire_in_parallelo(self):
+        blocco = self.dati / "scanner.lock"
+        controllo = bot.ControlloScansione()
+        contesto = get_context("spawn")
+        ricerca_avviata, riprendi = contesto.Event(), contesto.Event()
+        scansione_avviata = Event()
+        ricerca = partial(ricerca_prezzi_lenta, ricerca_avviata, riprendi)
+        try:
+            with patch.multiple(bot, BLOCCO_SCANNER=blocco, PENDENTE=self.dati / "pendente.json",
+                                esegui_aggiornamento_prezzi=ricerca), \
+                    patch.object(controllo, "esegui", side_effect=lambda *_: scansione_avviata.set()):
+                with bot.blocco_esclusivo(blocco) as libero:
+                    self.assertTrue(libero)
+                    self.assertIn("Operazione avviata", controllo.avvia_manutenzione("aggiornavalori"))
+                    self.assertTrue(ricerca_avviata.wait(5))
+                self.assertIn("Ricerca prezzi già in corso", controllo.avvia_manutenzione("aggiornavalori"))
+                self.assertIn("Controlli di avvio", controllo.avvia("BOX7A", 1))
+                self.assertTrue(scansione_avviata.wait(5))
+                self.assertTrue(controllo.lavoro_prezzi.is_alive())
+        finally:
+            riprendi.set()
+            for lavoro in (controllo.lavoro, controllo.lavoro_prezzi):
+                if lavoro is not None:
+                    lavoro.join(5)
+        self.assertNotEqual(controllo.preventivi["pid"], os.getpid())
+        self.assertIn("Prezzi aggiornati · 1 su 1 righe", controllo.avvisi.popleft())
+
+    def test_avvio_con_display_scollegato(self):
+        controllo = bot.ControlloScansione()
+        sondato = Event()
+        thread_terminato = Event()
+        verifiche = []
+        run = counter.run
+
+        def display(**kwargs):
+            try:
+                run(**kwargs)
+            finally:
+                thread_terminato.set()
+
+        def avvia(*_args, pronto, **_kwargs):
+            pronto()
+            verifiche.append((sondato.wait(3), thread_terminato.is_set()))
+
+        def assente():
+            sondato.set()
+            return None
+
+        with patch.object(bot, "FILE_STATO", self.dati / "stato.json"), \
+                patch("ciclo_scansione.avvia_scansione", side_effect=avvia) as avvia_scansione, \
+                patch.object(counter, "BLOCCO_DISPLAY", self.dati / "display.lock"), \
+                patch.object(counter, "porta_display", side_effect=assente), \
+                patch.object(counter, "run", side_effect=display):
+            controllo.esegui("BOX7A", 1)
+            self.assertTrue(thread_terminato.wait(3))
+        avvia_scansione.assert_called_once()
+        self.assertEqual(verifiche, [(True, False)])
+        self.assertIn("Scansione avviata", controllo.avvisi.popleft())
+
+    def test_avvisi_di_fine_scansione(self):
+        stato = self.dati / "stato.json"
+        for motivo, titolo in (("totale_raggiunto", "Scansione completata"),
+                               ("timeout_carta", "Scansione terminata per timeout")):
+            with self.subTest(motivo=motivo), patch.object(bot, "FILE_STATO", stato):
+                controllo = bot.ControlloScansione()
+
+                def termina(*_args, **_kwargs):
+                    bot.scrivi_json(stato, {"sessione": motivo, "motivo_fine": motivo, "carte": 1})
+
+                with patch("ciclo_scansione.avvia_scansione", side_effect=termina):
+                    controllo.esegui("BOX7A", 1)
+                self.assertIn(titolo, controllo.avvisi.popleft())

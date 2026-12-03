@@ -1,0 +1,199 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch, sentinel
+
+from google.auth.exceptions import DefaultCredentialsError
+
+from .google_sheets import CatalogoGoogle, id_foglio_configurato
+from .schema import COLONNA_CARDMARKET, COLONNE, riga_catalogo
+
+
+class TestScritturaGoogle(TestCase):
+    def test_scheda_vuota_disponibile_per_inizializzazione(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        sessione.get.return_value.json.return_value = {"range": "'Carte'!A1:Z1000"}
+
+        self.assertEqual(catalogo.leggi(), ((), {}))
+        sessione.get.return_value.json.return_value = {"values": [["Intestazione estranea"]]}
+        with self.assertRaisesRegex(ValueError, "intestazioni"):
+            catalogo.leggi()
+
+    def test_fissa_le_altezze_originali_prima_di_scrivere(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        sessione.get.return_value.json.side_effect = [
+            {"sheets": [{"properties": {"sheetId": 7, "gridProperties": {
+                "rowCount": 100, "columnCount": len(COLONNE),
+            }}}]},
+            {"sheets": [{"data": [{"startRow": 3, "rowMetadata": [
+                {"pixelSize": 21}, {"pixelSize": 38},
+            ]}]}]},
+        ]
+        righe = [
+            riga_catalogo(["012345abcdef", "Mago Nero"]),
+            riga_catalogo(["abcdef012345", "Drago Bianco"]),
+        ]
+        righe[0][COLONNE.index("Testo carta")] = "Prima riga\nSeconda riga"
+        sessione.put.return_value.json.return_value = {
+            "updatedRows": 2, "updatedData": {"values": righe},
+        }
+
+        catalogo.scrivi(4, righe)
+
+        sessione.get.assert_called_with(
+            catalogo.base,
+            params={"ranges": "'Carte'!A4:A5", "fields": "sheets(data(startRow,rowMetadata(pixelSize)))"},
+            timeout=15,
+        )
+        sessione.post.assert_called_once_with(catalogo.base + ":batchUpdate", json={"requests": [
+            {"updateDimensionProperties": {
+                "range": {"sheetId": 7, "dimension": "ROWS", "startIndex": 3, "endIndex": 4},
+                "properties": {"pixelSize": 21}, "fields": "pixelSize",
+            }},
+            {"updateDimensionProperties": {
+                "range": {"sheetId": 7, "dimension": "ROWS", "startIndex": 4, "endIndex": 5},
+                "properties": {"pixelSize": 38}, "fields": "pixelSize",
+            }},
+        ]}, timeout=15)
+        sessione.put.assert_called_once()
+        self.assertEqual(sessione.put.call_args.kwargs["json"]["values"], righe)
+        self.assertEqual([chiamata[0] for chiamata in sessione.method_calls],
+                         ["get", "get", "post", "put"])
+
+    def test_reset_scrive_solo_valori_e_preserva_formati_e_altezze(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        with patch.object(catalogo, "_mantieni_altezze") as altezze, \
+                patch.object(catalogo, "_valori", return_value=[list(COLONNE)]):
+            catalogo.azzera(5)
+        altezze.assert_called_once_with(1, 5)
+        modifiche = sessione.post.call_args.kwargs["json"]["requests"][0]["updateCells"]
+        self.assertEqual(modifiche["range"]["endRowIndex"], 5)
+        self.assertEqual(modifiche["fields"], "userEnteredValue")
+        self.assertEqual(len(modifiche["rows"]), 1)
+
+    def test_elimina_righe_solo_negli_intervalli_indicati_dal_basso(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7}
+
+        catalogo.elimina_righe([2, 3, 7, 9, 10])
+
+        sessione.post.assert_called_once_with(catalogo.base + ":batchUpdate", timeout=60, json={
+            "requests": [{"deleteDimension": {"range": {
+                "sheetId": 7, "dimension": "ROWS", "startIndex": primo, "endIndex": ultimo,
+            }}} for primo, ultimo in ((8, 10), (6, 7), (1, 3))],
+        })
+        sessione.get.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "intestazioni"):
+            catalogo.elimina_righe([1, 3])
+
+    def test_prezzi_toccano_solo_le_celle_attese(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        sessione.post.return_value.json.return_value = {"responses": [{}]}
+        with patch.object(catalogo, "_mantieni_altezze") as altezze:
+            catalogo.scrivi_valori({8: (None, "0.35", None)})
+        altezze.assert_called_once_with(8, 8)
+        self.assertEqual(sessione.post.call_args.kwargs["json"]["data"], [
+            {"range": "'Carte'!E8:G8", "values": [[None, 0.35, None]]},
+        ])
+
+    def test_migrazione_inserisce_la_colonna_f_e_la_sua_intestazione_insieme(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7}
+        catalogo.aggiungi_cardmarket()
+        richieste = sessione.post.call_args.kwargs["json"]["requests"]
+        self.assertEqual(richieste[0]["insertDimension"]["range"],
+                         {"sheetId": 7, "dimension": "COLUMNS", "startIndex": 5, "endIndex": 6})
+        self.assertEqual(richieste[1]["updateCells"]["start"],
+                         {"sheetId": 7, "rowIndex": 0, "columnIndex": 5})
+        self.assertEqual(richieste[1]["updateCells"]["rows"],
+                         [{"values": [{"userEnteredValue": {"stringValue": COLONNA_CARDMARKET}}]}])
+
+    def test_completamento_scrive_solo_i_campi_scelti_e_conserva_gli_zeri(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        sessione.post.return_value.json.return_value = {"totalUpdatedCells": 2}
+        with patch.object(catalogo, "_mantieni_altezze") as altezze:
+            catalogo.completa(8, {2: "Mago Nero", 4: "04674609"})
+        altezze.assert_called_once_with(8, 8)
+        sessione.post.assert_called_once_with(catalogo.base + "/values:batchUpdate", timeout=15, json={
+            "valueInputOption": "RAW", "data": [
+                {"range": "'Carte'!B8", "values": [["Mago Nero"]]},
+                {"range": "'Carte'!D8", "values": [["04674609"]]},
+            ],
+        })
+
+    def test_id_progressivo_numerico_letto_da_sheets_viene_normalizzato(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        sessione.get.return_value.json.return_value = {"values": [list(COLONNE), [123, "Mago Nero"]]}
+        _, righe = catalogo.leggi()
+        self.assertEqual(righe["000123"][:2], ["000123", "Mago Nero"])
+
+
+class TestCredenzialiGoogle(TestCase):
+    def setUp(self):
+        appdata = Path(self.enterContext(TemporaryDirectory()))
+        self.file_locale = appdata / "CatalogatoreYuGiOh" / "google-sheets.json"
+        self.file_id_foglio = appdata / "foglio-id.txt"
+        self.file_id_foglio.write_text("foglio-locale\n", encoding="utf-8")
+        self.enterContext(patch("catalogo.google_sheets.FILE_ID_FOGLIO", self.file_id_foglio))
+        self.enterContext(patch.dict(os.environ, {"LOCALAPPDATA": str(appdata)}, clear=True))
+        self.adc = self.enterContext(patch("google.auth.default", return_value=(sentinel.adc, None)))
+        self.carica = self.enterContext(patch("google.auth.load_credentials_from_file",
+                                              return_value=(sentinel.file_locale, None)))
+        self.sessione = self.enterContext(patch("google.auth.transport.requests.AuthorizedSession"))
+
+    def test_usa_il_file_locale_se_presente(self):
+        self.file_locale.parent.mkdir()
+        self.file_locale.write_text("{}", encoding="utf-8")
+
+        self.assertEqual(CatalogoGoogle.da_ambiente().id_foglio, "foglio-locale")
+
+        self.carica.assert_called_once_with(str(self.file_locale),
+                                            scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        self.adc.assert_not_called()
+        self.sessione.assert_called_once_with(sentinel.file_locale)
+        self.assertNotIn("GOOGLE_APPLICATION_CREDENTIALS", os.environ)
+
+    def test_il_percorso_esplicito_ha_precedenza(self):
+        self.file_locale.parent.mkdir()
+        self.file_locale.write_text("{}", encoding="utf-8")
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = "credenziali-esplicite.json"
+        os.environ["CATALOGATORE_FOGLIO_ID"] = "foglio-fittizio"
+
+        self.assertEqual(CatalogoGoogle.da_ambiente().id_foglio, "foglio-fittizio")
+
+        self.adc.assert_called_once_with(scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        self.carica.assert_not_called()
+        self.sessione.assert_called_once_with(sentinel.adc)
+
+    def test_senza_file_locale_usa_adc(self):
+        CatalogoGoogle.da_ambiente()
+
+        self.adc.assert_called_once_with(scopes=["https://www.googleapis.com/auth/spreadsheets"])
+        self.carica.assert_not_called()
+        self.sessione.assert_called_once_with(sentinel.adc)
+
+    def test_senza_credenziali_indica_dove_inserirle(self):
+        self.adc.side_effect = DefaultCredentialsError("Credenziali assenti")
+
+        with self.assertRaises(DefaultCredentialsError) as esito:
+            CatalogoGoogle.da_ambiente()
+
+        self.assertIn(str(self.file_locale), str(esito.exception))
+        self.assertIn("GOOGLE_APPLICATION_CREDENTIALS", str(esito.exception))
+
+    def test_senza_id_indica_la_configurazione_locale(self):
+        self.file_id_foglio.unlink()
+        with self.assertRaisesRegex(ValueError, "dati/foglio-id.txt"):
+            id_foglio_configurato()
