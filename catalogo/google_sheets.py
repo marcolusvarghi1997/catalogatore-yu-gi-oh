@@ -112,6 +112,7 @@ class CatalogoGoogle:
                 "rows": [{"values": [{"userEnteredValue": {"stringValue": COLONNA_CARDMARKET}}]}],
                 "fields": "userEnteredValue",
             }},
+            self._richiesta_larghezze(),
         ]})
         risposta.raise_for_status()
         self.griglia = None
@@ -175,6 +176,18 @@ class CatalogoGoogle:
         )
         risposta.raise_for_status()
 
+    def _richiesta_larghezze(self):
+        return {"autoResizeDimensions": {"dimensions": {
+            "sheetId": self.griglia["sheetId"], "dimension": "COLUMNS",
+            "startIndex": 0, "endIndex": len(COLONNE),
+        }}}
+
+    def _adatta_larghezze(self):
+        risposta = self.sessione.post(
+            self.base + ":batchUpdate", json={"requests": [self._richiesta_larghezze()]}, timeout=15,
+        )
+        risposta.raise_for_status()
+
     def scrivi(self, prima, righe):
         ultima = prima + len(righe) - 1
         self._riserva(ultima)
@@ -194,6 +207,7 @@ class CatalogoGoogle:
         confermate = confermate[:da_normalizzare] + [riga_catalogo(riga) for riga in confermate[da_normalizzare:]]
         if esito.get("updatedRows") != len(righe) or confermate != righe:
             raise RuntimeError("Google Sheets non ha confermato tutti i valori inviati.")
+        self._adatta_larghezze()
 
     def registra(self, numero, riga):
         self._riserva(numero)
@@ -205,6 +219,7 @@ class CatalogoGoogle:
             if presente[0] != riga[0]:
                 raise ValueError(f"Google Sheets, riga {numero} occupata. Usa --sincronizza.")
             verifica_uguaglianza(riga, presente, ignora=COLONNE_VALORE)
+            self._adatta_larghezze()
 
     def completa(self, numero, aggiornamenti):
         self._riserva(numero)
@@ -216,6 +231,7 @@ class CatalogoGoogle:
         risposta.raise_for_status()
         if risposta.json().get("totalUpdatedCells") != len(aggiornamenti):
             raise RuntimeError("Google Sheets non ha confermato tutti i campi inviati.")
+        self._adatta_larghezze()
 
     def azzera(self, ultima_riga):
         self._riserva(ultima_riga)
@@ -226,7 +242,8 @@ class CatalogoGoogle:
         risposta = self.sessione.post(
             self.base + ":batchUpdate",
             json={"requests": [{"updateCells": {"range": rettangolo, "rows": [{"values": intestazioni}],
-                                               "fields": "userEnteredValue"}}]},
+                                               "fields": "userEnteredValue"}},
+                               self._richiesta_larghezze()]},
             timeout=15,
         )
         risposta.raise_for_status()
@@ -249,7 +266,8 @@ class CatalogoGoogle:
                 intervalli.append({"sheetId": self.griglia["sheetId"], "dimension": "ROWS",
                                     "startIndex": indice, "endIndex": indice + 1})
         risposta = self.sessione.post(self.base + ":batchUpdate", timeout=60, json={
-            "requests": [{"deleteDimension": {"range": intervallo}} for intervallo in intervalli],
+            "requests": [{"deleteDimension": {"range": intervallo}} for intervallo in intervalli]
+            + [self._richiesta_larghezze()],
         })
         risposta.raise_for_status()
         self.griglia = None
@@ -269,3 +287,4 @@ class CatalogoGoogle:
         risposta.raise_for_status()
         if len(risposta.json().get("responses", [])) != len(aggiornamenti):
             raise RuntimeError("Google Sheets non ha confermato tutti i prezzi.")
+        self._adatta_larghezze()

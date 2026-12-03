@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import Mock, patch, sentinel
+from unittest.mock import Mock, call, patch, sentinel
 
 from google.auth.exceptions import DefaultCredentialsError
 
@@ -48,7 +48,7 @@ class TestScritturaGoogle(TestCase):
             params={"ranges": "'Carte'!A4:A5", "fields": "sheets(data(startRow,rowMetadata(pixelSize)))"},
             timeout=15,
         )
-        sessione.post.assert_called_once_with(catalogo.base + ":batchUpdate", json={"requests": [
+        self.assertEqual(sessione.post.call_args_list[0], call(catalogo.base + ":batchUpdate", json={"requests": [
             {"updateDimensionProperties": {
                 "range": {"sheetId": 7, "dimension": "ROWS", "startIndex": 3, "endIndex": 4},
                 "properties": {"pixelSize": 21}, "fields": "pixelSize",
@@ -57,11 +57,16 @@ class TestScritturaGoogle(TestCase):
                 "range": {"sheetId": 7, "dimension": "ROWS", "startIndex": 4, "endIndex": 5},
                 "properties": {"pixelSize": 38}, "fields": "pixelSize",
             }},
-        ]}, timeout=15)
+        ]}, timeout=15))
+        self.assertEqual(sessione.post.call_args.kwargs["json"], {"requests": [
+            {"autoResizeDimensions": {"dimensions": {
+                "sheetId": 7, "dimension": "COLUMNS", "startIndex": 0, "endIndex": len(COLONNE),
+            }}},
+        ]})
         sessione.put.assert_called_once()
         self.assertEqual(sessione.put.call_args.kwargs["json"]["values"], righe)
         self.assertEqual([chiamata[0] for chiamata in sessione.method_calls],
-                         ["get", "get", "post", "put"])
+                         ["get", "get", "post", "put", "post"])
 
     def test_reset_scrive_solo_valori_e_preserva_formati_e_altezze(self):
         sessione = Mock()
@@ -86,7 +91,11 @@ class TestScritturaGoogle(TestCase):
         sessione.post.assert_called_once_with(catalogo.base + ":batchUpdate", timeout=60, json={
             "requests": [{"deleteDimension": {"range": {
                 "sheetId": 7, "dimension": "ROWS", "startIndex": primo, "endIndex": ultimo,
-            }}} for primo, ultimo in ((8, 10), (6, 7), (1, 3))],
+            }}} for primo, ultimo in ((8, 10), (6, 7), (1, 3))] + [
+                {"autoResizeDimensions": {"dimensions": {
+                    "sheetId": 7, "dimension": "COLUMNS", "startIndex": 0, "endIndex": len(COLONNE),
+                }}},
+            ],
         })
         sessione.get.assert_not_called()
         with self.assertRaisesRegex(ValueError, "intestazioni"):
@@ -100,7 +109,7 @@ class TestScritturaGoogle(TestCase):
         with patch.object(catalogo, "_mantieni_altezze") as altezze:
             catalogo.scrivi_valori({8: (None, "0.35", None)})
         altezze.assert_called_once_with(8, 8)
-        self.assertEqual(sessione.post.call_args.kwargs["json"]["data"], [
+        self.assertEqual(sessione.post.call_args_list[0].kwargs["json"]["data"], [
             {"range": "'Carte'!E8:G8", "values": [[None, 0.35, None]]},
         ])
 
@@ -125,12 +134,12 @@ class TestScritturaGoogle(TestCase):
         with patch.object(catalogo, "_mantieni_altezze") as altezze:
             catalogo.completa(8, {2: "Mago Nero", 4: "04674609"})
         altezze.assert_called_once_with(8, 8)
-        sessione.post.assert_called_once_with(catalogo.base + "/values:batchUpdate", timeout=15, json={
+        self.assertEqual(sessione.post.call_args_list[0], call(catalogo.base + "/values:batchUpdate", timeout=15, json={
             "valueInputOption": "RAW", "data": [
                 {"range": "'Carte'!B8", "values": [["Mago Nero"]]},
                 {"range": "'Carte'!D8", "values": [["04674609"]]},
             ],
-        })
+        }))
 
     def test_id_progressivo_numerico_letto_da_sheets_viene_normalizzato(self):
         sessione = Mock()
