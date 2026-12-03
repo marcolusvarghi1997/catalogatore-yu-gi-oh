@@ -9,6 +9,8 @@ from uuid import uuid4
 from acquisizione.area import AREA_60, area_pixel, leggi_area
 from acquisizione.fotocamera_android import fotografa
 from acquisizione.ocr import OCRDaVerificare, Riconoscitore, cataloghi_predefiniti, ruota_foto
+from acquisizione.prospettiva import ritaglia_carta
+from acquisizione.riferimenti import allinea_riferimenti, leggi_riferimenti
 from archivio.file_locali import scrivi_atomico
 from archivio.foto import (
     LIMITE_SCANSIONI, MOTIVO_FOTO_RECUPERO, salva_foto, salva_progressivo, valida_scatola,
@@ -195,7 +197,7 @@ def attendi_lavoro(esecutore, collegamento, scadenza, funzione, *argomenti):
 
 
 def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
-              ir_active, locale, segnala, area_60=None, foto_da_verificare=None):
+              ir_active, locale, segnala, area_60=None, riferimento=None, foto_da_verificare=None):
     inizio = monotonic()
     istante = datetime.now().astimezone()
     identificativo = sessione.prossimo_id()
@@ -235,17 +237,24 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
 
     letture = []
     foto_scelta = None
+    foto_carta = None
+    bordo = None
     retro = False
     motivo_ocr = ""
     angolo_foto = protocollo.ANGOLI_SCATTO[1]
 
     def foto_orientata():
+        foto = foto_carta if foto_carta is not None else foto_scelta
+        if bordo is not None:
+            return ruota_foto(foto, 90)
+        if retro:
+            return foto
         rotazioni = {lettura["rotazione"] for lettura in letture if lettura.get("rotazione") is not None}
         a_60 = [lettura["rotazione"] for lettura in letture if lettura["angolo"] == angolo_foto
                 and lettura.get("rotazione") is not None]
         if a_60:
-            return ruota_foto(foto_scelta, a_60[-1])
-        return ruota_foto(foto_scelta, rotazioni.pop()) if len(rotazioni) == 1 else foto_scelta
+            return ruota_foto(foto, a_60[-1])
+        return ruota_foto(foto, rotazioni.pop()) if len(rotazioni) == 1 else foto
 
     for angolo in protocollo.ANGOLI_SCATTO:
         if angolo != protocollo.ANGOLO_MIN:
@@ -257,13 +266,19 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
         sessione.aggiorna(fase=f"fotografia a {angolo}°", angolo=angolo)
         immagine = fotografa(collegamento.verifica_collegamento, segnala_tentativo)
         if angolo == angolo_foto:
-            foto_scelta = immagine.crop(area_pixel(area_60, immagine.size)) if area_60 is not None else immagine
+            allineata, bordo = lavoro(allinea_riferimenti, immagine, riferimento)
+            area = area_pixel(area_60, allineata.size) if area_60 is not None else None
+            foto_scelta = allineata.crop(area) if area is not None else allineata
             if area_60 is not None and piattaforma_vuota(foto_scelta):
                 sessione.aggiorna(fase="scarico a vuoto")
                 scarica_carta(collegamento, ir_active)
                 PENDENTE.unlink()
                 segnala("Piattaforma vuota a 60°. Riprendo la ricerca della carta.")
                 return None
+            sessione.aggiorna(fase="rilevamento bordi a 60°")
+            if bordo is not None and area is not None:
+                bordo = bordo - area[:2]
+            foto_carta = lavoro(ritaglia_carta, foto_scelta, area is not None, bordo)
         dopo_foto = monotonic() + protocollo.PAUSA_FOTO
         if tentativi_falliti:
             registra_errore("fotocamera ripresa", "\n".join(tentativi_falliti))
@@ -295,9 +310,14 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
                 pendente["foto"] = foto.name
             scrivi_json(PENDENTE, dict(pendente, fase="riconoscimento da verificare", ocr=letture))
             raise
-    if not retro and da_verificare(dati) and area_60 is not None:
-        lettura = lavoro(riconoscitore.leggi_fotogramma, foto_scelta, angolo_foto)
-        letture.append(dict(lettura, zona="ritaglio calibrato"))
+    if not retro and (da_verificare(dati) or (bordo is None and foto_carta is not None and not any(
+            lettura["angolo"] == angolo_foto and lettura.get("rotazione") is not None for lettura in letture))):
+        ritaglio = foto_carta if foto_carta is not None else foto_scelta if area_60 is not None else None
+    else:
+        ritaglio = None
+    if ritaglio is not None:
+        lettura = lavoro(riconoscitore.leggi_fotogramma, ritaglio, angolo_foto)
+        letture.append(dict(lettura, zona="bordi carta" if foto_carta is not None else "ritaglio calibrato"))
         with suppress(OCRDaVerificare):
             verifica = lavoro(riconoscitore.riconosci, letture)
             if (len(campi_mancanti(verifica)) < len(campi_mancanti(dati))
@@ -325,7 +345,7 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
         pendente["ocr"] = letture
     codice_foto = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
     sessione.riserva_id()
-    foto = lavoro(salva_foto, foto_scelta if retro else foto_orientata(), scatola, istante, codice_foto, identificativo)
+    foto = lavoro(salva_foto, foto_orientata(), scatola, istante, codice_foto, identificativo)
     if dopo_recupero:
         motivo_ocr = "\n".join(filter(None, (MOTIVO_FOTO_RECUPERO, motivo_ocr)))
         pendente["motivo_foto"] = motivo_ocr
@@ -369,6 +389,7 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
 def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnala,
            arresto_richiesto, pronto=None, foto_da_verificare=None, avviso_recupero=None):
     area_60 = leggi_area(AREA_60)
+    riferimento = leggi_riferimenti()
     catalogo_locale = CatalogoLocale(FILE_CATALOGO)
     if locale:
         catalogo_locale.verifica_intestazioni()
@@ -409,6 +430,7 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
             while not arresto_richiesto():
                 esito = scansione(collegamento, sessione, esecutore, riconoscitore, foglio,
                                   ir_active=ir_active, locale=locale, segnala=segnala, area_60=area_60,
+                                  riferimento=riferimento,
                                   foto_da_verificare=foto_da_verificare)
                 if esito is None:
                     vuote += 1

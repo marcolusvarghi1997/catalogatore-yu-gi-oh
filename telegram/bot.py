@@ -35,6 +35,8 @@ from catalogo.schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, campi_m
 from catalogo.sincronizzazione import CatalogoSincronizzato
 from esp32 import protocollo
 from esp32.windows import diagnostica_esp32, porta_esp32
+from telegram.diretta import Diretta
+from telegram.menu import CATEGORIE, COMANDI, categoria_comando, tastiera
 
 
 CURSORE = DATI / "telegram_cursore.json"
@@ -43,30 +45,6 @@ BLOCCO_BOT = DATI / "telegram.lock"
 INTERVALLO_VALORI = 12 * 60 * 60
 INTERVALLO_NUOVE_CARTE = 60
 DURATA_AGGIORNAMENTI_TELEGRAM = 24 * 60 * 60
-COMANDI = {
-    "startscan": "Imposta scatola e totale per avviare la scansione",
-    "stopscan": "Ferma la scansione a fine carta",
-    "status": "Stato dei componenti e progresso della scansione",
-    "foto": "Scatta e invia una foto dal telefono Android USB",
-    "fotocarta": "Invia il JPEG archiviato. Aggiungi l’ID della scansione",
-    "aggiornavalori": "Aggiorna i prezzi del catalogo adesso",
-    "azzeracatalogo": "Richiedi l’azzeramento di CSV e Google Sheets",
-    "azzeraconferma": "Conferma l’azzeramento con il codice ricevuto",
-    "azzerascatola": "Richiedi la cancellazione di una scatola dal catalogo e dall’archivio foto",
-    "azzeracontatore": "Azzera il contatore di una scatola",
-    "sincronizza": "Allinea CSV e Google Sheets",
-    "catalogo": "Invia il link al catalogo su Google Sheets",
-    "catalogocsv": "Invia il catalogo locale aggiornato come file CSV",
-    "recupera": "Prova a liberare il sensore e la piattaforma",
-    "archiviapendente": "Archivia la sospensione. Aggiungi l’ID della scansione",
-    "riepilogo": "Conteggio e tempi della sessione più recente",
-    "ultima": "Nome, set e identificativi dell’ultima carta catalogata",
-    "pendente": "Scansione in corso o da verificare",
-    "errori": "Ultimi tre errori del catalogatore",
-    "puliscichat": "Cancella i messaggi recenti della chat privata (entro 48 ore)",
-    "help": "Elenco dei comandi disponibili",
-    "start": "Apri la guida del catalogatore",
-}
 PARAMETRI_COMANDI = {
     "startscan": "Indica il codice della scatola e il totale.",
     "fotocarta": "Rispondi con l’ID scansione, per esempio 000123 o 123.",
@@ -393,7 +371,7 @@ def comando_autorizzato(messaggio, chat_id):
     if trovato:
         nome = trovato[1].replace("_", "")
         nome = "recupera" if nome == "recuperapiattaforma" else nome
-        if nome in COMANDI and (trovato[2] is None or nome in PARAMETRI_COMANDI
+        if nome in (COMANDI.keys() | CATEGORIE.keys()) and (trovato[2] is None or nome in PARAMETRI_COMANDI
                                 or (nome == "start" and re.fullmatch(r"[A-Za-z0-9_.,-]+", trovato[2]))):
             return nome, trovato[2]
     return None
@@ -534,8 +512,6 @@ def risposta_comando(comando):
         return messaggio("Scansione pendente", "\n".join(dettagli) or "Dettagli della scansione non disponibili.")
     if comando == "errori":
         return errori_recenti()
-    guida = "\n".join(f"/{nome} · {testo}" for nome, testo in COMANDI.items())
-    return messaggio("Catalogatore Yu-Gi-Oh!", guida, ISTRUZIONI_CORREZIONE)
 
 
 def esegui_aggiornamento_prezzi(invio, preventivi):
@@ -848,8 +824,15 @@ def api_telegram(token, metodo, payload, *, sessione=None):
     else:
         richiesta = Request(url, data=json.dumps(payload).encode("utf-8"),
                             headers={"Content-Type": "application/json"})
-        with urlopen(richiesta, timeout=15) as risposta:
-            dati = json.load(risposta)
+        try:
+            with urlopen(richiesta, timeout=15) as risposta:
+                dati = json.load(risposta)
+        except HTTPError as errore:
+            if metodo == "editMessageText" and errore.code == 400:
+                with suppress(ValueError, OSError):
+                    if "message is not modified" in json.load(errore).get("description", "").lower():
+                        return None
+            raise
     if not dati.get("ok"):
         raise OSError("Telegram ha rifiutato la richiesta.")
     return dati["result"]
@@ -902,22 +885,32 @@ def registra_problema(contesto, errore):
 def ascolta(token, chat_id):
     avvio = int(time())
     scansione = ControlloScansione()
+    diretta = Diretta(token, chat_id)
     richiesta_parametri = None
     richiesta_reset = None
     manutenzioni = {"aggiornavalori", "sincronizza", "recupera"}
-    comandi_diretti = manutenzioni | PARAMETRI_COMANDI.keys() | {"foto", "catalogocsv", "azzeracatalogo", "puliscichat"}
+    comandi_diretti = manutenzioni | PARAMETRI_COMANDI.keys() | {
+        "foto", "catalogocsv", "azzeracatalogo", "puliscichat", "live", "stoplive", "snapshot",
+    }
 
-    def invia(testo, *, chiedi_risposta=False, pulsante_valori=False):
+    def invia(testo, *, chiedi_risposta=False, menu=None, modifica=None):
         payload = {"chat_id": chat_id, "text": testo, "parse_mode": "HTML"}
         if chiedi_risposta:
             payload["reply_markup"] = {"force_reply": True}
-        elif pulsante_valori:
-            payload["reply_markup"] = {
-                "keyboard": [[{"text": "/aggiornavalori"}]],
-                "resize_keyboard": True,
-                "one_time_keyboard": True,
-            }
-        return api_telegram(token, "sendMessage", payload)
+        elif menu is not None:
+            payload["reply_markup"] = menu
+        if modifica is None:
+            return api_telegram(token, "sendMessage", payload)
+        payload["message_id"] = modifica
+        return api_telegram(token, "editMessageText", payload)
+
+    def mostra_menu(categoria=None, modifica=None):
+        if categoria is None:
+            testo = messaggio("Catalogatore Yu-Gi-Oh!", "Scegli una categoria.", ISTRUZIONI_CORREZIONE)
+        else:
+            titolo, comandi = CATEGORIE[categoria]
+            testo = messaggio(titolo, "\n".join(f"/{nome} · {COMANDI[nome]}" for nome in comandi))
+        invia(testo, menu=tastiera(categoria), modifica=modifica)
 
     def diretto_e_recente(ricevuto):
         return not ricevuto.get("forward_origin") and ricevuto.get("date", 0) >= max(avvio, int(time()) - 60)
@@ -996,6 +989,78 @@ def ascolta(token, chat_id):
             return scansione.avvia_manutenzione("azzeracatalogo")
         return messaggio("Conferma non valida", "Usa /azzerascatola o /azzeracatalogo per un nuovo codice.")
 
+    def esegui_comando(comando, argomento, risposta, ricevuto, modifica=None):
+        nonlocal richiesta_parametri
+        if comando in CATEGORIE or comando in {"help", "start"}:
+            mostra_menu(comando if comando in CATEGORIE else None, modifica)
+            return
+        menu = tastiera(categoria_comando(comando)) if modifica is not None else None
+        try:
+            if comando == "stopscan":
+                if richiesta_parametri and richiesta_parametri[1] == "startscan":
+                    richiesta_parametri = None
+                testo = scansione.ferma()
+            elif comando in comandi_diretti and modifica is None and not diretto_e_recente(ricevuto):
+                testo = messaggio("Serve un nuovo comando", f"Invia /{comando} direttamente nella chat.")
+            elif comando in PARAMETRI_COMANDI:
+                testo = gestisci_parametri(comando, argomento, risposta)
+            elif comando == "foto":
+                testo = scansione.richiedi_foto(token, chat_id)
+            elif comando == "catalogocsv":
+                testo = invia_catalogo_csv(token, chat_id)
+            elif comando == "puliscichat":
+                testo = pulisci_chat(token, chat_id, ricevuto["message_id"])
+                modifica = None
+            elif comando == "azzeracatalogo":
+                testo = chiedi_conferma_azzeramento()
+            elif comando in manutenzioni:
+                testo = scansione.avvia_manutenzione(comando, argomento)
+            elif comando == "status":
+                testo = stato_corrente(scansione.stato_recupero)
+            elif comando == "live":
+                url = diretta.avvia()
+                menu = tastiera("webcam")
+                menu["inline_keyboard"].insert(0, [{"text": "▶ Apri la diretta", "web_app": {"url": url}}])
+                testo = messaggio("Webcam in diretta", diretta.stato())
+            elif comando == "stoplive":
+                diretta.ferma()
+                testo = messaggio("Webcam", "Diretta interrotta.")
+            elif comando == "livestatus":
+                testo = messaggio("Stato della webcam", diretta.stato())
+            elif comando == "snapshot":
+                with BytesIO(diretta.snapshot()) as file:
+                    inviata = invia_foto(token, chat_id, "webcam.jpg", file, messaggio("Webcam USB"))
+                inviata.raise_for_status()
+                if not inviata.json().get("ok"):
+                    raise OSError("Telegram ha rifiutato la fotografia della webcam.")
+                testo = None
+            else:
+                testo = risposta_comando(comando)
+        except (OSError, ValueError, KeyError, TypeError) as errore:
+            registra_problema(f"Elaborazione di /{comando} non riuscita", errore)
+            if comando in {"live", "snapshot"}:
+                testo = messaggio("Webcam non disponibile", str(errore))
+            else:
+                testo = messaggio("Dati temporaneamente non disponibili", f"Riprova tra poco con /{comando}.")
+        if testo is not None:
+            invia(testo, menu=menu, modifica=modifica)
+
+    def pulsante(callback):
+        origine = callback.get("message", {})
+        if (callback.get("from", {}).get("id") != chat_id or not chat_autorizzata(origine, chat_id)
+                or type(origine.get("message_id")) is not int):
+            return
+        azione, _, voce = callback.get("data", "").partition(":")
+        id_messaggio = origine["message_id"]
+        try:
+            api_telegram(token, "answerCallbackQuery", {"callback_query_id": callback["id"]})
+        except (OSError, ValueError):
+            return
+        if azione == "menu" and (not voce or voce in CATEGORIE):
+            mostra_menu(voce or None, id_messaggio)
+        elif azione == "esegui" and categoria_comando(voce) is not None:
+            esegui_comando(voce, None, None, origine, id_messaggio)
+
     def salva_cursore(**avanzamento):
         scrivi_json(CURSORE, cursore | avanzamento)
         cursore.update(avanzamento)
@@ -1006,7 +1071,7 @@ def ascolta(token, chat_id):
         try:
             api_telegram(token, "setMyCommands", {
                 "scope": {"type": "chat", "chat_id": chat_id},
-                "commands": [{"command": nome, "description": descrizione} for nome, descrizione in COMANDI.items()],
+                "commands": [{"command": nome, "description": titolo} for nome, (titolo, _) in CATEGORIE.items()],
             })
         except (OSError, ValueError) as errore:
             registra_problema("Aggiornamento del menu Telegram non riuscito", errore)
@@ -1042,7 +1107,7 @@ def ascolta(token, chat_id):
                     salva_cursore(update=0)
                 try:
                     aggiornamenti = api_telegram(token, "getUpdates", {
-                        "timeout": 5, "offset": cursore.get("update", 0), "allowed_updates": ["message"],
+                        "timeout": 5, "offset": cursore.get("update", 0), "allowed_updates": ["message", "callback_query"],
                     }, sessione=sessione_polling)
                 except (OSError, ValueError) as errore:
                     if not attesa_polling:
@@ -1054,6 +1119,11 @@ def ascolta(token, chat_id):
                     print("Connessione a Telegram ripristinata.")
                     attesa_polling = 0
                 for aggiornamento in aggiornamenti:
+                    offset = aggiornamento["update_id"] + 1
+                    if callback := aggiornamento.get("callback_query"):
+                        salva_cursore(update=offset, update_salvato_il=int(time()))
+                        pulsante(callback)
+                        continue
                     ricevuto = aggiornamento.get("message", {})
                     richiesta = comando_autorizzato(ricevuto, chat_id)
                     risposta = identificativo = None
@@ -1063,7 +1133,6 @@ def ascolta(token, chat_id):
                             risposta = richiesta_parametri
                         else:
                             identificativo = id_foto_risposta(ricevuto, token)
-                    offset = aggiornamento["update_id"] + 1
                     if identificativo and diretto_e_recente(ricevuto):
                         salva_cursore(update=offset, update_salvato_il=int(time()))
                         invia(completa_foto(identificativo, ricevuto["text"]))
@@ -1073,34 +1142,7 @@ def ascolta(token, chat_id):
                         if comando in comandi_diretti or comando == "stopscan":
                             # Una risposta persa non deve rieseguire un comando con effetti.
                             salva_cursore(update=offset, update_salvato_il=int(time()))
-                        try:
-                            if comando == "stopscan":
-                                if richiesta_parametri and richiesta_parametri[1] == "startscan":
-                                    richiesta_parametri = None
-                                testo = scansione.ferma()
-                            elif comando in comandi_diretti and not diretto_e_recente(ricevuto):
-                                testo = messaggio("Serve un nuovo comando", f"Invia /{comando} direttamente nella chat.")
-                            elif comando in PARAMETRI_COMANDI:
-                                testo = gestisci_parametri(comando, argomento, risposta)
-                            elif comando == "foto":
-                                testo = scansione.richiedi_foto(token, chat_id)
-                            elif comando == "catalogocsv":
-                                testo = invia_catalogo_csv(token, chat_id)
-                            elif comando == "puliscichat":
-                                testo = pulisci_chat(token, chat_id, ricevuto["message_id"])
-                            elif comando == "azzeracatalogo":
-                                testo = chiedi_conferma_azzeramento()
-                            elif comando in manutenzioni:
-                                testo = scansione.avvia_manutenzione(comando, argomento)
-                            elif comando == "status":
-                                testo = stato_corrente(scansione.stato_recupero)
-                            else:
-                                testo = risposta_comando(comando)
-                        except (OSError, ValueError, KeyError, TypeError) as errore:
-                            registra_problema(f"Elaborazione di /{comando} non riuscita", errore)
-                            testo = messaggio("Dati temporaneamente non disponibili", f"Riprova tra poco con /{comando}.")
-                        if testo is not None:
-                            invia(testo, pulsante_valori=comando in {"help", "start"})
+                        esegui_comando(comando, argomento, risposta, ricevuto)
                     if cursore.get("update", 0) < offset:
                         salva_cursore(update=offset, update_salvato_il=int(time()))
             except (OSError, ValueError) as errore:
@@ -1110,6 +1152,7 @@ def ascolta(token, chat_id):
         return 0
     finally:
         sessione_polling.close()
+        diretta.ferma()
         if scansione.lavoro is not None:
             scansione.arresto.set()
             scansione.lavoro.join()

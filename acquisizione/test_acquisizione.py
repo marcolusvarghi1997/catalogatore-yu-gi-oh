@@ -11,10 +11,41 @@ from PIL import Image
 from . import fotocamera_android as android
 from .area import area_pixel, leggi_area, salva_area
 from .ocr import OCRDaVerificare, Riconoscitore, dati_stampati
-from .prospettiva import raddrizza
+from .prospettiva import applica_riferimento, raddrizza, ritaglia_carta
+from .riferimenti import allinea_riferimenti
 
 
 class RiconoscimentoTest(TestCase):
+    def test_riferimenti_orientano_le_quattro_posizioni_e_rifiutano_una_scena_uniforme(self):
+        scena = np.full((600, 800, 3), 70, np.uint8)
+        colori = [(252, 240, 218), (255, 143, 5), (255, 143, 5), (14, 14, 18)]
+        for alto, colore in zip((168, 201, 234, 267), colori):
+            cv2.rectangle(scena, (60, alto), (102, alto + 24), colore, -1)
+        scena[235:245, 60:71] = (120, 25, 16)
+        immagine = Image.fromarray(scena)
+        atteso = np.float32(((110, 169), (108, 291)))
+        riferimento = scena[156:305, 52:107].copy(), atteso - (52, 156)
+        for gradi in (0, 90, 180, 270):
+            con_posa = immagine.rotate(gradi, expand=True)
+            allineata, bordo = allinea_riferimenti(con_posa, riferimento)
+            np.testing.assert_array_equal(allineata, immagine)
+            np.testing.assert_allclose(bordo, atteso, atol=1)
+        uniforme = Image.new("RGB", (800, 600), "gray")
+        self.assertEqual(allinea_riferimenti(uniforme, riferimento), (uniforme, None))
+
+    def test_il_bordo_inclinato_dei_riferimenti_corregge_solo_i_vertici_a_sinistra(self):
+        angoli = np.float32(((180, 100), (600, 105), (590, 395), (174, 390)))
+        bordo = np.float32(((165, 100), (157, 390)))
+        nuovi = applica_riferimento(angoli, bordo)
+        np.testing.assert_allclose(nuovi[[0, 3]], bordo, atol=1)
+        np.testing.assert_allclose(nuovi[[1, 2]], angoli[[1, 2]], atol=1)
+        self.assertIsNone(applica_riferimento(angoli, bordo + (700, 0)))
+        scena = np.full((1800, 2400, 3), 22, np.uint8)
+        cv2.fillConvexPoly(scena, np.int32(angoli * 3), (190, 133, 57))
+        carta = ritaglia_carta(Image.fromarray(scena), True, bordo * 3)
+        self.assertIsNotNone(carta)
+        self.assertGreater(carta.width, 1200)
+
     def test_isola_e_raddrizza_una_carta_in_prospettiva(self):
         scena = np.zeros((480, 640, 3), np.uint8)
         cv2.fillConvexPoly(scena, np.int32([(218, 66), (451, 90), (479, 420), (195, 412)]), (210, 150, 70))

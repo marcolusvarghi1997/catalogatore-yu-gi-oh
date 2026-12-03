@@ -295,7 +295,7 @@ class TestBot(TestCase):
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "setMyCommands":
                 self.assertEqual(payload["scope"], {"type": "chat", "chat_id": 123})
-                self.assertTrue({"startscan", "stopscan"} <= {voce["command"] for voce in payload["commands"]})
+                self.assertEqual({voce["command"] for voce in payload["commands"]}, set(bot.CATEGORIE))
                 return True
             if metodo == "getUpdates":
                 rimasti = [comando for comando in comandi if comando["update_id"] >= payload["offset"]]
@@ -320,7 +320,7 @@ class TestBot(TestCase):
         scansione.avvia.assert_called_once_with("SCT02", 120)
         scansione.ferma.assert_called_once_with()
         self.assertIn("Serve un nuovo comando", risposte[0])
-        self.assertIn("Elenco dei comandi disponibili", risposte[1])
+        self.assertIn("Scegli una categoria", risposte[1])
         self.assertIn("Scatola · SCT02", risposte[2])
         self.assertIn("Serve un nuovo comando", risposte[3])
         self.assertIn("Serve un nuovo comando", risposte[4])
@@ -340,7 +340,7 @@ class TestBot(TestCase):
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "setMyCommands":
                 comandi = {voce["command"] for voce in payload["commands"]}
-                self.assertTrue({"catalogo", "catalogocsv"} <= comandi)
+                self.assertEqual(comandi, set(bot.CATEGORIE))
             elif metodo == "getUpdates":
                 richiesta = next(richieste, None)
                 if richiesta is None:
@@ -358,10 +358,46 @@ class TestBot(TestCase):
             self.assertEqual(bot.ascolta("token-finto", 123), 0)
 
         guida, primo_link, secondo_link = risposte
-        self.assertIn("/catalogo", guida)
-        self.assertIn("/catalogocsv", guida)
+        self.assertIn("Scegli una categoria", guida)
         self.assertIn("https://docs.google.com/spreadsheets/d/foglio-prova_123/edit", primo_link)
         self.assertEqual(primo_link, secondo_link)
+
+    def test_sottomenu_naviga_nello_stesso_messaggio_e_usa_la_diretta_esistente(self):
+        chat = {"id": 123, "type": "private"}
+        aggiornamenti = [{"update_id": 1, "message": {"chat": chat, "text": "/help"}}]
+        for id_, azione, utente in ((2, "menu:webcam", 123), (3, "esegui:live", 456),
+                                    (4, "esegui:live", 123), (5, "esegui:livestatus", 123),
+                                    (6, "esegui:stoplive", 123), (7, "menu:", 123)):
+            aggiornamenti.append({"update_id": id_, "callback_query": {
+                "id": str(id_), "from": {"id": utente}, "data": azione,
+                "message": {"chat": chat, "message_id": 81},
+            }})
+        api_chiamate = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            api_chiamate.append((metodo, payload))
+            if metodo == "getUpdates":
+                self.assertIn("callback_query", payload["allowed_updates"])
+                if payload["offset"] > 7:
+                    raise KeyboardInterrupt
+                return aggiornamenti
+
+        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "Diretta") as diretta:
+            diretta.return_value.avvia.return_value = "https://video.example.com"
+            diretta.return_value.stato.return_value = "Webcam di test"
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+        diretta.return_value.avvia.assert_called_once()
+        self.assertEqual(diretta.return_value.ferma.call_count, 2)
+        invii = [p for metodo, p in api_chiamate if metodo == "sendMessage"]
+        self.assertEqual(len(invii), 1)
+        modifiche = [p for metodo, p in api_chiamate if metodo == "editMessageText"]
+        self.assertEqual([p["message_id"] for p in modifiche], [81] * 5)
+        self.assertIn("/snapshot", modifiche[0]["text"])
+        self.assertEqual(modifiche[1]["reply_markup"]["inline_keyboard"][0][0]["web_app"],
+                         {"url": "https://video.example.com"})
+        self.assertIn("Scegli una categoria", modifiche[-1]["text"])
+        self.assertEqual(set(bot.COMANDI) - {"help", "start"},
+                         {nome for _, comandi in bot.CATEGORIE.values() for nome in comandi})
 
     def test_catalogo_csv_invia_il_file_corrente_solo_alla_chat_privata_autorizzata(self):
         catalogo = self.dati / "catalogo_locale.csv"
@@ -417,7 +453,7 @@ class TestBot(TestCase):
 
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "setMyCommands":
-                self.assertIn("puliscichat", {voce["command"] for voce in payload["commands"]})
+                self.assertEqual({voce["command"] for voce in payload["commands"]}, set(bot.CATEGORIE))
             elif metodo == "getUpdates":
                 richiesta = next(richieste, None)
                 if richiesta is None:
@@ -663,7 +699,7 @@ class TestBot(TestCase):
 
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "setMyCommands":
-                self.assertIn("foto", {voce["command"] for voce in payload["commands"]})
+                self.assertEqual({voce["command"] for voce in payload["commands"]}, set(bot.CATEGORIE))
             if metodo == "getUpdates":
                 if payload["offset"] > len(comandi):
                     raise KeyboardInterrupt

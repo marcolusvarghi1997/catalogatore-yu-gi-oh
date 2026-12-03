@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import ANY, DEFAULT, Mock, call, patch
 
+import numpy as np
 from PIL import Image
 
 import ciclo_scansione as ciclo
@@ -207,6 +208,23 @@ class TentativiFotoTest(unittest.TestCase):
         self.assertEqual(foto.size, (40, 50))
         self.assertEqual(foto.getpixel((0, 0)), (0, 0, 255))
         self.assertEqual(foto.getpixel((0, 49)), (255, 255, 255))
+
+    def test_il_riferimento_ha_priorita_sull_ocr_e_il_jpeg_usa_solo_i_bordi_a_60(self):
+        self.riconoscitore.riconosci.return_value = self.carta_completa
+        self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo: {"angolo": angolo, "rotazione": 180}
+        bordo = np.float32(((30, 30), (32, 50)))
+        carta = Image.new("RGB", (44, 30), "blue")
+        carta.paste("white", (40, 0, 44, 4))
+        with patch.object(ciclo, "allinea_riferimenti", return_value=(self.seconda, bordo)) as allinea, \
+                patch.object(ciclo, "ritaglia_carta", return_value=carta) as ritaglia:
+            self.assertTrue(self.scansione())
+        allinea.assert_called_once_with(self.seconda, None)
+        _, calibrata, linea = ritaglia.call_args.args
+        self.assertTrue(calibrata)
+        np.testing.assert_array_equal(linea, bordo - (25, 20))
+        foto = self.mock["salva_foto"].call_args.args[0]
+        self.assertEqual(foto.size, (30, 44))
+        self.assertEqual(foto.getpixel((0, 0)), (255, 255, 255))
 
     def test_retro_visivo_salva_esito_e_foto_senza_ocr(self):
         self.retro.return_value = True

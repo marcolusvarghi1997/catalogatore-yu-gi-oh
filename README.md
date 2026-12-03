@@ -51,6 +51,8 @@ Il terminale mostra il log. Per arrestare il programma usa `Ctrl+C`. Durante una
 
 ## Comandi Telegram
 
+Il menu nativo mostra **Scansione**, **Webcam**, **Statistiche**, **Archivio**, **Manutenzione** e **Impostazioni**. `/start` e `/help` aprono le categorie. I pulsanti aggiornano il menu nello stesso messaggio e **Categorie** riporta all’elenco. Puoi digitare direttamente qualsiasi comando, anche con i suoi parametri.
+
 | Comando | Operazione |
 | --- | --- |
 | `/startscan` | Riprende il conteggio della scatola. Rispondi per esempio `BOX7A 120` per arrivare a 120 carte complessive o `BOX7A auto` per continuare fino a esaurimento. Puoi anche scrivere `/startscan BOX7A 120`. |
@@ -60,6 +62,10 @@ Il terminale mostra il log. Per arrestare il programma usa `Ctrl+C`. Durante una
 | `/status` | Mostra avanzamento, ESP32, livello IR, comandi ai motori e al servo, fotocamera Android, display e stato dei servizi. A riposo verifica la seriale e acquisisce una foto. |
 | `/riepilogo`, `/ultima`, `/errori` | Mostrano l’esito, i dati dell’ultima carta e gli errori recenti. `/ultima` include nome, codice set, codice univoco della carta, ID scansione e scatola. |
 | `/foto` | Scatta una foto dal telefono Android USB, con i motori fermi. |
+| `/live` | Accende la webcam USB e mostra il pulsante per aprire la diretta nella Mini App. |
+| `/stoplive` | Chiude la diretta e libera la webcam. |
+| `/snapshot` | Invia un JPEG della webcam USB, anche durante una diretta. |
+| `/livestatus` | Mostra lo stato della diretta, il profilo video e il numero di spettatori. |
 | `/fotocarta ID` | Invia il JPEG archiviato. Per esempio, `/fotocarta 123` apre la scansione `000123`. |
 | `/aggiornavalori` | Avvia un aggiornamento prezzi in un processo separato, anche durante una scansione. A bot aperto le nuove carte vengono controllate circa ogni minuto e le quotazioni vengono rinnovate ogni 12 ore. |
 | `/catalogo` | Invia il link al catalogo configurato su Google Sheets. |
@@ -75,13 +81,29 @@ Per cancellare una scatola, ferma prima la scansione. Se la cancellazione si int
 
 Il codice scatola comprende cinque lettere o cifre. Le lettere vengono convertite in maiuscolo. Prima di alimentare la prima carta il bot verifica l’ESP32, la fotocamera Android via USB e Google Sheets. Il display Turing è facoltativo e può collegarsi durante la scansione. Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. A fine scarico la piattaforma resta chiusa, il motore accelera finché l’IR è stabilmente libero e la scansione riparte. Telegram segnala l’avvio e l’esito del recupero e invia il JPEG della prima carta dopo lo sblocco. `/recupera` avvia un nuovo ciclo con la piattaforma e, se necessario, fino a 30 tentativi con i motori. Se c’è una carta in sospeso, controlla la posizione fisica della carta. Usa `/sincronizza` se il salvataggio online si è interrotto. `/archiviapendente ID` richiede che l’ESP32 sia a riposo e l’IR libero. Per una scansione offline, ripete il salvataggio nel CSV se la riga manca.
 
+## Webcam USB e diretta Telegram
+
+1. Collega la webcam USB a Windows. Installa le dipendenze Python con `pip install -r requirements.txt` nell’ambiente del catalogatore.
+2. Metti `ffmpeg.exe`, `go2rtc.exe` o `go2rtc_windows_amd64.exe` e `cloudflared.exe` nel `PATH` o in `build/live-tools/`. Usa una build FFmpeg con DirectShow e libx264. [FFmpeg per Windows](https://ffmpeg.org/download.html#build-windows) · [go2rtc per Windows](https://github.com/AlexxIT/go2rtc/releases) · [cloudflared per Windows](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/)
+3. Con una sola webcam USB il bot la seleziona automaticamente. Con più webcam, crea `dati/webcam.json` e indica il nome DirectShow o il nome alternativo. `ffmpeg -list_devices true -f dshow -i dummy` elenca le webcam e `ffmpeg -f dshow -list_options true -i 'video=HD Web Camera'` elenca i profili supportati. Il profilo iniziale è 1080p a 30 FPS.
+
+   ```json
+   {"dispositivo": "HD Web Camera", "risoluzione": "1920x1080", "fps": 30}
+   ```
+
+Apri **Webcam → /live → Apri la diretta** dalla chat privata autorizzata. La Mini App usa H.264 a bassa latenza tramite go2rtc e Media Source Extensions. Il tunnel HTTPS temporaneo di Cloudflare si apre per ogni diretta e cambia indirizzo al successivo avvio. Il gateway verifica i dati firmati da Telegram e l’ID della chat prima di inoltrare il video. La webcam non acquisisce audio. [Autenticazione Mini App](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app) · [Tunnel temporanei Cloudflare](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+
+`/stoplive` chiude i processi. La diretta si chiude anche dopo 60 secondi senza spettatori, quando la webcam smette di inviare fotogrammi o quando si arresta il bot. `/snapshot` riusa il video se la diretta è accesa e altrimenti apre la webcam solo per lo scatto. La catalogazione continua a usare il telefono Android.
+
 ## Catalogo e acquisizione
 
 Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza i dati nella scheda Carte. Le prime colonne sono **ID scansione**, **Nome carta**, **Codice set** e **Codice univoco carta**. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. Le scansioni già archiviate restano accessibili con il loro ID originale. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
 
 Il riconoscimento consulta i cataloghi YGOPRODeck `dati/cardinfo.json` e `dati/cardinfo-it.json`. Per il fronte legge nome, codice set e codice univoco a 40°, 60° e 80°. L’OCR legge le foto a risoluzione nativa in aree sovrapposte e, se serve, riprova sul ritaglio calibrato a 60°. Dalle coordinate del nome o del codice sceglie la rotazione in multipli di 90° per portare il nome in alto e il codice in basso. In assenza di indizi di orientamento conserva l’inquadratura originale.
 
-Il JPEG archiviato in `dati/foto/` proviene dallo scatto a 60°, con l’eventuale ritaglio calibrato e qualità 90. Il confronto visivo rileva il retro standard TCG e, dopo la calibrazione, gli scatti a piattaforma vuota. Telegram invia le immagini delle carte capovolte e dei riconoscimenti incompleti, usando un allegato quando il JPEG supera i limiti delle foto.
+Il JPEG archiviato in `dati/foto/` proviene dallo scatto a 60° ed è salvato a qualità 90. OpenCV cerca il contorno della carta e corregge la prospettiva dai quattro vertici. Se il contorno è incerto, viene conservato il ritaglio calibrato oppure l’intero scatto. Il confronto visivo rileva il retro standard TCG e, dopo la calibrazione, gli scatti a piattaforma vuota. Telegram invia le immagini delle carte capovolte e dei riconoscimenti incompleti, usando un allegato quando il JPEG supera i limiti delle foto.
+
+Per usare i riferimenti della piattaforma, acquisisci un PNG a 60° e ridimensiona una copia a 800 pixel di larghezza. Nella copia, ritaglia i quattro elementi **bianco, arancione, arancione, nero** nell’ordine dall’alto in basso sul lato sinistro e salva il modello in `risorse/riferimenti-60.jpg`. In `risorse/riferimenti-60.json`, imposta `{"bordo":[[x_alto,y_alto],[x_basso,y_basso]]}`. Usa le coordinate in pixel relative all’angolo superiore sinistro del modello, misurate sulla linea dove terminano gli elementi verso la carta. Il bordo può cadere appena oltre il modello. Nel file `dati/area_android_60.json` inquadra la carta intera con i riferimenti a sinistra. Il programma cerca il modello nelle orientazioni possibili, usa la linea come limite sinistro e gira la carta in verticale. Quando la sequenza non è distinguibile, usa le coordinate OCR per l’orientamento.
 
 Per compilare i campi mancanti, rispondi alla foto in Telegram. Se manca un solo campo, scrivi direttamente il valore. Se ne mancano più di uno, usa una riga per ciascun campo che vuoi compilare.
 

@@ -1,0 +1,55 @@
+"""Categorie del menu Telegram e tastiere per navigazione e comandi."""
+
+COMANDI = {
+    "startscan": "Imposta scatola e totale per avviare la scansione",
+    "stopscan": "Ferma la scansione a fine carta",
+    "status": "Stato dei componenti e progresso della scansione",
+    "foto": "Scatta e invia una foto dal telefono Android USB",
+    "live": "Avvia la diretta della webcam USB",
+    "stoplive": "Interrompi la diretta della webcam USB",
+    "snapshot": "Scatta e invia una foto dalla webcam USB",
+    "livestatus": "Stato della diretta della webcam USB",
+    "fotocarta": "Invia il JPEG archiviato. Aggiungi l’ID della scansione",
+    "aggiornavalori": "Aggiorna i prezzi del catalogo adesso",
+    "azzeracatalogo": "Richiedi l’azzeramento di CSV e Google Sheets",
+    "azzeraconferma": "Conferma l’azzeramento con il codice ricevuto",
+    "azzerascatola": "Richiedi la cancellazione di una scatola dal catalogo e dall’archivio foto",
+    "azzeracontatore": "Azzera il contatore di una scatola",
+    "sincronizza": "Allinea CSV e Google Sheets",
+    "catalogo": "Invia il link al catalogo su Google Sheets",
+    "catalogocsv": "Invia il catalogo locale aggiornato come file CSV",
+    "recupera": "Prova a liberare il sensore e la piattaforma",
+    "archiviapendente": "Archivia la sospensione. Aggiungi l’ID della scansione",
+    "riepilogo": "Conteggio e tempi della sessione più recente",
+    "ultima": "Nome, set e identificativi dell’ultima carta catalogata",
+    "pendente": "Scansione in corso o da verificare",
+    "errori": "Ultimi tre errori del catalogatore",
+    "puliscichat": "Cancella i messaggi recenti della chat privata (entro 48 ore)",
+    "help": "Elenco dei comandi disponibili",
+    "start": "Apri la guida del catalogatore",
+}
+
+CATEGORIE = {
+    "scansione": ("Scansione", ("startscan", "stopscan", "status", "foto", "pendente")),
+    "webcam": ("Webcam", ("live", "stoplive", "snapshot", "livestatus")),
+    "statistiche": ("Statistiche", ("riepilogo", "ultima", "errori")),
+    "archivio": ("Archivio", ("catalogo", "catalogocsv", "fotocarta", "aggiornavalori")),
+    "manutenzione": ("Manutenzione", ("recupera", "sincronizza", "archiviapendente")),
+    "impostazioni": ("Impostazioni", ("azzeracontatore", "azzerascatola", "azzeracatalogo",
+                                      "azzeraconferma", "puliscichat")),
+}
+
+
+def tastiera(categoria=None):
+    if categoria is None:
+        righe = [[{"text": titolo, "callback_data": f"menu:{nome}"}]
+                 for nome, (titolo, _) in CATEGORIE.items()]
+    else:
+        _, comandi = CATEGORIE[categoria]
+        righe = [[{"text": f"/{nome}", "callback_data": f"esegui:{nome}"}] for nome in comandi]
+        righe.append([{"text": "← Categorie", "callback_data": "menu:"}])
+    return {"inline_keyboard": righe}
+
+
+def categoria_comando(comando):
+    return next((nome for nome, (_, comandi) in CATEGORIE.items() if comando in comandi), None)

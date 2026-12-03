@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Webcam dello scanner</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; padding: 1rem; color: var(--tg-theme-text-color, CanvasText); background: var(--tg-theme-bg-color, Canvas); }
+    main { max-width: 62rem; margin-inline: auto; }
+    h1 { font-size: 1.25rem; font-weight: 650; }
+    p { min-height: 1.5em; }
+    video-live { display: block; aspect-ratio: 16 / 9; background: #101113; border-radius: .5rem; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Webcam dello scanner</h1>
+    <p id="stato" role="status">Connessione in corso…</p>
+    <div id="diretta"></div>
+  </main>
+  <script type="module">
+    const stato = document.querySelector('#stato');
+    const app = window.Telegram?.WebApp;
+    app?.ready();
+    app?.expand();
+    try {
+      if (!app?.initData) throw new Error('Apri la diretta dal pulsante del bot Telegram.');
+      if (!('MediaSource' in window || 'ManagedMediaSource' in window)) {
+        throw new Error('Il lettore video richiede un client Telegram aggiornato.');
+      }
+      const risposta = await fetch('/sessione', { method: 'POST', body: app.initData });
+      if (!risposta.ok) throw new Error('Accesso scaduto o non autorizzato. Riapri la diretta dal bot.');
+      const { accesso } = await risposta.json();
+      const { VideoRTC } = await import('/video-rtc.js');
+      class Lettore extends VideoRTC {
+        send(messaggio) {
+          super.send({ ...messaggio, accesso });
+        }
+        onclose() {
+          stato.textContent = 'Connessione interrotta. Riconnessione in corso…';
+          return super.onclose();
+        }
+      }
+      customElements.define('video-live', Lettore);
+      const lettore = document.createElement('video-live');
+      lettore.mode = 'mse';
+      lettore.media = 'video';
+      document.querySelector('#diretta').append(lettore);
+      lettore.video.muted = true;
+      lettore.video.addEventListener('playing', () => { stato.textContent = 'In diretta'; });
+      lettore.src = '/video';
+    } catch (errore) {
+      stato.textContent = errore.message;
+    }
+  </script>
+</body>
+</html>

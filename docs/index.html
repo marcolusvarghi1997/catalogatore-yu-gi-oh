@@ -96,8 +96,8 @@
       </div>
       <ol class="flusso" aria-label="Ciclo di scansione">
         <li><h2>Acquisizione</h2><p>Il telefono scatta a 40°, 60° e 80°, con zoom 2×, flash spento e alla massima risoluzione disponibile.</p></li>
-        <li><h2>Riconoscimento</h2><p>L’OCR legge i pixel a risoluzione nativa e usa la posizione del nome o del codice per orientare la carta.</p></li>
-        <li><h2>Salvataggio</h2><p>Lo scatto a 60° viene salvato in JPEG a qualità 90. I dati della carta vengono sincronizzati tra CSV e Google Sheets.</p></li>
+        <li><h2>Riconoscimento</h2><p>L’OCR legge le carte a risoluzione nativa. I riferimenti della piattaforma, oppure le coordinate del testo, guidano l’orientamento.</p></li>
+        <li><h2>Salvataggio</h2><p>OpenCV rileva i bordi sullo scatto a 60° per il JPEG a qualità 90. I dati vengono sincronizzati tra CSV e Google Sheets.</p></li>
       </ol>
     </section>
     <section class="dettagli" aria-label="Funzioni del catalogatore">
@@ -108,7 +108,7 @@
       </div>
       <div>
         <h2>Controllo da Telegram</h2>
-        <p>Avvia o interrompi una scansione, consulta lo stato dello scanner e rispondi alle foto per integrare i campi che l’OCR non ha riconosciuto.</p>
+        <p>Apri i sottomenu, controlla le scansioni e completa le letture OCR. Nella categoria Webcam puoi aprire la diretta USB 1080p nella Mini App o chiedere uno snapshot.</p>
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#comandi-telegram">Comandi del bot</a>
       </div>
       <div>
