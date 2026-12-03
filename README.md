@@ -33,7 +33,7 @@ Il catalogo inglese serve per riconoscimento e quotazioni. Quello italiano aggiu
 
 3. Al primo scatto, consenti a **Catalogatore Yu-Gi-Oh!** di usare la fotocamera sul telefono. Se Android blocca l’installazione ADB, copia l’APK con `adb -d push build/android/Catalogatore-Fotocamera.apk /sdcard/Download/` e aprilo dal gestore file del telefono. Usa la foto di prova per fissare inquadratura e distanza e illumina la piattaforma con luce diffusa. Il flash resta spento durante gli scatti.
 
-L’app seleziona il JPEG più grande esposto dalle fotocamere posteriori tramite Camera2, anche in modalità sensore a massima risoluzione quando disponibile. Trasferisce lo scatto a qualità 100 via USB. La prova scrive un PNG con gli stessi pixel decodificati usati dall’OCR.
+L’app imposta lo zoom 2× già durante la messa a fuoco e seleziona il JPEG più grande esposto dalle fotocamere posteriori tramite Camera2, anche in modalità sensore a massima risoluzione quando disponibile. Trasferisce lo scatto a qualità 100 via USB. La prova scrive un PNG con gli stessi pixel decodificati usati dall’OCR. Se hai calibrato il ritaglio o la piattaforma vuota con un altro zoom, rifai la calibrazione a 2×.
 
 ### Configurazione
 

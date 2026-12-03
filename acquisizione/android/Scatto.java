@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
+import android.graphics.Rect;
 import android.hardware.camera2.*;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
@@ -14,6 +15,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Range;
 import android.util.Size;
 import android.view.Surface;
 import android.view.WindowManager;
@@ -26,9 +28,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 public final class Scatto extends Activity {
+    private static final float ZOOM = 2.0f;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private File destinazione;
     private CameraDevice camera;
+    private CameraCharacteristics caratteristiche;
     private ImageReader lettore;
     private ImageReader anteprima;
     private boolean concluso;
@@ -93,8 +97,8 @@ public final class Scatto extends Activity {
                 errore("Nessuna fotocamera posteriore con uscita JPEG.");
                 return;
             }
-            CameraCharacteristics info = manager.getCameraCharacteristics(posteriore);
-            StreamConfigurationMap mappa = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            caratteristiche = manager.getCameraCharacteristics(posteriore);
+            StreamConfigurationMap mappa = caratteristiche.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size preview = null;
             for (Size formato : mappa.getOutputSizes(ImageFormat.YUV_420_888)) {
                 if (preview == null || Math.abs(pixel(formato) - 307200) < Math.abs(pixel(preview) - 307200)) {
@@ -120,7 +124,7 @@ public final class Scatto extends Activity {
                 }
             }, handler);
             boolean altaRisoluzione = massima;
-            boolean autofocus = supportaAutofocus(info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES));
+            boolean autofocus = supportaAutofocus(caratteristiche.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES));
             manager.openCamera(posteriore, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice dispositivo) {
                     if (concluso) {
@@ -190,6 +194,7 @@ public final class Scatto extends Activity {
                     CaptureRequest.Builder preview = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                     preview.addTarget(video);
                     imposta3A(preview, autofocus);
+                    impostaZoom(preview, false);
                     sessione.setRepeatingRequest(preview.build(), new CameraCaptureSession.CaptureCallback() {
                         private int fotogrammi;
 
@@ -207,7 +212,7 @@ public final class Scatto extends Activity {
                     }, handler);
                     // Anche con una scena scura, il telefono deve restituire lo scatto o un errore.
                     handler.postDelayed(() -> scatta(sessione, jpeg, massima, autofocus), 1600);
-                } catch (CameraAccessException e) {
+                } catch (CameraAccessException | IllegalStateException e) {
                     errore(e.toString());
                 }
             }
@@ -238,6 +243,38 @@ public final class Scatto extends Activity {
         }
     }
 
+    private void impostaZoom(CaptureRequest.Builder richiesta, boolean massima) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            Range<Float> rapporti = caratteristiche.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+            if (rapporti != null && rapporti.contains(ZOOM)) {
+                richiesta.set(CaptureRequest.CONTROL_ZOOM_RATIO, ZOOM);
+                return;
+            }
+        }
+        Float limite = caratteristiche.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+        if (limite == null || limite < ZOOM) {
+            throw new IllegalStateException("La fotocamera posteriore non supporta lo zoom 2×.");
+        }
+        boolean senzaCorrezione = Build.VERSION.SDK_INT >= 28 && Integer.valueOf(CaptureRequest.DISTORTION_CORRECTION_MODE_OFF)
+                .equals(richiesta.get(CaptureRequest.DISTORTION_CORRECTION_MODE));
+        Rect sensore = caratteristiche.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (Build.VERSION.SDK_INT >= 31 && massima) {
+            sensore = caratteristiche.get(senzaCorrezione
+                    ? CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION
+                    : CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION);
+        } else if (senzaCorrezione) {
+            sensore = caratteristiche.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE);
+        }
+        if (sensore == null) {
+            throw new IllegalStateException("Area del sensore non disponibile per lo zoom 2×.");
+        }
+        int larghezza = (int) (sensore.width() / ZOOM);
+        int altezza = (int) (sensore.height() / ZOOM);
+        int sinistra = (sensore.width() - larghezza) / 2;
+        int alto = (sensore.height() - altezza) / 2;
+        richiesta.set(CaptureRequest.SCALER_CROP_REGION, new Rect(sinistra, alto, sinistra + larghezza, alto + altezza));
+    }
+
     private void scatta(CameraCaptureSession sessione, Surface jpeg, boolean massima, boolean autofocus) {
         if (richiesto || concluso) {
             return;
@@ -247,6 +284,7 @@ public final class Scatto extends Activity {
             CaptureRequest.Builder richiesta = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             richiesta.addTarget(jpeg);
             imposta3A(richiesta, autofocus);
+            impostaZoom(richiesta, massima);
             richiesta.set(CaptureRequest.JPEG_QUALITY, (byte) 100);
             if (massima) {
                 richiesta.set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
