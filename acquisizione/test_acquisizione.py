@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -111,7 +112,10 @@ class RiconoscimentoTest(TestCase):
         lettore = Riconoscitore.__new__(Riconoscitore)
         lettore.nomi, lettore.stampe = {}, {}
         punti = [(10, 1080), (140, 1080), (140, 1100), (10, 1100)]
-        lettore.ocr = Mock(side_effect=[(None, None), ([(punti, "01234567", .92)], None)])
+        punti_testo = [(10, 460), (450, 460), (450, 480), (10, 480)]
+        descrizione = "Return one card they control to the hand."
+        lettore.ocr = Mock(side_effect=[(None, None), ([(punti, "01234567", .92),
+                                                       (punti_testo, descrizione, .90)], None)])
 
         lettura = lettore.leggi_fotogramma(Image.new("RGB", (1800, 3200)), 60)
 
@@ -119,6 +123,42 @@ class RiconoscimentoTest(TestCase):
                          [(2048, 1800, 3), (1664, 1800, 3)])
         self.assertEqual(lettura["fondo"], [("01234567", .92)])
         self.assertAlmostEqual(lettura["coordinate"][0][2], (1536 + 1090) / 3200)
+        self.assertIn((descrizione, .90), lettura["descrizione"])
+
+    def test_descrizione_bilingue_aiuta_a_identificare_senza_assegnare_la_stampa(self):
+        inglese = ("When your opponent activates a monster effect,",
+                   "return one card they control to the hand.")
+        italiano = ("Quando il tuo avversario attiva un effetto,",
+                    "fai ritornare una carta che controlla nella mano.")
+        carta = {"id": 12345678, "name": "Kuriboh", "desc": " ".join(inglese),
+                 "card_sets": [{"set_code": "PROVA-EN001", "set_name": "Prova", "set_rarity": "Comune"}]}
+        diversa = {"id": 87654321, "name": "Dark Magician", "desc": inglese[0] + " draw one card."}
+        tradotta = dict(carta, name="Kuriboh IT", desc=" ".join(italiano))
+        with TemporaryDirectory() as cartella, patch("rapidocr_onnxruntime.RapidOCR"):
+            percorsi = [Path(cartella) / nome for nome in ("cardinfo.json", "cardinfo-it.json")]
+            for percorso, carte in zip(percorsi, ([carta, diversa], [tradotta])):
+                percorso.write_text(json.dumps({"data": carte}), encoding="utf-8")
+            lettore = Riconoscitore(percorsi)
+
+        for frammenti in (inglese, italiano):
+            with self.subTest(frammenti=frammenti):
+                leggibili = [(frammento, .92) for frammento in frammenti]
+                lettura = {"angolo": 60, "righe": leggibili, "titoli": [], "fondo": [], "descrizione": leggibili}
+                dati = lettore.riconosci([lettura])
+                self.assertEqual(dati["Nome carta"], "Kuriboh")
+                self.assertEqual(dati["Fonte riconoscimento"], "OCR + descrizione")
+                self.assertEqual([dati[campo] for campo in ("Codice set", "Lingua", "Set", "Rarità")], [""] * 4)
+                self.assertEqual(json.loads(dati["Dettaglio OCR (JSON)"])[0]["descrizione"][0], list(leggibili[0]))
+                titoli = [("Kuriboh", .91), ("Dark Magician", .92)]
+                dati = lettore.riconosci([dict(lettura, titoli=titoli)])
+                self.assertEqual(dati["Fonte riconoscimento"], "OCR + nome + descrizione")
+                self.assertEqual(lettore.riconosci([dict(lettura, titoli=titoli[1:])])["Nome carta"], "Dark Magician")
+                with self.assertRaises(OCRDaVerificare):
+                    lettore.riconosci([dict(lettura, descrizione=leggibili[:1])] * 3)
+
+        lettore.descrizioni[87654321] = lettore.descrizioni[12345678]
+        with self.assertRaises(OCRDaVerificare):
+            lettore.riconosci([lettura])
 
     def test_unisce_nome_e_codice_set_confermati_su_scatto_diverso(self):
         lettore = Riconoscitore.__new__(Riconoscitore)

@@ -110,7 +110,9 @@ def archivia_pendente(identificativo, porta, *, segnala=print):
             raise ValueError("L’ID della riga non coincide con la scansione pendente.")
         if (riga is not None and not locale
                 and pendente.get("catalogo") != "confermato in CSV e Google Sheets"
-                and pendente.get("fase") != "salvataggio confermato, scarico in attesa"):
+                and pendente.get("fase") not in {
+                    "salvataggio confermato, scarico in attesa", "salvataggio e scarico confermati",
+                }):
             raise ValueError("Usa /sincronizza prima di archiviare questa carta.")
         polarita = polarita_pendente(pendente)
         stato, ir = diagnostica_esp32(porta, polarita, segnala=segnala)

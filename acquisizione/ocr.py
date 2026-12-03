@@ -45,8 +45,12 @@ def cataloghi_predefiniti():
 
 
 def chiave(testo):
+    return "".join(parole(testo))
+
+
+def parole(testo):
     ascii_testo = normalize("NFKD", testo.upper()).encode("ascii", errors="ignore").decode()
-    return re.sub(r"[^A-Z0-9]", "", ascii_testo)
+    return re.findall(r"[A-Z0-9]+", ascii_testo)
 
 
 def ruota_foto(immagine, gradi):
@@ -60,6 +64,7 @@ class Riconoscitore:
         self.inglese = {}
         self.nomi = defaultdict(set)
         self.stampe = defaultdict(list)
+        self.descrizioni = defaultdict(set)
         for percorso in percorsi:
             for carta in json.loads(percorso.read_bytes())["data"]:
                 nome = chiave(carta["name"])
@@ -72,6 +77,10 @@ class Riconoscitore:
                 elif not carta.get("name_en"):
                     self.inglese.setdefault(identita, carta)
                 self.nomi[nome].add(identita)
+                for campo in ("desc", "pend_desc", "monster_desc"):
+                    testo = parole(carta.get(campo) or "")
+                    if len(testo) >= 10:
+                        self.descrizioni[identita].add(f" {' '.join(testo)} ")
                 for stampa in carta.get("card_sets", []):
                     chiave_set = chiave(stampa["set_code"])
                     self.stampe[chiave_set].append((identita, stampa))
@@ -141,6 +150,8 @@ class Riconoscitore:
                     "righe": [(testo, score) for testo, score, _, _ in uniche],
                     "titoli": [(testo, score) for testo, score, _, y in uniche if y < .42],
                     "fondo": [(testo, score) for testo, score, _, y in uniche if y >= .64],
+                    "descrizione": [(testo, score) for testo, score, _, y in uniche
+                                    if rotazione is None or y >= .58],
                     "coordinate": [[testo, x, y] for testo, _, x, y in uniche]}
 
         gradi = 90 if immagine.width > immagine.height else 0
@@ -156,6 +167,7 @@ class Riconoscitore:
         righe = [riga for lettura in letture for riga in lettura["righe"]]
         titoli = [riga for lettura in letture for riga in lettura["titoli"]]
         fondo = [riga for lettura in letture for riga in lettura["fondo"]]
+        descrizioni = [riga for lettura in letture for riga in lettura.get("descrizione", lettura["fondo"])]
         stampati = dati_stampati(fondo, righe)
         traccia = {
             "Testo OCR": "\n".join(dict.fromkeys(testo for testo, _ in righe)),
@@ -164,11 +176,11 @@ class Riconoscitore:
                 ensure_ascii=False, separators=(",", ":")),
         }
         try:
-            return self.abbina(righe, stampati, titoli) | traccia
+            return self.abbina(righe, stampati, titoli, descrizioni=descrizioni) | traccia
         except ValueError as errore:
             raise OCRDaVerificare(str(errore), letture, stampati | traccia) from errore
 
-    def abbina(self, righe, stampati, titoli):
+    def abbina(self, righe, stampati, titoli, *, descrizioni=()):
         codici, passcode, nomi = {}, {}, {}
         codice_stampato = chiave(stampati["Codice set OCR"])
         if codice_stampato in self.stampe:
@@ -192,17 +204,26 @@ class Riconoscitore:
             for identita, _ in self.stampe[codice]:
                 fiducia_set[identita] = max(score, fiducia_set.get(identita, 0))
         candidati = set(fiducia_set) | set(passcode) | set(nomi)
+        carta_dal_testo, fiducia_testo = self._descrizione_probabile(descrizioni)
         nome_letto = ("", "")
         if candidati:
             indizi = (fiducia_set, passcode, nomi)
-            identita, _ = statistica_ocr((carta, sum(segnale.get(carta, 0) for segnale in indizi))
-                                        for carta in candidati)
+            punteggi = {carta: sum(segnale.get(carta, 0) for segnale in indizi) for carta in candidati}
+            identita, _ = statistica_ocr(punteggi.items())
             if identita == "":
-                raise ValueError("Le letture indicano carte diverse con confidenze troppo vicine.")
+                if max(punteggi.values()) - punteggi.get(carta_dal_testo, 0) >= DISTACCO_MINIMO:
+                    raise ValueError("Le letture indicano carte diverse con confidenze troppo vicine.")
+                identita = carta_dal_testo
             fonte = "OCR + codice set" if identita in fiducia_set else (
                 "OCR + passcode" if identita in passcode else "OCR + nome")
             nome_letto = evidenza(titoli, lambda testo: identita in self.nomi.get(chiave(testo), ()))
             confidenza = max(segnale.get(identita, 0) for segnale in indizi)
+            if identita == carta_dal_testo:
+                fonte += " + descrizione"
+                confidenza = max(confidenza, fiducia_testo)
+        elif carta_dal_testo != "":
+            identita, confidenza = carta_dal_testo, fiducia_testo
+            fonte = "OCR + descrizione"
         else:
             identita, confidenza, testo = self._nome_probabile(titoli)
             nome_letto = (testo, round(confidenza, 3))
@@ -268,6 +289,30 @@ class Riconoscitore:
             "Banlist TCG (catalogo)": banlist.get("ban_tcg", ""), "Banlist OCG (catalogo)": banlist.get("ban_ocg", ""),
             "Banlist Goat (catalogo)": banlist.get("ban_goat", ""),
         }
+
+    def _descrizione_probabile(self, righe):
+        frammenti = {}
+        for testo, confidenza in righe:
+            if confidenza < .78:
+                continue
+            termini = parole(testo)
+            for inizio in range(len(termini) - 4):
+                frammento = " " + " ".join(termini[inizio:inizio + 5])
+                if len(frammento) >= 24:
+                    frammenti[frammento] = max(frammenti.get(frammento, 0), confidenza)
+        if len(frammenti) < 2:
+            return "", ""
+        ricerca = re.compile("(?:" + "|".join(frammenti) + ")(?= )")
+        migliori = {}
+        for identita, testi in self.descrizioni.items():
+            for testo in testi:
+                corrispondenze = {m.group() for m in ricerca.finditer(testo)}
+                # shortcut: servono due frammenti distinti e disgiunti, da ricalibrare su foto reali.
+                if len(corrispondenze) >= 2:
+                    fiducie = sorted((frammenti[m] for m in corrispondenze), reverse=True)
+                    migliori[identita] = max(migliori.get(identita, (0, 0)), (len(fiducie), fiducie[1]))
+        identita, _ = statistica_ocr((carta, numero) for carta, (numero, _) in migliori.items())
+        return (identita, migliori[identita][1]) if identita != "" else ("", "")
 
     def _stampa_probabile(self, carta, righe, consenti_prefisso):
         osservati = [(testo, confidenza) for testo, confidenza in righe

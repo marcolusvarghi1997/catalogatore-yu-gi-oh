@@ -508,8 +508,10 @@ def risposta_comando(comando):
         if not dati:
             return messaggio("Scansione pendente", "Nessuna scansione pendente.")
         campi = {"id": "ID scansione", "scatola": "Scatola", "fase": "Fase", "destinazione": "Destinazione",
-                 "foto": "Foto", "motivo_verifica": "Verifica OCR"}
+                 "foto": "Foto", "foto_recupero": "Foto di recupero", "motivo_verifica": "Verifica OCR"}
         dettagli = [f"{nome} · {dati[campo]}" for campo, nome in campi.items() if dati.get(campo)]
+        if (successiva := dati.get("successiva")) and successiva.get("fase") != "nessuna carta":
+            dettagli.append(f"Carta successiva · {successiva['fase']}. Controlla la piattaforma prima di ripartire.")
         return messaggio("Scansione pendente", "\n".join(dettagli) or "Dettagli della scansione non disponibili.")
     if comando == "errori":
         return errori_recenti()

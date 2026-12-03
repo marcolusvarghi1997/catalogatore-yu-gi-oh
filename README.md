@@ -33,7 +33,7 @@ Il catalogo inglese serve per riconoscimento e quotazioni. Quello italiano aggiu
 
 3. Al primo scatto, consenti a **Catalogatore Yu-Gi-Oh!** di usare la fotocamera sul telefono. Se Android blocca l’installazione ADB, copia l’APK con `adb -d push build/android/Catalogatore-Fotocamera.apk /sdcard/Download/` e aprilo dal gestore file del telefono. Usa la foto di prova per fissare inquadratura e distanza e illumina la piattaforma con luce diffusa. Il flash resta spento durante gli scatti.
 
-L’app imposta lo zoom 2× già durante la messa a fuoco e seleziona il JPEG più grande esposto dalle fotocamere posteriori tramite Camera2, anche in modalità sensore a massima risoluzione quando disponibile. Trasferisce lo scatto a qualità 100 via USB. La prova scrive un PNG con gli stessi pixel decodificati usati dall’OCR. Se hai calibrato il ritaglio o la piattaforma vuota con un altro zoom, rifai la calibrazione a 2×.
+L’app imposta lo zoom 2× già durante la messa a fuoco e seleziona il JPEG più grande esposto dalle fotocamere posteriori tramite Camera2, anche in modalità sensore a massima risoluzione quando disponibile. Trasferisce lo scatto a qualità 100 via USB. Fotocamera, autofocus e schermo restano attivi tra gli scatti finché l’app è in primo piano. La prova scrive un PNG con gli stessi pixel decodificati usati dall’OCR. Se hai calibrato il ritaglio o la piattaforma vuota con un altro zoom, rifai la calibrazione a 2×.
 
 ### Configurazione
 
@@ -115,7 +115,9 @@ id: 46986414
 
 `id` è il codice a otto cifre stampato sulla carta. Il bot aggiunge i valori ai campi vuoti nel CSV e in Google Sheets. Per una carta disponibile solo nel CSV, usa `/sincronizza` per pubblicarla.
 
-La scansione scarica la carta dopo il salvataggio del CSV e di Google Sheets. Il bot aggiorna i prezzi in background sulle righe presenti in entrambi gli archivi, abbinate per ID scansione e codice set. **Valore carta (€)** mostra il minimo tra le offerte trovate per quel codice set, senza filtro per rarità, e **Link riferimento valore** apre l’offerta usata. Le fonti sono [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) e [Trading Card Mint](https://www.tradingcardmint.com/). La conversione usa il [cambio della BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html).
+Dopo il terzo scatto lo scanner può scaricare la carta e alimentare la successiva mentre l’OCR legge l’ultimo fotogramma. In caso di interruzione, `/pendente` indica se è partita anche la carta successiva e mostra l’eventuale JPEG di recupero in `dati/`. L’OCR confronta la descrizione con i testi italiani e inglesi del catalogo per identificare la carta. Il codice della stampa richiede un riscontro dal codice set.
+
+Il bot aggiorna i prezzi in background sulle righe presenti in entrambi gli archivi, abbinate per ID scansione e codice set. **Valore carta (€)** mostra il minimo tra le offerte trovate per quel codice set, senza filtro per rarità, e **Link riferimento valore** apre l’offerta usata. Le fonti sono [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) e [Trading Card Mint](https://www.tradingcardmint.com/). La conversione usa il [cambio della BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html).
 
 **Prezzo Cardmarket (€)** si trova accanto al valore già presente. Usa il minimo del listino giornaliero Cardmarket per la carta nel set abbinato, senza filtro per lingua, condizione o rarità. Se il codice stampa manca o il set ha più abbinamenti plausibili, la cella resta vuota. I prezzi si riferiscono alla singola carta, spedizione esclusa. [Listino Cardmarket](https://www.cardmarket.com/en/Magic/Data/Price-Guide)
 

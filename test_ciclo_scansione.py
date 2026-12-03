@@ -1,12 +1,16 @@
+import json
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import ANY, DEFAULT, Mock, call, patch
 
 import numpy as np
 from PIL import Image
 
 import ciclo_scansione as ciclo
+from archivio.stato import scrivi_json
 
 
 class ArrestoScansioneTest(unittest.TestCase):
@@ -351,6 +355,58 @@ class TentativiFotoTest(unittest.TestCase):
         self.riconoscitore.riconosci.assert_called_with([{"angolo": 40}, {"angolo": 60}, {"angolo": 80}])
         self.verifica_foto_a_60("LOB-EN001")
         self.accoda_foto.assert_not_called()
+
+    def test_il_caricamento_successivo_parte_mentre_l_ultima_lettura_ocr_e_in_corso(self):
+        ocr_iniziato = Event()
+        successiva_caricata = Event()
+        pendente = Path(self.enterContext(TemporaryDirectory())) / "pendente.json"
+        self.sessione.prossimo_id.side_effect = ["000001", "000002"]
+        self.riconoscitore.riconosci.return_value = self.carta_completa
+
+        def leggi(_foto, angolo):
+            if angolo == 80:
+                ocr_iniziato.set()
+                self.assertTrue(successiva_caricata.wait(2))
+            return {"angolo": angolo}
+
+        def attendi(evento, _durata):
+            if evento == "DONE":
+                self.assertTrue(ocr_iniziato.wait(2))
+                self.assertTrue((pendente.parent / "foto_recupero_000001.jpg").is_file())
+            if evento == "CAPTURE" and ocr_iniziato.is_set():
+                stato = json.loads(pendente.read_bytes())
+                self.assertEqual(stato["successiva"]["id"], "000002")
+                self.foglio.registra.assert_not_called()
+                successiva_caricata.set()
+
+        self.riconoscitore.leggi_fotogramma.side_effect = leggi
+        self.collegamento.attendi.side_effect = attendi
+        with patch.object(ciclo, "PENDENTE", pendente), patch.object(ciclo, "scrivi_json", scrivi_json), \
+                ThreadPoolExecutor(max_workers=1) as esecutore:
+            esito = ciclo.scansione(self.collegamento, self.sessione, esecutore, self.riconoscitore, self.foglio,
+                                    ir_active=0, locale=True, segnala=Mock(), anticipa=lambda: True)
+        self.assertEqual(esito["fase"], "carta sulla piattaforma")
+        self.assertEqual(json.loads(pendente.read_bytes()), esito)
+        self.assertFalse((pendente.parent / "foto_recupero_000001.jpg").exists())
+        self.foglio.registra.assert_called_once()
+        self.assertEqual(self.collegamento.invia.call_args_list,
+                         [call("BEGIN"), call("RETAKE 60"), call("RETAKE 80"), call("EJECT"), call("BEGIN")])
+
+    def test_il_caricamento_successivo_fallito_conserva_il_salvataggio_della_prima_carta(self):
+        pendente = Path(self.enterContext(TemporaryDirectory())) / "pendente.json"
+        self.sessione.prossimo_id.side_effect = ["000001", "000002"]
+        self.riconoscitore.riconosci.return_value = self.carta_completa
+        self.collegamento.attendi.side_effect = [None] * 4 + [ciclo.protocollo.ErroreESP32("DC_PWM")]
+        with patch.object(ciclo, "PENDENTE", pendente), patch.object(ciclo, "scrivi_json", scrivi_json), \
+                ThreadPoolExecutor(max_workers=1) as esecutore:
+            with self.assertRaisesRegex(ciclo.protocollo.ErroreESP32, "DC_PWM"):
+                ciclo.scansione(self.collegamento, self.sessione, esecutore, self.riconoscitore, self.foglio,
+                                ir_active=0, locale=True, segnala=Mock(), anticipa=lambda: True)
+        stato = json.loads(pendente.read_bytes())
+        self.assertEqual(stato["fase"], "salvataggio e scarico confermati")
+        self.assertEqual(stato["riga"]["ID scansione"], "000001")
+        self.assertEqual(stato["successiva"]["id"], "000002")
+        self.foglio.registra.assert_called_once()
 
     def test_inclinazione_fallita_ferma_la_scansione(self):
         self.riconoscitore.riconosci.side_effect = self.ocr_incerto
