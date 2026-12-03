@@ -66,7 +66,7 @@ class Diretta:
             self.fine.clear()
             self.lavoro = Thread(target=self._esegui, name="webcam-live", daemon=True)
             self.lavoro.start()
-        self.pronto.wait(25)
+        self.pronto.wait(40)
         if not self.url:
             errore = self.errore
             self.ferma()
@@ -245,9 +245,17 @@ class Diretta:
                         vivo(tunnel)
                         log = tunnel[1].read_bytes()
                         trovato = re.search(rb"https://[a-z0-9-]+\.trycloudflare\.com", log)
-                        return trovato[0].decode() if trovato and b"Registered tunnel connection" in log else None
+                        if trovato and b"Registered tunnel connection" in log:
+                            url = trovato[0].decode()
+                            try:
+                                async with client.get(url + "/", timeout=ClientTimeout(total=2)) as risposta:
+                                    if risposta.ok:
+                                        return url
+                            except (ClientError, TimeoutError):
+                                pass
+                        return None
 
-                    self.url = await attendi(url_tunnel, 12)
+                    self.url = await attendi(url_tunnel, 20)
                     self.rtsp = rtsp
                     self.pronto.set()
                     ultima_visita = monotonic()

@@ -1,6 +1,7 @@
 """Risponde ai comandi Telegram e inoltra foto da verificare ed errori del catalogatore."""
 
 from collections import deque
+from contextlib import suppress
 from datetime import datetime, timedelta
 from html import escape
 from io import BytesIO

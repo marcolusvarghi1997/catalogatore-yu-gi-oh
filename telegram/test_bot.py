@@ -399,6 +399,17 @@ class TestBot(TestCase):
         self.assertEqual(set(bot.COMANDI) - {"help", "start"},
                          {nome for _, comandi in bot.CATEGORIE.values() for nome in comandi})
 
+    def test_modifica_menu_identico_non_interrompe_il_bot(self):
+        for descrizione in ("Bad Request: message is not modified", "Bad Request: BUTTON_URL_INVALID"):
+            corpo = io.BytesIO(json.dumps({"description": descrizione}).encode())
+            errore = HTTPError("https://example.com", 400, "Bad Request", {}, corpo)
+            with patch.object(bot, "urlopen", side_effect=errore):
+                if "not modified" in descrizione:
+                    self.assertIsNone(bot.api_telegram("123:token", "editMessageText", {}))
+                else:
+                    with self.assertRaises(HTTPError):
+                        bot.api_telegram("123:token", "editMessageText", {})
+
     def test_catalogo_csv_invia_il_file_corrente_solo_alla_chat_privata_autorizzata(self):
         catalogo = self.dati / "catalogo_locale.csv"
         primo = b"\xef\xbb\xbfNome carta;Codice set\r\nKuriboh;MRD-I071\r\n"
