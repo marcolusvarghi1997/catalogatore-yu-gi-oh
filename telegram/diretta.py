@@ -228,7 +228,8 @@ class Diretta:
                     await attendi(rete_locale, 5)
                     progresso = cartella / "progresso"
                     encoder = avvia_processo(ingresso + [
-                        "-an", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-tune", "zerolatency",
+                        "-an", "-vf", "hflip,vflip", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast",
+                        "-tune", "zerolatency",
                         "-pix_fmt", "yuv420p", "-g", str(max(1, fps // 2)), "-b:v", "3500k", "-maxrate", "5000k",
                         "-bufsize", "1500k", "-progress", str(progresso), "-f", "rtsp", "-rtsp_transport", "tcp", rtsp,
                     ], "ffmpeg")

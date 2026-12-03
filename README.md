@@ -93,7 +93,7 @@ Il codice scatola comprende cinque lettere o cifre. Le lettere vengono convertit
 
 Apri **Webcam → /live → Apri la diretta** dalla chat privata autorizzata. La Mini App usa H.264 a bassa latenza tramite go2rtc e Media Source Extensions. Il tunnel HTTPS temporaneo di Cloudflare si apre per ogni diretta e cambia indirizzo al successivo avvio. Il gateway verifica i dati firmati da Telegram e l’ID della chat prima di inoltrare il video. La webcam non acquisisce audio. [Autenticazione Mini App](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app) · [Tunnel temporanei Cloudflare](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
-`/stoplive` chiude i processi. La diretta si chiude anche dopo 60 secondi senza spettatori, quando la webcam smette di inviare fotogrammi o quando si arresta il bot. `/snapshot` riusa il video se la diretta è accesa e altrimenti apre la webcam solo per lo scatto. La catalogazione continua a usare il telefono Android.
+Il video in diretta è ruotato di 180° per compensare il montaggio capovolto della webcam. `/stoplive` chiude i processi. La diretta si chiude anche dopo 60 secondi senza spettatori, quando la webcam smette di inviare fotogrammi o quando si arresta il bot. `/snapshot` riusa il video se la diretta è accesa e altrimenti apre la webcam solo per lo scatto. La catalogazione continua a usare il telefono Android.
 
 ## Catalogo e acquisizione
 
