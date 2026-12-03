@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="it.catalogatore.fotocamera" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" />
+    <application android:debuggable="true" android:label="Catalogatore Yu-Gi-Oh!"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".Scatto" android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

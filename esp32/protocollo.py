@@ -32,7 +32,7 @@ TEMPO_SERVO = 0.8         # Tempo per raggiungere la posizione
 TEMPO_APERTURA = 1.0      # Permanenza a piattaforma aperta
 PAUSA_FOTO = 0.5          # Attesa dopo la foto, prima di scaricare
 
-# Include webcam Windows, OCR e salvataggio. Si rinnova a ogni posizione.
+# Include scatto Android USB, OCR e salvataggio. Si rinnova a ogni posizione.
 TIMEOUT_ACQUISIZIONE_E_SALVATAGGIO = 170
 
 

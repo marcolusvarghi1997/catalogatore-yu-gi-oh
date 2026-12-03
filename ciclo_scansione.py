@@ -6,11 +6,9 @@ from datetime import datetime
 from time import monotonic
 from uuid import uuid4
 
-from PIL import Image
-
 from acquisizione.area import AREA_60, area_pixel, leggi_area
-from acquisizione.fotocamera_windows import RISOLUZIONE, apri_fotocamera
-from acquisizione.ocr import OCRDaVerificare, Riconoscitore, cataloghi_predefiniti
+from acquisizione.fotocamera_android import fotografa
+from acquisizione.ocr import OCRDaVerificare, Riconoscitore, cataloghi_predefiniti, ruota_foto
 from archivio.file_locali import scrivi_atomico
 from archivio.foto import (
     LIMITE_SCANSIONI, MOTIVO_FOTO_RECUPERO, salva_foto, salva_progressivo, valida_scatola,
@@ -28,12 +26,12 @@ from esp32.windows import arresta, porta_esp32
 from acquisizione.retro import is_retro_tcg, piattaforma_vuota
 
 
-def valida_parametri(camera, totale):
-    if camera < 0 or (totale is not None and totale < 1):
-        raise ValueError("L’indice della webcam deve essere non negativo e --totale positivo.")
+def valida_parametri(totale):
+    if totale is not None and totale < 1:
+        raise ValueError("--totale deve essere positivo.")
 
 
-def avvia_scansione(scatola, *, port=None, camera=0, risoluzione=RISOLUZIONE, catalogo=None,
+def avvia_scansione(scatola, *, port=None, catalogo=None,
                     ir_active=protocollo.IR_ATTIVO, once=False, totale=None, locale=False, segnala=print,
                     arresto_richiesto=lambda: False, pronto=None, all_avvio=None, foto_da_verificare=None,
                     avviso_recupero=None):
@@ -50,7 +48,7 @@ def avvia_scansione(scatola, *, port=None, camera=0, risoluzione=RISOLUZIONE, ca
     sessione = None
     with ExitStack() as risorse:
         try:
-            valida_parametri(camera, totale)
+            valida_parametri(totale)
             if ir_active not in (0, 1):
                 raise ValueError("Il livello attivo del sensore IR deve essere 0 o 1.")
             if not risorse.enter_context(blocco_esclusivo(BLOCCO_SCANNER)):
@@ -63,7 +61,7 @@ def avvia_scansione(scatola, *, port=None, camera=0, risoluzione=RISOLUZIONE, ca
             sessione = Sessione(codice, totale)
             sessione.aggiorna(fase="avvio", ir_active=ir_active)
             porta = porta_esp32(port)
-            esito = esegui(porta, sessione, camera=camera, risoluzione=risoluzione, catalogo=catalogo,
+            esito = esegui(porta, sessione, catalogo=catalogo,
                            ir_active=ir_active, once=once, locale=locale, segnala=segnala,
                            arresto_richiesto=lambda: arresto_richiesto() or sessione.arresto_richiesto(),
                            pronto=pronto, foto_da_verificare=foto_da_verificare, avviso_recupero=avviso_recupero)
@@ -197,7 +195,7 @@ def attendi_lavoro(esecutore, collegamento, scadenza, funzione, *argomenti):
 
 
 def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
-              fotocamera, ir_active, locale, segnala, area_60=None, foto_da_verificare=None):
+              ir_active, locale, segnala, area_60=None, foto_da_verificare=None):
     inizio = monotonic()
     istante = datetime.now().astimezone()
     identificativo = sessione.prossimo_id()
@@ -240,6 +238,15 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
     retro = False
     motivo_ocr = ""
     angolo_foto = protocollo.ANGOLI_SCATTO[1]
+
+    def foto_orientata():
+        rotazioni = {lettura["rotazione"] for lettura in letture if lettura.get("rotazione") is not None}
+        a_60 = [lettura["rotazione"] for lettura in letture if lettura["angolo"] == angolo_foto
+                and lettura.get("rotazione") is not None]
+        if a_60:
+            return ruota_foto(foto_scelta, a_60[-1])
+        return ruota_foto(foto_scelta, rotazioni.pop()) if len(rotazioni) == 1 else foto_scelta
+
     for angolo in protocollo.ANGOLI_SCATTO:
         if angolo != protocollo.ANGOLO_MIN:
             sessione.aggiorna(fase=f"inclinazione a {angolo}°", angolo=angolo)
@@ -248,7 +255,7 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
             collegamento.attendi("RETAKE_READY", protocollo.TEMPO_SERVO + 2)
         scadenza = monotonic() + protocollo.TIMEOUT_ACQUISIZIONE_E_SALVATAGGIO
         sessione.aggiorna(fase=f"fotografia a {angolo}°", angolo=angolo)
-        immagine = fotocamera.fotografa(collegamento.verifica_collegamento, segnala_tentativo)
+        immagine = fotografa(collegamento.verifica_collegamento, segnala_tentativo)
         if angolo == angolo_foto:
             foto_scelta = immagine.crop(area_pixel(area_60, immagine.size)) if area_60 is not None else immagine
             if area_60 is not None and piattaforma_vuota(foto_scelta):
@@ -282,16 +289,15 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
             dati = errore.dati
             motivo_ocr = str(errore)
         except ValueError as errore:
-            sessione.riserva_id()
-            foto = lavoro(salva_foto, foto_scelta or immagine, scatola, istante, "ND", identificativo)
-            scrivi_json(PENDENTE, dict(pendente, foto=foto.name, fase="riconoscimento da verificare",
-                                      ocr=getattr(errore, "letture", [])))
+            if foto_scelta is not None:
+                sessione.riserva_id()
+                foto = lavoro(salva_foto, foto_orientata(), scatola, istante, "ND", identificativo)
+                pendente["foto"] = foto.name
+            scrivi_json(PENDENTE, dict(pendente, fase="riconoscimento da verificare", ocr=letture))
             raise
     if not retro and da_verificare(dati) and area_60 is not None:
-        dimensioni = tuple(int(lato * 1.35) for lato in foto_scelta.size)
-        ingrandita = foto_scelta.resize(dimensioni, Image.Resampling.BICUBIC)
-        lettura = lavoro(riconoscitore.leggi_fotogramma, ingrandita, angolo_foto)
-        letture.append(dict(lettura, zona="ritaglio ingrandito"))
+        lettura = lavoro(riconoscitore.leggi_fotogramma, foto_scelta, angolo_foto)
+        letture.append(dict(lettura, zona="ritaglio calibrato"))
         with suppress(OCRDaVerificare):
             verifica = lavoro(riconoscitore.riconosci, letture)
             if (len(campi_mancanti(verifica)) < len(campi_mancanti(dati))
@@ -319,7 +325,7 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
         pendente["ocr"] = letture
     codice_foto = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
     sessione.riserva_id()
-    foto = lavoro(salva_foto, foto_scelta, scatola, istante, codice_foto, identificativo)
+    foto = lavoro(salva_foto, foto_scelta if retro else foto_orientata(), scatola, istante, codice_foto, identificativo)
     if dopo_recupero:
         motivo_ocr = "\n".join(filter(None, (MOTIVO_FOTO_RECUPERO, motivo_ocr)))
         pendente["motivo_foto"] = motivo_ocr
@@ -360,7 +366,7 @@ def scansione(collegamento, sessione, esecutore, riconoscitore, foglio, *,
     return True
 
 
-def esegui(porta_seriale, sessione, *, camera, risoluzione, catalogo, ir_active, once, locale, segnala,
+def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnala,
            arresto_richiesto, pronto=None, foto_da_verificare=None, avviso_recupero=None):
     area_60 = leggi_area(AREA_60)
     catalogo_locale = CatalogoLocale(FILE_CATALOGO)
@@ -382,9 +388,7 @@ def esegui(porta_seriale, sessione, *, camera, risoluzione, catalogo, ir_active,
         return 0
     riconoscitore = Riconoscitore(catalogo or cataloghi_predefiniti())
     sessione.aggiorna(ocr="caricato")
-    with (ThreadPoolExecutor(max_workers=1) as esecutore,
-          apri_fotocamera(camera, risoluzione) as fotocamera,
-          protocollo.apri_porta(porta_seriale) as porta):
+    with ThreadPoolExecutor(max_workers=1) as esecutore, protocollo.apri_porta(porta_seriale) as porta:
         porta.reset_input_buffer()
         collegamento = CollegamentoWindows(porta, sessione, avviso_recupero)
         stato, ir = collegamento.stato()
@@ -395,14 +399,15 @@ def esegui(porta_seriale, sessione, *, camera, risoluzione, catalogo, ir_active,
             if arresto_richiesto():
                 return 0
             sessione.aggiorna(fase="avvio fotocamera", fotocamera="verifica in corso")
-            fotocamera.fotografa(collegamento.verifica_collegamento, segnala)
-            sessione.aggiorna(fotocamera=f"verificata · {risoluzione[0]}×{risoluzione[1]}")
+            prova = fotografa(collegamento.verifica_collegamento, segnala)
+            sessione.aggiorna(fotocamera=f"Android USB verificato · {prova.width}×{prova.height}")
+            del prova
             protocollo.configura_esp32(collegamento, ir_active)
             if pronto is not None and not arresto_richiesto():
                 pronto()
             vuote = 0
             while not arresto_richiesto():
-                esito = scansione(collegamento, sessione, esecutore, riconoscitore, foglio, fotocamera=fotocamera,
+                esito = scansione(collegamento, sessione, esecutore, riconoscitore, foglio,
                                   ir_active=ir_active, locale=locale, segnala=segnala, area_60=area_60,
                                   foto_da_verificare=foto_da_verificare)
                 if esito is None:

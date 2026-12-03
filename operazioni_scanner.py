@@ -2,11 +2,10 @@
 
 from contextlib import contextmanager
 import json
-import re
 
 from serial.tools.list_ports import comports
 
-from acquisizione.fotocamera_windows import fotografa
+from acquisizione.fotocamera_android import fotografa
 from archivio.file_locali import scrivi_atomico
 from archivio.foto import accoda_foto, leggi_progressivo, normalizza_id_scansione, salva_progressivo
 from archivio.stato import BLOCCO_SCANNER, FOTO_DOPO_RECUPERO, PENDENTE, blocco_esclusivo, scrivi_json
@@ -16,12 +15,6 @@ from catalogo.schema import COLONNE_VALORE, riga_da_dati, verifica_uguaglianza
 from catalogo.sincronizzazione import CatalogoSincronizzato
 from esp32 import protocollo
 from esp32.windows import diagnostica_esp32, tipo_porta
-
-
-def leggi_risoluzione(valore):
-    if not re.fullmatch(r"[1-9][0-9]{2,4}x[1-9][0-9]{2,4}", valore):
-        raise ValueError("Usa larghezzaxaltezza, ad esempio 1920x1080.")
-    return tuple(map(int, valore.split("x")))
 
 
 @contextmanager
@@ -37,9 +30,9 @@ def elenca_dispositivi(*, segnala=print):
         segnala(f"{porta.device}: {tipo_porta(porta)}")
 
 
-def prova_foto(percorso, camera, risoluzione, *, segnala=print):
+def prova_foto(percorso, *, segnala=print):
     with scanner_esclusivo():
-        immagine = fotografa(camera, risoluzione, lambda: None, segnala)
+        immagine = fotografa(lambda: None, segnala)
         scrivi_atomico(percorso, lambda file: immagine.save(file, format="PNG"))
     segnala(f"PNG salvato: {percorso.resolve()}")
 

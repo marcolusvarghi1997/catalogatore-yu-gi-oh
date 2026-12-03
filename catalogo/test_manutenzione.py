@@ -121,7 +121,7 @@ class ManutenzioneTest(unittest.TestCase):
         foto = dati / "foto" / "SCT02" / f"SCT02_20261203-120000_ND_{identificativo}.jpg"
         coda = dati / "telegram_foto"
         sospesa = dati / f"scansione_pendente.{identificativo}.json"
-        calibrazione = dati / "area_webcam_60.json"
+        calibrazione = dati / "area_android_60.json"
         foto.parent.mkdir(parents=True)
         coda.mkdir()
         for file in (foto, coda / f"{foto.name}.da_inviare", coda / f"{foto.name}.inviata", sospesa, calibrazione):

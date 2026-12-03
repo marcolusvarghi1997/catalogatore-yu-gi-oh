@@ -1,0 +1,298 @@
+package it.catalogatore.fotocamera;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.pm.PackageManager;
+import android.graphics.ImageFormat;
+import android.hardware.camera2.*;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Size;
+import android.view.Surface;
+import android.view.WindowManager;
+import android.widget.TextView;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
+public final class Scatto extends Activity {
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private File destinazione;
+    private CameraDevice camera;
+    private ImageReader lettore;
+    private ImageReader anteprima;
+    private boolean concluso;
+    private boolean richiesto;
+
+    @Override public void onCreate(Bundle stato) {
+        super.onCreate(stato);
+        String id = getIntent().getStringExtra("scatto");
+        if (id == null || !id.matches("[0-9a-f]{32}")) {
+            finish();
+            return;
+        }
+        destinazione = new File(getCacheDir(), id);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED);
+        TextView testo = new TextView(this);
+        testo.setText("Catalogatore Yu-Gi-Oh! · Scatto USB in corso");
+        setContentView(testo);
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            apriFotocamera();
+        } else {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int richiesta, String[] permessi, int[] esiti) {
+        super.onRequestPermissionsResult(richiesta, permessi, esiti);
+        if (esiti.length != 0 && esiti[0] == PackageManager.PERMISSION_GRANTED) {
+            apriFotocamera();
+        } else {
+            errore("Concedi il permesso Fotocamera a Catalogatore Yu-Gi-Oh! sul telefono.");
+        }
+    }
+
+    private void apriFotocamera() {
+        handler.postDelayed(() -> errore("Tempo di scatto scaduto."), 12000);
+        try {
+            CameraManager manager = getSystemService(CameraManager.class);
+            String posteriore = null;
+            Size migliore = null;
+            boolean massima = false;
+            for (String nome : manager.getCameraIdList()) {
+                CameraCharacteristics info = manager.getCameraCharacteristics(nome);
+                if (!Integer.valueOf(CameraCharacteristics.LENS_FACING_BACK)
+                        .equals(info.get(CameraCharacteristics.LENS_FACING))) {
+                    continue;
+                }
+                StreamConfigurationMap mappa = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                StreamConfigurationMap mappaMax = Build.VERSION.SDK_INT >= 31
+                        ? info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION) : null;
+                Size normale = jpegMassimo(mappa);
+                Size ultra = jpegMassimo(mappaMax);
+                Size formato = pixel(ultra) > pixel(normale) ? ultra : normale;
+                if (pixel(formato) > pixel(migliore)) {
+                    posteriore = nome;
+                    migliore = formato;
+                    massima = formato == ultra;
+                }
+            }
+            if (posteriore == null) {
+                errore("Nessuna fotocamera posteriore con uscita JPEG.");
+                return;
+            }
+            CameraCharacteristics info = manager.getCameraCharacteristics(posteriore);
+            StreamConfigurationMap mappa = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size preview = null;
+            for (Size formato : mappa.getOutputSizes(ImageFormat.YUV_420_888)) {
+                if (preview == null || Math.abs(pixel(formato) - 307200) < Math.abs(pixel(preview) - 307200)) {
+                    preview = formato;
+                }
+            }
+            if (preview == null) {
+                errore("Anteprima Camera2 assente.");
+                return;
+            }
+            anteprima = ImageReader.newInstance(preview.getWidth(), preview.getHeight(), ImageFormat.YUV_420_888, 2);
+            anteprima.setOnImageAvailableListener(sorgente -> {
+                try (Image ignorata = sorgente.acquireLatestImage()) { }
+            }, handler);
+            lettore = ImageReader.newInstance(migliore.getWidth(), migliore.getHeight(), ImageFormat.JPEG, 1);
+            lettore.setOnImageAvailableListener(sorgente -> {
+                try (Image foto = sorgente.acquireNextImage()) {
+                    if (foto != null) {
+                        completa(foto.getPlanes()[0].getBuffer());
+                    }
+                } catch (Exception e) {
+                    errore(e.toString());
+                }
+            }, handler);
+            boolean altaRisoluzione = massima;
+            boolean autofocus = supportaAutofocus(info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES));
+            manager.openCamera(posteriore, new CameraDevice.StateCallback() {
+                @Override public void onOpened(CameraDevice dispositivo) {
+                    if (concluso) {
+                        dispositivo.close();
+                        return;
+                    }
+                    camera = dispositivo;
+                    configura(altaRisoluzione, autofocus);
+                }
+                @Override public void onDisconnected(CameraDevice dispositivo) {
+                    dispositivo.close();
+                    errore("Fotocamera scollegata.");
+                }
+                @Override public void onError(CameraDevice dispositivo, int codice) {
+                    dispositivo.close();
+                    errore("Errore Camera2 " + codice);
+                }
+            }, handler);
+        } catch (Exception e) {
+            errore(e.toString());
+        }
+    }
+
+    private static long pixel(Size formato) {
+        return formato == null ? 0 : (long) formato.getWidth() * formato.getHeight();
+    }
+
+    private static boolean supportaAutofocus(int[] modi) {
+        if (modi != null) {
+            for (int modo : modi) {
+                if (modo == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Size jpegMassimo(StreamConfigurationMap mappa) {
+        if (mappa == null) {
+            return null;
+        }
+        Size migliore = null;
+        for (Size[] formati : Arrays.asList(mappa.getOutputSizes(ImageFormat.JPEG),
+                mappa.getHighResolutionOutputSizes(ImageFormat.JPEG))) {
+            if (formati != null) {
+                for (Size formato : formati) {
+                    if (pixel(formato) > pixel(migliore)) {
+                        migliore = formato;
+                    }
+                }
+            }
+        }
+        return migliore;
+    }
+
+    private void configura(boolean massima, boolean autofocus) {
+        Surface jpeg = lettore.getSurface();
+        Surface video = anteprima.getSurface();
+        CameraCaptureSession.StateCallback callback = new CameraCaptureSession.StateCallback() {
+            @Override public void onConfigured(CameraCaptureSession sessione) {
+                if (concluso) {
+                    sessione.close();
+                    return;
+                }
+                try {
+                    CaptureRequest.Builder preview = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                    preview.addTarget(video);
+                    imposta3A(preview, autofocus);
+                    sessione.setRepeatingRequest(preview.build(), new CameraCaptureSession.CaptureCallback() {
+                        private int fotogrammi;
+
+                        @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r,
+                                                                 TotalCaptureResult dati) {
+                            Integer af = dati.get(CaptureResult.CONTROL_AF_STATE);
+                            Integer ae = dati.get(CaptureResult.CONTROL_AE_STATE);
+                            boolean fuoco = !autofocus || af == null
+                                    || af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED;
+                            boolean luce = ae == null || ae == CaptureResult.CONTROL_AE_STATE_CONVERGED;
+                            if (++fotogrammi >= 4 && fuoco && luce) {
+                                scatta(s, jpeg, massima, autofocus);
+                            }
+                        }
+                    }, handler);
+                    // Anche con una scena scura, il telefono deve restituire lo scatto o un errore.
+                    handler.postDelayed(() -> scatta(sessione, jpeg, massima, autofocus), 1600);
+                } catch (CameraAccessException e) {
+                    errore(e.toString());
+                }
+            }
+
+            @Override public void onConfigureFailed(CameraCaptureSession sessione) {
+                errore("Configurazione Camera2 alla massima risoluzione non riuscita.");
+            }
+        };
+        try {
+            if (massima) {
+                OutputConfiguration foto = new OutputConfiguration(jpeg);
+                foto.addSensorPixelModeUsed(CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
+                camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                        Arrays.asList(new OutputConfiguration(video), foto), getMainExecutor(), callback));
+            } else {
+                camera.createCaptureSession(Arrays.asList(video, jpeg), callback, handler);
+            }
+        } catch (Exception e) {
+            errore(e.toString());
+        }
+    }
+
+    private static void imposta3A(CaptureRequest.Builder richiesta, boolean autofocus) {
+        richiesta.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+        richiesta.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
+        if (autofocus) {
+            richiesta.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+        }
+    }
+
+    private void scatta(CameraCaptureSession sessione, Surface jpeg, boolean massima, boolean autofocus) {
+        if (richiesto || concluso) {
+            return;
+        }
+        richiesto = true;
+        try {
+            CaptureRequest.Builder richiesta = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+            richiesta.addTarget(jpeg);
+            imposta3A(richiesta, autofocus);
+            richiesta.set(CaptureRequest.JPEG_QUALITY, (byte) 100);
+            if (massima) {
+                richiesta.set(CaptureRequest.SENSOR_PIXEL_MODE, CaptureRequest.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
+            }
+            sessione.stopRepeating();
+            sessione.capture(richiesta.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest r, CaptureFailure errore) {
+                    errore("Scatto Camera2 fallito (" + errore.getReason() + ").");
+                }
+            }, handler);
+        } catch (Exception e) {
+            errore(e.toString());
+        }
+    }
+
+    private void completa(ByteBuffer dati) throws IOException {
+        if (concluso) {
+            return;
+        }
+        File parziale = new File(destinazione.getPath() + ".tmp");
+        try (FileOutputStream uscita = new FileOutputStream(parziale)) {
+            while (dati.hasRemaining()) {
+                uscita.getChannel().write(dati);
+            }
+        }
+        if (!parziale.renameTo(destinazione)) {
+            throw new IOException("Impossibile rendere disponibile lo scatto via USB.");
+        }
+        concluso = true;
+        finish();
+    }
+
+    private void errore(String messaggio) {
+        try {
+            completa(ByteBuffer.wrap(("ERRORE: " + messaggio).getBytes(StandardCharsets.UTF_8)));
+        } catch (IOException e) {
+            finish();
+        }
+    }
+
+    @Override protected void onDestroy() {
+        concluso = true;
+        handler.removeCallbacksAndMessages(null);
+        if (camera != null) camera.close();
+        if (lettore != null) lettore.close();
+        if (anteprima != null) anteprima.close();
+        super.onDestroy();
+    }
+}

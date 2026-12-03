@@ -1,4 +1,4 @@
-"""Area della webcam salvata come frazione del fotogramma."""
+"""Area della fotocamera salvata come frazione dello scatto."""
 
 import json
 from math import ceil, floor
@@ -6,8 +6,8 @@ from math import ceil, floor
 from archivio.file_locali import DATI, scrivi_atomico
 
 
-FILE_AREA = DATI / "area_webcam.json"
-AREA_60 = DATI / "area_webcam_60.json"
+FILE_AREA = DATI / "area_android.json"
+AREA_60 = DATI / "area_android_60.json"
 
 
 def valida_area(area):

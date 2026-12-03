@@ -10,6 +10,8 @@ import re
 import sys
 from unicodedata import normalize
 
+from PIL import Image
+
 from archivio.file_locali import DATI
 
 CARATTERI_SIMILI = str.maketrans({"I": "1", "L": "1", "O": "0", "S": "5", "Z": "2", "B": "8"})
@@ -25,6 +27,8 @@ EDIZIONI = {
 PASSCODE_OCR = re.compile(r"(?<![A-Z0-9])[0-9]{8}(?=$|[^A-Z0-9]|1(?:ST|A|O)?(?:EDITION|EDIZIONE))")
 DISTACCO_MINIMO = .10
 MINIMO_CODICE_SET = .72
+LATO_OCR = 2048
+ROTAZIONI = {90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}
 
 
 class OCRDaVerificare(ValueError):
@@ -43,6 +47,10 @@ def cataloghi_predefiniti():
 def chiave(testo):
     ascii_testo = normalize("NFKD", testo.upper()).encode("ascii", errors="ignore").decode()
     return re.sub(r"[^A-Z0-9]", "", ascii_testo)
+
+
+def ruota_foto(immagine, gradi):
+    return immagine.transpose(ROTAZIONI[gradi]) if gradi else immagine
 
 
 class Riconoscitore:
@@ -75,39 +83,73 @@ class Riconoscitore:
         from rapidocr_onnxruntime import RapidOCR
 
         usa_dml = abilita_gpu and "DmlExecutionProvider" in get_available_providers()
-        self.ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1,
+        self.ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, max_side_len=LATO_OCR,
                             det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml)
 
     def leggi_fotogramma(self, immagine, angolo):
-        import cv2
         import numpy as np
 
-        frame = np.asarray(immagine)[:, :, ::-1].copy()
-        orizzontale = frame.shape[1] > frame.shape[0]
-        vista = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE) if orizzontale else frame
-        rotazione = -90 if orizzontale else 0
-
         def leggi(foto, gradi):
-            risultati, _ = self.ocr(foto, use_cls=False)
-            risultati = risultati or []
-            righe = [(testo, float(score)) for _, testo, score in risultati]
-            titoli = [(testo, float(score)) for punti, testo, score in risultati
-                      if min(y for _, y in punti) < foto.shape[0] * .42]
-            fondo = [(testo, float(score)) for punti, testo, score in risultati
-                     if min(y for _, y in punti) >= foto.shape[0] * .64]
-            return {"angolo": angolo, "zona": "foto intera", "rotazione": gradi,
-                    "righe": righe, "titoli": titoli, "fondo": fondo}
+            larghezza, altezza = foto.size
+            righe = []
+            sovrapposizione = 512
+            passo = LATO_OCR - sovrapposizione
+            for alto in range(0, max(1, altezza - sovrapposizione), passo):
+                for sinistra in range(0, max(1, larghezza - sovrapposizione), passo):
+                    tile = foto.crop((sinistra, alto, min(sinistra + LATO_OCR, larghezza),
+                                      min(alto + LATO_OCR, altezza)))
+                    risultati, _ = self.ocr(np.asarray(tile)[:, :, ::-1].copy(), use_cls=True)
+                    for punti, testo, score in risultati or ():
+                        xs, ys = zip(*punti)
+                        if max(xs) - min(xs) < max(ys) - min(ys):
+                            continue
+                        x = (sinistra + sum(xs) / len(xs)) / larghezza
+                        y = (alto + sum(ys) / len(ys)) / altezza
+                        righe.append((testo, float(score), float(x), float(y)))
+            uniche = []
+            for riga in sorted(righe, key=lambda riga: riga[1], reverse=True):
+                testo, _, x, y = riga
+                if not any(testo == presente and abs(x - px) < .02 and abs(y - py) < .02
+                           for presente, _, px, py in uniche):
+                    uniche.append(riga)
 
-        def qualita(lettura):
-            indizi = [score for testo, score in lettura["titoli"] if score >= .72 and chiave(testo) in self.nomi]
-            indizi += [score for testo, score in lettura["righe"] if score >= .72 and chiave(testo) in self.stampe]
-            return max(indizi, default=0), sum(score for testo, score in lettura["righe"]
-                                               if score >= .72 and len(chiave(testo)) >= 5)
+            nome = codice = None
+            for testo, score, _, y in uniche:
+                if score < MINIMO_CODICE_SET:
+                    break
+                valore = chiave(testo)
+                if nome is None and len(valore) >= 3 and valore in self.nomi:
+                    nome = y
+                stampato = re.sub(r"\s*[-–—]\s*", "-", testo.upper())
+                if codice is None and (valore in self.stampe or PASSCODE_OCR.search(stampato)
+                                       or any(any(c.isdigit() for c in set_letto)
+                                              for set_letto in CODICE_OCR.findall(stampato))):
+                    codice = y
 
-        lettura = leggi(vista, rotazione)
-        if not qualita(lettura)[0]:
-            opposta = leggi(cv2.rotate(vista, cv2.ROTATE_180), rotazione + 180)
-            lettura = max((lettura, opposta), key=qualita)
+            if nome is not None and codice is not None and abs(codice - nome) > .05:
+                capovolta = nome > codice
+            elif nome is not None and abs(nome - .5) > .08:
+                capovolta = nome > .5
+            elif codice is not None and abs(codice - .5) > .04:
+                capovolta = codice < .5
+            else:
+                capovolta = None
+            if capovolta:
+                uniche = [(testo, score, 1 - x, 1 - y) for testo, score, x, y in uniche]
+            rotazione = None if capovolta is None else (gradi + 180 * capovolta) % 360
+            return {"angolo": angolo, "zona": "foto intera", "rotazione": rotazione,
+                    "righe": [(testo, score) for testo, score, _, _ in uniche],
+                    "titoli": [(testo, score) for testo, score, _, y in uniche if y < .42],
+                    "fondo": [(testo, score) for testo, score, _, y in uniche if y >= .64],
+                    "coordinate": [[testo, x, y] for testo, _, x, y in uniche]}
+
+        gradi = 90 if immagine.width > immagine.height else 0
+        lettura = leggi(ruota_foto(immagine, gradi), gradi)
+        if lettura["rotazione"] is None:
+            alternativa = (gradi + 90) % 360
+            altra = leggi(ruota_foto(immagine, alternativa), alternativa)
+            if altra["rotazione"] is not None or len(altra["righe"]) > len(lettura["righe"]):
+                return altra
         return lettura
 
     def riconosci(self, letture):
@@ -335,8 +377,6 @@ def univoco(stampe, campo):
 
 
 def main():
-    from PIL import Image
-
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("foto", type=Path, nargs="+")
     parser.add_argument("--catalogo", type=Path, action="append")

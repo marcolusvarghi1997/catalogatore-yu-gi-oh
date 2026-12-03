@@ -1,3 +1,4 @@
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -7,7 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from . import fotocamera_windows as webcam
+from . import fotocamera_android as android
 from .area import area_pixel, leggi_area, salva_area
 from .ocr import OCRDaVerificare, Riconoscitore, dati_stampati
 from .prospettiva import raddrizza
@@ -55,6 +56,38 @@ class RiconoscimentoTest(TestCase):
         self.assertTrue(all(c.args[0].shape == (1920, 1080, 3) for c in lettore.ocr.call_args_list))
         self.assertEqual(errore.exception.dati["Passcode"], "01234567")
         self.assertEqual(errore.exception.dati["Edizione"], "Prima edizione")
+
+    def test_orienta_dalle_coordinate_anche_con_un_solo_indizio(self):
+        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore.nomi, lettore.stampe = {"KURIBOH": {12345678}}, {}
+        foto = Image.new("RGB", (300, 400))
+        alto = [(10, 23), (120, 23), (120, 47), (10, 47)]
+        basso = [(10, 345), (120, 345), (120, 370), (10, 370)]
+        for risultati, rotazione in (
+                ([(basso, "Kuriboh", .99), (alto, "12345678", .94)], 180),
+                ([(basso, "Kuriboh", .99)], 180),
+                ([(alto, "EX01-IT123", .94)], 180),
+                ([(basso, "12345678", .94)], 0),
+                ([(alto, "effetto della carta", .99)], None)):
+            with self.subTest(risultati=risultati):
+                lettore.ocr = Mock(return_value=(risultati, None))
+                lettura = lettore.leggi_fotogramma(foto, 60)
+                self.assertEqual(lettura["rotazione"], rotazione)
+        lettore.ocr = Mock(side_effect=[(None, None), ([(alto, "Kuriboh", .99)], None)])
+        self.assertEqual(lettore.leggi_fotogramma(foto, 60)["rotazione"], 90)
+
+    def test_ocr_a_tasselli_conserva_pixel_e_coordinate_del_fotogramma(self):
+        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore.nomi, lettore.stampe = {}, {}
+        punti = [(10, 1080), (140, 1080), (140, 1100), (10, 1100)]
+        lettore.ocr = Mock(side_effect=[(None, None), ([(punti, "01234567", .92)], None)])
+
+        lettura = lettore.leggi_fotogramma(Image.new("RGB", (1800, 3200)), 60)
+
+        self.assertEqual([c.args[0].shape for c in lettore.ocr.call_args_list],
+                         [(2048, 1800, 3), (1664, 1800, 3)])
+        self.assertEqual(lettura["fondo"], [("01234567", .92)])
+        self.assertAlmostEqual(lettura["coordinate"][0][2], (1536 + 1090) / 3200)
 
     def test_unisce_nome_e_codice_set_confermati_su_scatto_diverso(self):
         lettore = Riconoscitore.__new__(Riconoscitore)
@@ -136,26 +169,20 @@ class RiconoscimentoTest(TestCase):
             self.assertEqual(area_pixel(selezione, (1920, 1080)), (480, 270, 1440, 945))
 
 
-class WebcamTest(TestCase):
-    def test_riprova_avvio_fallito_png_corrotto_e_fotogramma_buio(self):
-        with TemporaryDirectory() as cartella:
-            camera = webcam.Fotocamera(0, (128, 96), Path(cartella))
-            corrotta, valida = Mock(), Mock()
-            corrotta.stdin.flush.side_effect = lambda: camera.percorso.write_bytes(b"PNG incompleto")
-            valida.poll.return_value = None
-            foto = Image.new("RGB", (128, 96))
-            foto.paste("white", (32, 24, 96, 72))
+class AndroidTest(TestCase):
+    def test_riprova_scatto_incompleto_e_scatto_buio_alla_risoluzione_nativa(self):
+        def jpeg(foto):
+            dati = BytesIO()
+            foto.save(dati, "JPEG", quality=100)
+            return dati.getvalue()
 
-            def acquisizione():
-                frame = Image.new("RGB", (128, 96)) if valida.stdin.flush.call_count == 1 else foto
-                frame.save(camera.percorso)
-
-            valida.stdin.flush.side_effect = acquisizione
-            segnala = Mock()
-            try:
-                with patch.object(webcam.subprocess, "Popen", side_effect=[OSError("Webcam occupata"), corrotta, valida]):
-                    foto = camera.fotografa(Mock(), segnala)
-            finally:
-                camera.chiudi()
-            self.assertEqual(foto.size, (128, 96))
-            self.assertEqual(segnala.call_count, 3)
+        buia = Image.new("RGB", (3200, 2400))
+        foto = buia.copy()
+        foto.paste("white", (1000, 600, 2100, 1800))
+        scatti = [b"device", b"", b"Status: ok", b"JPEG incompleto", b"Status: ok", jpeg(buia),
+                  b"Status: ok", jpeg(foto)]
+        segnala = Mock()
+        with patch.object(android, "which", return_value="adb"), patch.object(android, "_adb", side_effect=scatti):
+            catturata = android.fotografa(Mock(), segnala)
+        self.assertEqual(catturata.size, foto.size)
+        self.assertEqual(segnala.call_count, 2)

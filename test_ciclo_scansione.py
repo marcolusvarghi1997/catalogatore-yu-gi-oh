@@ -39,12 +39,12 @@ class ArrestoScansioneTest(unittest.TestCase):
         sessione.dati = {"scatola": "SCT01", "totale_previsto": None}
         with patch.object(ciclo, "CatalogoLocale") as locale, patch.object(ciclo, "Riconoscitore"), \
                 patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
-                patch.object(ciclo, "apri_fotocamera"), patch.object(ciclo, "CollegamentoWindows") as collegamento, \
+                patch.object(ciclo, "fotografa"), patch.object(ciclo, "CollegamentoWindows") as collegamento, \
                 patch.object(ciclo, "scansione") as scansione, patch.object(ciclo, "arresta") as arresta:
             collegamento.return_value.stato.return_value = ("IDLE", 1)
             locale.return_value.stato_scatola.return_value = 0, 0
             with self.assertRaisesRegex(OSError, "Display scollegato"):
-                ciclo.esegui("COM1", sessione, camera=0, risoluzione=(1920, 1080), catalogo=["catalogo.json"],
+                ciclo.esegui("COM1", sessione, catalogo=["catalogo.json"],
                              ir_active=0, once=False, locale=True, segnala=Mock(), arresto_richiesto=lambda: False,
                              pronto=Mock(side_effect=OSError("Display scollegato")))
         scansione.assert_not_called()
@@ -55,20 +55,17 @@ class ArrestoScansioneTest(unittest.TestCase):
         sessione.dati = {"scatola": "SCT01", "carte": 1, "totale_previsto": None}
         with patch.object(ciclo, "CatalogoLocale") as locale, patch.object(ciclo, "Riconoscitore"), \
                 patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
-                patch.object(ciclo, "apri_fotocamera") as apri_fotocamera, \
+                patch.object(ciclo, "fotografa") as fotografa, \
                 patch.object(ciclo, "CollegamentoWindows") as collegamento, \
                 patch.object(ciclo, "scansione", return_value=True) as scansione, patch.object(ciclo, "arresta") as arresta:
             collegamento.return_value.stato.return_value = ("IDLE", 1)
             locale.return_value.stato_scatola.return_value = 0, 0
-            esito = ciclo.esegui("COM1", sessione, camera=0, risoluzione=(1920, 1080), catalogo=["catalogo.json"],
+            esito = ciclo.esegui("COM1", sessione, catalogo=["catalogo.json"],
                                 ir_active=0, once=False, locale=True, segnala=Mock(),
                                 arresto_richiesto=Mock(side_effect=[False, False, True]))
         self.assertEqual(esito, 0)
         scansione.assert_called_once()
-        fotocamera = apri_fotocamera.return_value.__enter__.return_value
-        fotocamera.fotografa.assert_called_once()
-        self.assertIs(scansione.call_args.kwargs["fotocamera"], fotocamera)
-        apri_fotocamera.return_value.__exit__.assert_called_once()
+        fotografa.assert_called_once()
         arresta.assert_called_once_with(collegamento.return_value)
 
     def test_il_conteggio_della_scatola_riprende_e_si_ferma_al_totale(self):
@@ -82,12 +79,12 @@ class ArrestoScansioneTest(unittest.TestCase):
 
         with patch.object(ciclo, "CatalogoLocale") as locale, patch.object(ciclo, "Riconoscitore"), \
                 patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
-                patch.object(ciclo, "apri_fotocamera") as camera, patch.object(ciclo, "arresta"), \
+                patch.object(ciclo, "fotografa") as camera, patch.object(ciclo, "arresta"), \
                 patch.object(ciclo, "CollegamentoWindows") as collegamento, patch.object(ciclo, "pubblica_stato"), \
                 patch.object(ciclo.Sessione, "lcd") as lcd, patch.object(ciclo, "scansione", side_effect=una_carta) as scan:
             locale.return_value.stato_scatola.return_value = 100, 200
             collegamento.return_value.stato.return_value = ("IDLE", 1)
-            opzioni = dict(camera=0, risoluzione=(1920, 1080), catalogo=[], ir_active=0, once=False,
+            opzioni = dict(catalogo=[], ir_active=0, once=False,
                            locale=True, segnala=Mock(), arresto_richiesto=lambda: False)
             self.assertEqual(ciclo.esegui("COM1", sessione, **opzioni), 0)
             self.assertEqual((sessione.dati["carte"], sessione.dati["motivo_fine"]), (101, "totale_raggiunto"))
@@ -137,18 +134,18 @@ class TentativiFotoTest(unittest.TestCase):
         self.sessione.dati = {"scatola": "SCT01", "carte": 0}
         self.collegamento = Mock()
         self.collegamento.stato.return_value = ("IDLE", 1)
-        self.fotocamera = Mock()
+        self.fotografa = self.enterContext(patch.object(ciclo, "fotografa"))
         self.prima = Image.new("RGB", (100, 80), "red")
         self.seconda = Image.new("RGB", (100, 80), "blue")
         self.terza = Image.new("RGB", (100, 80), "green")
-        self.fotocamera.fotografa.side_effect = [self.prima, self.seconda, self.terza]
+        self.fotografa.side_effect = [self.prima, self.seconda, self.terza]
         self.riconoscitore = Mock()
         self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo: {"angolo": angolo}
         self.foglio = Mock()
         self.eventi = Mock()
         self.eventi.attach_mock(self.collegamento.invia, "invia")
         self.eventi.attach_mock(self.collegamento.attendi, "attendi")
-        self.eventi.attach_mock(self.fotocamera.fotografa, "fotografa")
+        self.eventi.attach_mock(self.fotografa, "fotografa")
         self.eventi.attach_mock(self.riconoscitore.leggi_fotogramma, "leggi_fotogramma")
         self.eventi.attach_mock(self.foglio.registra, "registra")
         self.eventi.attach_mock(self.accoda_foto, "accoda_foto")
@@ -157,7 +154,7 @@ class TentativiFotoTest(unittest.TestCase):
 
     def scansione(self):
         return ciclo.scansione(self.collegamento, self.sessione, Mock(), self.riconoscitore, self.foglio,
-                               fotocamera=self.fotocamera, ir_active=0, locale=True, segnala=Mock(),
+                               ir_active=0, locale=True, segnala=Mock(),
                                area_60=(.25, .25, .75, .75), foto_da_verificare=self.accoda_foto)
 
     def verifica_foto_a_60(self, codice):
@@ -172,7 +169,7 @@ class TentativiFotoTest(unittest.TestCase):
 
         self.assertEqual(self.collegamento.invia.call_args_list,
                          [call("BEGIN"), call("RETAKE 60"), call("RETAKE 80"), call("EJECT")])
-        self.assertEqual(self.fotocamera.fotografa.call_count, 3)
+        self.assertEqual(self.fotografa.call_count, 3)
         self.assertEqual(self.riconoscitore.leggi_fotogramma.call_args_list,
                          [call(self.prima, 40), call(self.seconda, 60), call(self.terza, 80)])
         letture = [{"angolo": angolo} for angolo in (40, 60, 80)]
@@ -197,6 +194,20 @@ class TentativiFotoTest(unittest.TestCase):
         self.verifica_foto_a_60("LOB-EN001")
         self.accoda_foto.assert_not_called()
 
+    def test_ruota_lo_scatto_a_60_dalle_coordinate_disponibili_a_80(self):
+        self.riconoscitore.riconosci.return_value = self.carta_completa
+        self.riconoscitore.leggi_fotogramma.side_effect = [
+            {"angolo": 40, "rotazione": None}, {"angolo": 60, "rotazione": None}, {"angolo": 80, "rotazione": 90},
+        ]
+        self.seconda.paste("white", (25, 20, 35, 30))
+
+        self.assertTrue(self.scansione())
+
+        foto = self.mock["salva_foto"].call_args.args[0]
+        self.assertEqual(foto.size, (40, 50))
+        self.assertEqual(foto.getpixel((0, 0)), (0, 0, 255))
+        self.assertEqual(foto.getpixel((0, 49)), (255, 255, 255))
+
     def test_retro_visivo_salva_esito_e_foto_senza_ocr(self):
         self.retro.return_value = True
         self.assertTrue(self.scansione())
@@ -218,7 +229,7 @@ class TentativiFotoTest(unittest.TestCase):
         self.assertEqual(riga["Nome carta"], "Kuriboh")
         self.assertEqual(riga["Scatola"], "SCT01")
         self.assertEqual(riga["File foto"], "foto.jpg")
-        self.assertEqual(self.fotocamera.fotografa.call_count, 3)
+        self.assertEqual(self.fotografa.call_count, 3)
         self.assertEqual(self.collegamento.invia.call_args_list,
                          [call("BEGIN"), call("RETAKE 60"), call("RETAKE 80"), call("EJECT")])
         self.verifica_foto_a_60("ND")
@@ -247,14 +258,14 @@ class TentativiFotoTest(unittest.TestCase):
         self.accoda_foto.assert_called_once_with("foto.jpg", ANY)
         self.assertIn("Carta sconosciuta", self.accoda_foto.call_args.args[1])
 
-    def test_il_ritaglio_ingrandito_completa_un_abbinamento_incompleto(self):
+    def test_il_ritaglio_calibrato_completa_un_abbinamento_incompleto(self):
         incompleta = {"Nome carta": "Kuriboh", "Passcode": "04000200"}
         self.riconoscitore.riconosci.side_effect = [incompleta] * 3 + [self.carta_completa]
 
         self.assertTrue(self.scansione())
 
         self.assertEqual(self.foglio.registra.call_args.args[0]["Codice set"], "LOB-EN001")
-        self.assertEqual(self.riconoscitore.riconosci.call_args.args[0][-1]["zona"], "ritaglio ingrandito")
+        self.assertEqual(self.riconoscitore.riconosci.call_args.args[0][-1]["zona"], "ritaglio calibrato")
         self.accoda_foto.assert_not_called()
 
     def test_piattaforma_vuota_si_scarica_e_si_riprova_senza_catalogare(self):
@@ -291,7 +302,7 @@ class TentativiFotoTest(unittest.TestCase):
         self.assertTrue(self.foto_dopo_ir.exists())
 
         self.collegamento.attendi.side_effect = None
-        self.fotocamera.fotografa.side_effect = [self.prima, self.seconda, self.terza]
+        self.fotografa.side_effect = [self.prima, self.seconda, self.terza]
         self.sessione.prossimo_id.return_value = "000002"
         self.assertTrue(self.scansione())
         self.accoda_foto.assert_called_once_with("foto.jpg", ciclo.MOTIVO_FOTO_RECUPERO)
@@ -331,16 +342,16 @@ class TentativiFotoTest(unittest.TestCase):
             self.scansione()
 
         self.assertEqual(self.collegamento.invia.call_args_list, [call("BEGIN"), call("RETAKE 60")])
-        self.fotocamera.fotografa.assert_called_once()
+        self.fotografa.assert_called_once()
         self.foglio.registra.assert_not_called()
         self.accoda_foto.assert_not_called()
         self.mock["PENDENTE"].unlink.assert_not_called()
 
     def test_seconda_foto_fallita_ferma_la_scansione(self):
         self.riconoscitore.riconosci.side_effect = self.ocr_incerto
-        self.fotocamera.fotografa.side_effect = [self.prima, OSError("Webcam scollegata")]
+        self.fotografa.side_effect = [self.prima, OSError("Android USB scollegato")]
 
-        with self.assertRaisesRegex(OSError, "Webcam scollegata"):
+        with self.assertRaisesRegex(OSError, "Android USB scollegato"):
             self.scansione()
 
         self.assertEqual(self.collegamento.invia.call_args_list, [call("BEGIN"), call("RETAKE 60")])

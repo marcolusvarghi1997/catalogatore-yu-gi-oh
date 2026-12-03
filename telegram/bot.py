@@ -18,8 +18,9 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import requests
+from PIL import Image, UnidentifiedImageError
 
-from acquisizione.fotocamera_windows import RISOLUZIONE, fotografa
+from acquisizione.fotocamera_android import fotografa
 from archivio.file_locali import DATI, scrivi_atomico
 from archivio.foto import (
     CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, accoda_foto, foto_scansione, normalizza_id_scansione, valida_scatola,
@@ -46,7 +47,7 @@ COMANDI = {
     "startscan": "Imposta scatola e totale per avviare la scansione",
     "stopscan": "Ferma la scansione a fine carta",
     "status": "Stato dei componenti e progresso della scansione",
-    "foto": "Scatta e invia una foto dalla webcam dello scanner",
+    "foto": "Scatta e invia una foto dal telefono Android USB",
     "fotocarta": "Invia il JPEG archiviato. Aggiungi l’ID della scansione",
     "aggiornavalori": "Aggiorna i prezzi del catalogo adesso",
     "azzeracatalogo": "Richiedi l’azzeramento di CSV e Google Sheets",
@@ -165,10 +166,20 @@ def configurazione():
 
 
 def invia_foto(token, chat_id, nome, file, didascalia):
+    grande = file.seek(0, 2) > 10_000_000
+    file.seek(0)
+    if not grande:
+        try:
+            with Image.open(file) as foto:
+                grande = sum(foto.size) > 10_000 or max(foto.size) > 20 * min(foto.size)
+        except UnidentifiedImageError:
+            pass
+        file.seek(0)
+    metodo, campo = ("sendDocument", "document") if grande else ("sendPhoto", "photo")
     return requests.post(
-        f"https://api.telegram.org/bot{token}/sendPhoto",
+        f"https://api.telegram.org/bot{token}/{metodo}",
         data={"chat_id": chat_id, "caption": didascalia, "parse_mode": "HTML"},
-        files={"photo": (nome, file, "image/jpeg")}, timeout=15,
+        files={campo: (nome, file, "image/jpeg")}, timeout=15,
     )
 
 
@@ -299,7 +310,7 @@ def stato_corrente(recupero=None):
         fase = ir = None
         polarita = protocollo.IR_ATTIVO
         esp32 = "in uso · telemetria in attesa"
-        webcam = "in uso o in attesa di verifica"
+        fotocamera = "in uso o in attesa di verifica"
         if libero:
             try:
                 polarita = leggi_json(PENDENTE).get("ir_active", polarita)
@@ -308,23 +319,23 @@ def stato_corrente(recupero=None):
                 esp32 = f"{porta} · {fase}"
             except (OSError, ValueError, protocollo.ErroreESP32) as errore:
                 esp32 = f"non disponibile · {errore}"
-            scadenza = monotonic() + 8
+            scadenza = monotonic() + 20
 
             def verifica_tempo():
                 if monotonic() >= scadenza:
-                    raise TimeoutError("Nessun fotogramma valido entro 8 s.")
+                    raise TimeoutError("Nessuno scatto Android valido entro 20 s.")
 
             try:
-                foto = fotografa(0, RISOLUZIONE, verifica_tempo, lambda _: None)
-                webcam = f"fotogramma verificato · {foto.width}×{foto.height}"
+                foto = fotografa(verifica_tempo, lambda _: None)
+                fotocamera = f"Android USB verificato · {foto.width}×{foto.height}"
             except (OSError, ValueError) as errore:
-                webcam = f"non disponibile · {errore}"
+                fotocamera = f"non disponibile · {errore}"
         elif recupero and monotonic() - recupero[0] <= 5:
             _, porta, fase, ir, polarita = recupero
             esp32 = f"{porta} · {fase} · recupero manuale"
-            webcam = "a riposo durante il recupero"
+            fotocamera = "a riposo durante il recupero"
         elif attiva:
-            webcam = stato.get("fotocamera", webcam)
+            fotocamera = stato.get("fotocamera", fotocamera)
             aggiornato = datetime.fromisoformat(stato["aggiornato"])
             if datetime.now().astimezone() - aggiornato <= timedelta(seconds=5) and "esp32" in stato:
                 fase, ir = stato["esp32"]
@@ -359,7 +370,7 @@ def stato_corrente(recupero=None):
         "Componenti", f"ESP32 · {esp32}", f"IR · {ir_stato}",
         f"Motore DC · {motore({'FEED', 'STEPPER_OVERRUN', 'DC_OVERRUN', 'RECOVERY_FEED'})}",
         f"Motore passo-passo · {motore({'FEED', 'STEPPER_OVERRUN', 'RECOVERY_FEED'})}",
-        f"Servo piattaforma · {servo}", f"Fotocamera · {webcam}", f"Display Turing · {display}",
+        f"Servo piattaforma · {servo}", f"Fotocamera · {fotocamera}", f"Display Turing · {display}",
         f"CSV · {'presente' if FILE_CATALOGO.is_file() else 'assente'}",
         f"OCR · {ocr}", f"Google Sheets · {foglio}",
         "Scansione pendente · " + ("presente" if PENDENTE.exists() else "nessuna"),
@@ -406,7 +417,8 @@ def parametri_avvio(testo, scatola):
 def id_foto_risposta(ricevuto, token):
     foto = ricevuto.get("reply_to_message", {})
     autore = foto.get("from", {})
-    if (foto.get("photo") and not foto.get("forward_origin") and autore.get("is_bot")
+    jpeg = foto.get("photo") or foto.get("document", {}).get("mime_type") == "image/jpeg"
+    if (jpeg and not foto.get("forward_origin") and autore.get("is_bot")
             and str(autore.get("id")) == token.partition(":")[0]):
         trovato = re.search(rf"^ID scansione · ({ID_SCANSIONE})$", foto.get("caption", ""), re.MULTILINE)
         if trovato:
@@ -596,7 +608,7 @@ class ControlloScansione:
             return messaggio("Foto in corso", "Attendi l’esito dello scatto già richiesto.")
         self.lavoro_foto = Thread(target=self.scatta_foto, args=(token, chat_id))
         self.lavoro_foto.start()
-        return messaggio("Foto richiesta", "Attendi la risposta della webcam dello scanner.")
+        return messaggio("Foto richiesta", "Attendi lo scatto da Android USB.")
 
     def avvia_manutenzione(self, comando, argomento=None, *, automatica=False):
         if comando == "aggiornavalori":
@@ -708,17 +720,17 @@ class ControlloScansione:
 
         def verifica_tempo():
             if monotonic() >= scadenza:
-                raise TimeoutError("La webcam non ha fornito un fotogramma in tempo.")
+                raise TimeoutError("Android USB non ha fornito una foto in tempo.")
 
         try:
             with blocco_esclusivo(BLOCCO_SCANNER) as libero:
                 if not libero or (self.lavoro is not None and self.lavoro.is_alive()):
                     self.avvisi.append(messaggio("Scanner occupato", "Controlla /status e riprova con /foto quando è libero."))
                     return
-                immagine = fotografa(0, RISOLUZIONE, verifica_tempo)
+                immagine = fotografa(verifica_tempo)
                 istante = datetime.now().astimezone().strftime("%d/%m/%Y · %H:%M:%S")
         except (OSError, ValueError) as errore:
-            registra_problema("Scatto della webcam non riuscito", errore)
+            registra_problema("Scatto Android USB non riuscito", errore)
             self.avvisi.append(messaggio("Foto non disponibile", str(errore)))
             return
 
@@ -726,7 +738,7 @@ class ControlloScansione:
             with BytesIO() as file:
                 immagine.save(file, format="JPEG", quality=90)
                 file.seek(0)
-                didascalia = messaggio("Webcam dello scanner", f"Scatto · {istante}", limite=1024)
+                didascalia = messaggio("Fotocamera Android USB", f"Scatto · {istante}", limite=1024)
                 risposta = invia_foto(token, chat_id, "scanner.jpg", file, didascalia)
             risposta.raise_for_status()
             dati = risposta.json()

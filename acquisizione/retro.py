@@ -10,7 +10,7 @@ from archivio.file_locali import RADICE
 
 
 RIFERIMENTO = RADICE / "risorse" / "retro-tcg.jpg"
-RIFERIMENTO_PIATTAFORMA = RADICE / "risorse" / "piattaforma-vuota.png"
+RIFERIMENTO_PIATTAFORMA = RADICE / "risorse" / "piattaforma-vuota-android.png"
 
 
 @lru_cache(maxsize=1)
@@ -20,11 +20,15 @@ def riferimento_piattaforma():
 
 
 def piattaforma_vuota(ritaglio):
+    try:
+        riferimento = riferimento_piattaforma()
+    except FileNotFoundError:
+        return False
     larghezza, altezza = ritaglio.size
     centro = ritaglio.crop((int(larghezza * .18), int(altezza * .18),
                            int(larghezza * .82), int(altezza * .82)))
     miniatura = centro.resize((32, 32), Image.Resampling.BOX).convert("RGB")
-    scarto = ImageStat.Stat(ImageChops.difference(miniatura, riferimento_piattaforma()))
+    scarto = ImageStat.Stat(ImageChops.difference(miniatura, riferimento))
     # shortcut: riferimento a 60° di questa piattaforma, aggiornarlo se cambia l'inquadratura.
     return sum(scarto.mean) / 3 < 26
 

@@ -688,7 +688,7 @@ class TestBot(TestCase):
             self.assertEqual(bot.ascolta("token-finto", 123), 0)
 
         scatto.assert_called_once()
-        self.assertEqual(scatto.call_args.args[:2], (0, bot.RISOLUZIONE))
+        self.assertTrue(callable(scatto.call_args.args[0]))
         self.assertEqual(len(risposte), 3)
         self.assertIn("Serve un nuovo comando", risposte[0])
         self.assertIn("Serve un nuovo comando", risposte[1])
@@ -696,24 +696,37 @@ class TestBot(TestCase):
         (url, data, nome, formato, jpeg), = invii
         self.assertTrue(url.endswith("/sendPhoto"))
         self.assertEqual(data["chat_id"], 123)
-        self.assertIn("Webcam dello scanner", data["caption"])
+        self.assertIn("Fotocamera Android USB", data["caption"])
         self.assertEqual((nome, formato), ("scanner.jpg", "image/jpeg"))
         with Image.open(io.BytesIO(jpeg)) as ricevuta:
             self.assertEqual(ricevuta.format, "JPEG")
             self.assertEqual(ricevuta.size, immagine.size)
 
+    def test_jpeg_grande_inviato_come_allegato_e_valido_per_la_correzione(self):
+        file = io.BytesIO()
+        Image.new("RGB", (9500, 600)).save(file, "JPEG")
+        with patch.object(bot.requests, "post") as post:
+            bot.invia_foto("123:token", 456, "grande.jpg", file, "ID scansione · 000001")
+        self.assertTrue(post.call_args.args[0].endswith("/sendDocument"))
+        self.assertIs(post.call_args.kwargs["files"]["document"][1], file)
+        self.assertEqual(file.tell(), 0)
+        risposta = {"reply_to_message": {"document": {"mime_type": "image/jpeg"},
+                                          "from": {"id": 123, "is_bot": True},
+                                          "caption": "ID scansione · 000001"}}
+        self.assertEqual(bot.id_foto_risposta(risposta, "123:token"), "000001")
+
     def test_foto_avvisa_se_lo_scanner_e_occupato_o_lo_scatto_fallisce(self):
         blocco = self.dati / "scanner.lock"
         controllo = bot.ControlloScansione()
         with patch.object(bot, "BLOCCO_SCANNER", blocco), \
-                patch.object(bot, "fotografa", side_effect=OSError("Webcam non disponibile.")) as scatto, \
+                patch.object(bot, "fotografa", side_effect=OSError("Android USB non disponibile.")) as scatto, \
                 patch.object(bot, "invia_foto") as invio:
             with bot.blocco_esclusivo(blocco):
                 controllo.scatta_foto("token-finto", 123)
             scatto.assert_not_called()
             self.assertIn("Scanner occupato", controllo.avvisi.popleft())
             controllo.scatta_foto("token-finto", 123)
-            self.assertIn("Webcam non disponibile.", controllo.avvisi.popleft())
+            self.assertIn("Android USB non disponibile.", controllo.avvisi.popleft())
         invio.assert_not_called()
 
     def test_arresto_riguarda_solo_la_sessione_attiva_anche_se_avviata_in_locale(self):

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Scanner Yu-Gi-Oh! per Windows con ESP32, OCR, bot Telegram, CSV e Google Sheets.">
+  <meta name="description" content="Scanner Yu-Gi-Oh! per Windows con ESP32, fotocamera Android via USB, OCR, bot Telegram, CSV e Google Sheets.">
   <title>Catalogatore Yu-Gi-Oh!</title>
   <style>
     :root {
@@ -70,7 +70,7 @@
     .flusso p { margin: 0; }
     .dettagli {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 2rem;
       padding-block: 2rem;
       border-top: 1px solid var(--line);
@@ -91,16 +91,21 @@
     <section class="introduzione">
       <div>
         <h1>Catalogatore Yu-Gi-Oh!</h1>
-        <p>Scanner per Windows con ESP32 e webcam. Riconosce la carta, la associa a una scatola e registra la scansione in un catalogo consultabile.</p>
+        <p>Scanner per Windows con ESP32 e fotocamera Android via USB. Riconosce la carta, la associa a una scatola e aggiorna il catalogo.</p>
         <a class="pulsante" href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#installazione">Guida all’installazione</a>
       </div>
       <ol class="flusso" aria-label="Ciclo di scansione">
-        <li><h2>Acquisizione</h2><p>L’ESP32 posiziona la carta e la webcam la fotografa da più angoli.</p></li>
-        <li><h2>Riconoscimento</h2><p>L’OCR cerca nome, codice set e codice univoco nel catalogo YGOPRODeck.</p></li>
-        <li><h2>Salvataggio</h2><p>Il programma conserva il JPEG e sincronizza la riga tra CSV e Google Sheets.</p></li>
+        <li><h2>Acquisizione</h2><p>Il telefono scatta a 40°, 60° e 80°, con il flash spento e alla massima risoluzione disponibile.</p></li>
+        <li><h2>Riconoscimento</h2><p>L’OCR legge i pixel a risoluzione nativa e usa la posizione del nome o del codice per orientare la carta.</p></li>
+        <li><h2>Salvataggio</h2><p>Lo scatto a 60° viene salvato in JPEG a qualità 90. I dati della carta vengono sincronizzati tra CSV e Google Sheets.</p></li>
       </ol>
     </section>
     <section class="dettagli" aria-label="Funzioni del catalogatore">
+      <div>
+        <h2>Fotocamera Android</h2>
+        <p>Collega il telefono con un cavo dati, autorizza il debug USB e installa l’app di scatto. La guida include la prova della foto e la calibrazione a 60°.</p>
+        <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#fotocamera-android-via-usb">Configurazione Android USB</a>
+      </div>
       <div>
         <h2>Controllo da Telegram</h2>
         <p>Avvia o interrompi una scansione, consulta lo stato dello scanner e rispondi alle foto per integrare i campi che l’OCR non ha riconosciuto.</p>
@@ -114,7 +119,7 @@
     </section>
   </main>
   <footer>
-    Windows · Python 3.12 · ESP32
+    Windows · Python 3.12 · ESP32 · Android USB
   </footer>
 </body>
 </html>
