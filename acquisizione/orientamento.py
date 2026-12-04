@@ -1,12 +1,18 @@
 """Orientamento dello scatto a 60° dai riferimenti della piattaforma."""
 
-import numpy as np
 from PIL import Image
 
-from .ocr import ruota_foto
+
+ROTAZIONI = {90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}
+
+
+def ruota_foto(immagine, gradi):
+    return immagine.transpose(ROTAZIONI[gradi]) if gradi else immagine
 
 
 def rotazione_riferimenti(foto):
+    import numpy as np
+
     # shortcut: posizioni misurate a 60° con il telefono montato, ricalibrarle se cambia l'inquadratura.
     dimensioni = (800, 600) if foto.width > foto.height else (600, 800)
     anteprima = foto.resize(dimensioni, Image.Resampling.BOX).convert("RGB")

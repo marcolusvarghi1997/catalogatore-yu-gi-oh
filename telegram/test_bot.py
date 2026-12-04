@@ -672,6 +672,8 @@ class TestBot(TestCase):
         prima, ultima = "000001", "000002"
         locale.registra({"ID scansione": prima, "Nome carta": "Kuriboh", "Passcode": "04000200"})
         locale.registra({"ID scansione": ultima, "Codice set": "LOB-EN005", "Scatola": "SCT01"})
+        stato = self.dati / "stato.json"
+        bot.scrivi_json(stato, {"ultimo_id": prima})
         _, online = locale.leggi()
         google = Mock()
         google.leggi.return_value = bot.COLONNE, online
@@ -704,7 +706,7 @@ class TestBot(TestCase):
 
         with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
                 patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), \
-                patch.multiple(bot, FILE_CATALOGO=locale.percorso, FILE_STATO=self.dati / "stato.json"):
+                patch.multiple(bot, FILE_CATALOGO=locale.percorso, FILE_STATO=stato):
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
 
         self.assertEqual(len(risposte), 5)

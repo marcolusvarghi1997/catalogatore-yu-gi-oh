@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from .correzioni import CAMPI_OCR, MANUALE
 from .google_sheets import CatalogoGoogle
 from .locale import CatalogoLocale
 from .schema import CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_ORIGINALI, COLONNE_PRECEDENTI, riga_catalogo
@@ -27,9 +28,7 @@ class TestSincronizzazione(TestCase):
                 {"set_code": "LOB-EN001", "set_name": "Set Uno", "set_rarity": "Rare", "set_rarity_code": "R"},
             ]},
         ]}), encoding="utf-8")
-        catalogo = Riconoscitore.__new__(Riconoscitore)
-        catalogo.carica_cataloghi([fonte])
-        self.enterContext(patch("catalogo.sincronizzazione.carica_catalogo", return_value=catalogo))
+        self.enterContext(patch("catalogo.correzioni.cataloghi_predefiniti", return_value=[fonte]))
 
     def modifica_google(self, riga, dopo_scrittura=None):
         online = riga.copy()
@@ -51,7 +50,9 @@ class TestSincronizzazione(TestCase):
         aggiornata[COLONNE.index(CODICE_CARTA)] = "04674609"
         online = self.modifica_google(aggiornata)
 
-        self.assertEqual(self.catalogo.sincronizza(), 1)
+        with patch("rapidocr_onnxruntime.RapidOCR") as motore:
+            self.assertEqual(self.catalogo.sincronizza(), 1)
+        motore.assert_not_called()
         self.assertEqual(self.locale.leggi()[1], {self.id_scansione: online})
         self.assertEqual(online[COLONNE.index("ATK")], "2500")
         self.assertTrue(all(online[COLONNE.index(campo)] == MANUALE for campo in CAMPI_OCR))
@@ -207,6 +208,3 @@ class TestSincronizzazione(TestCase):
             self.catalogo.completa(id_, lambda _: {CODICE_CARTA: "04674609", "Codice set": "LOB-EN005"})
         self.google.completa.assert_not_called()
         self.assertEqual(self.locale.leggi()[1][id_], self.riga)
-from acquisizione.ocr import Riconoscitore
-
-from .correzioni import CAMPI_OCR, MANUALE

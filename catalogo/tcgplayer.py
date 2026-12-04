@@ -5,17 +5,13 @@ from decimal import Decimal, InvalidOperation
 import json
 import re
 from time import sleep
-import unicodedata
 
 from archivio.file_locali import DATI, scrivi_atomico
 
+from .schema import chiave_set
+
 
 FEED = "https://tcgcsv.com/tcgplayer/2"
-
-
-def chiave_set(nome):
-    return "".join(carattere for carattere in unicodedata.normalize("NFKD", nome.casefold())
-                   if carattere.isalnum())
 
 
 class TCGPlayer:

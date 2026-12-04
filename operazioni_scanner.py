@@ -6,7 +6,7 @@ import json
 from serial.tools.list_ports import comports
 
 from acquisizione.fotocamera_android import fotografa
-from archivio.file_locali import scrivi_atomico
+from archivio.file_locali import riprova_permesso, scrivi_atomico
 from archivio.foto import accoda_foto, leggi_progressivo, normalizza_id_scansione, salva_progressivo
 from archivio.stato import BLOCCO_SCANNER, FOTO_DOPO_RECUPERO, PENDENTE, blocco_esclusivo, scrivi_json
 from catalogo.google_sheets import CatalogoGoogle
@@ -136,4 +136,4 @@ def archivia_pendente(identificativo, porta, *, segnala=print):
             accoda_foto_pendente(pendente, accoda_foto)
         if len(identificativo) == 6 and int(identificativo) > leggi_progressivo():
             salva_progressivo(int(identificativo))
-        return PENDENTE.rename(archivio)
+        return riprova_permesso(PENDENTE.rename, archivio)

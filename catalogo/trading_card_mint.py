@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from .tcgplayer import chiave_set
+from .schema import chiave_set
 
 
 STORE = "https://www.tradingcardmint.com"

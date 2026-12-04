@@ -214,6 +214,23 @@ class TentativiFotoTest(unittest.TestCase):
         self.fotografa.assert_not_called()
         self.assertFalse(self.pendente.exists())
 
+    def test_lo_scarico_sblocca_l_ocr_anche_con_una_lettura_concorrente(self):
+        rimuovi = Path.unlink
+        bloccato = True
+
+        def rimuovi_dopo_lettura(percorso, *args, **kwargs):
+            nonlocal bloccato
+            if percorso == self.pendente and bloccato:
+                bloccato = False
+                raise PermissionError("Il processo OCR sta leggendo il file.")
+            return rimuovi(percorso, *args, **kwargs)
+
+        with patch.object(Path, "unlink", rimuovi_dopo_lettura):
+            self.assertTrue(self.scansione())
+        self.assertFalse(bloccato)
+        self.assertFalse(self.pendente.exists())
+        self.assertEqual([lavoro.stem for lavoro in lavori_pronti(self.pendente)], ["000001"])
+
     def test_prima_carta_calibra_a_60_e_viene_salvata_solo_se_scelto(self):
         area = (.1, .2, .8, .9)
         percorso = self.pendente.with_name("area_60.json")

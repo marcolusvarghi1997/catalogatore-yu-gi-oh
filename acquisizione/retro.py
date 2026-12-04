@@ -55,6 +55,8 @@ def punti_riferimento():
 
 def is_retro_tcg(immagine):
     riferimenti, descrittori, (altezza, larghezza) = punti_riferimento()
+    if descrittori is None or len(descrittori) < 2:
+        return False
     punti, osservati, forma = punti_visivi(immagine)
     if osservati is None or len(osservati) < 2:
         return False

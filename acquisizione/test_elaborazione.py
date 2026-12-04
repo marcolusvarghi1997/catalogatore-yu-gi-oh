@@ -4,8 +4,8 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from . import elaborazione
-from .ocr import OCRDaVerificare, ruota_foto
-from .orientamento import rotazione_riferimenti
+from .ocr import OCRDaVerificare
+from .orientamento import rotazione_riferimenti, ruota_foto
 
 
 class ElaborazioneTest(TestCase):

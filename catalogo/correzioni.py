@@ -15,9 +15,7 @@ CAMPI_DERIVATI = tuple(campo for campo in COLONNE if campo not in (
 
 
 def carica_catalogo():
-    catalogo = Riconoscitore.__new__(Riconoscitore)
-    catalogo.carica_cataloghi(cataloghi_predefiniti())
-    return catalogo
+    return Riconoscitore(cataloghi_predefiniti())
 
 
 def correggi(catalogo, prima, dopo):

@@ -56,6 +56,10 @@ class AzzeramentoScatolaTest(unittest.TestCase):
 
     def test_cancella_csv_sheets_foto_e_coda_soltanto_della_scatola(self):
         self.google.elimina_righe.side_effect = self.elimina_da_sheets
+        stato = self.dati / manutenzione.FILE_STATO.name
+        conteggio = self.dati / manutenzione.COUNT_FILE.name
+        manutenzione.scrivi_json(stato, {"scatola": "BOX7A", "carte": 4})
+        conteggio.write_bytes(b"4\n")
 
         self.assertEqual(manutenzione.reset_catalogo("box7a"), 4)
 
@@ -68,6 +72,8 @@ class AzzeramentoScatolaTest(unittest.TestCase):
         self.assertFalse((self.dati / "foto" / "BOX7A").exists())
         self.assertEqual(self.locale._leggi_azzeramenti_scatole(), {"SCT02": 1})
         self.assertEqual(self.locale.stato_scatola("BOX7A"), (0, 6))
+        self.assertFalse(stato.exists())
+        self.assertEqual(conteggio.read_bytes(), b"0\n")
         self.assertFalse(self.marker.exists())
 
     def test_riprova_la_stessa_scatola_dopo_una_risposta_persa_e_un_errore_locale(self):

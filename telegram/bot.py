@@ -507,10 +507,8 @@ def risposta_comando(comando):
         _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
         if not righe:
             return messaggio("Ultima carta", "Nessuna carta catalogata.")
-        ultima = righe.get(leggi_json(FILE_STATO).get("ultimo_id"))
-        if ultima is None:
-            indice_data = COLONNE.index("Data e ora")
-            ultima = max(reversed(righe.values()), key=lambda riga: riga[indice_data])
+        indice_data = COLONNE.index("Data e ora")
+        ultima = max(reversed(righe.values()), key=lambda riga: riga[indice_data])
         riga = dict(zip(COLONNE, ultima))
         campi = ("Nome carta", "Codice set", CODICE_CARTA, "ID scansione", "Scatola")
         dettagli = [f"{campo} · {riga[campo] or '—'}" for campo in campi]

@@ -10,8 +10,8 @@ from PIL import Image, ImageOps
 
 from acquisizione.area import area_pixel
 from acquisizione.elaborazione import riconosci_carta
-from acquisizione.ocr import ruota_foto
-from acquisizione.orientamento import rotazione_riferimenti
+from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
+from archivio.file_locali import riprova_permesso
 from archivio.foto import MOTIVO_FOTO_RECUPERO, salva_foto
 from archivio.stato import scrivi_json
 from catalogo.schema import da_verificare
@@ -75,6 +75,6 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
         scrivi_json(registro, esito)
     if esito["avvisa"] and foto_da_verificare is not None:
         foto_da_verificare(foto.name, esito["motivo"])
-    percorso.unlink()
+    riprova_permesso(percorso.unlink)
     registro.unlink(missing_ok=True)
     return dati, 60

@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from collections import defaultdict
 from difflib import SequenceMatcher
+from functools import cached_property
 import json
 from pathlib import Path
 import os
@@ -13,6 +14,8 @@ from unicodedata import normalize
 from PIL import Image
 
 from archivio.file_locali import DATI
+
+from .orientamento import ruota_foto
 
 CARATTERI_SIMILI = str.maketrans({"I": "1", "L": "1", "O": "0", "S": "5", "Z": "2", "B": "8"})
 CODICE_OCR = re.compile(r"\b[A-Z0-9]{2,9}-[A-Z]{0,3}[0-9OILSZB]{2,4}\b")
@@ -28,7 +31,6 @@ PASSCODE_OCR = re.compile(r"(?<![A-Z0-9])[0-9]{8}(?=$|[^A-Z0-9]|1(?:ST|A|O)?(?:E
 DISTACCO_MINIMO = .10
 MINIMO_CODICE_SET = .72
 LATO_OCR = 2048
-ROTAZIONI = {90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}
 
 
 class OCRDaVerificare(ValueError):
@@ -53,13 +55,12 @@ def parole(testo):
     return re.findall(r"[A-Z0-9]+", ascii_testo)
 
 
-def ruota_foto(immagine, gradi):
-    return immagine.transpose(ROTAZIONI[gradi]) if gradi else immagine
-
-
 class Riconoscitore:
     def __init__(self, percorsi):
         self.carica_cataloghi(percorsi)
+
+    @cached_property
+    def ocr(self):
         directml = str(Path(sys.prefix) / "directml")
         abilita_gpu = os.environ.get("CATALOGATORE_OCR", "").lower() != "cpu"
         if abilita_gpu and Path(directml).is_dir() and directml not in sys.path:
@@ -68,8 +69,8 @@ class Riconoscitore:
         from rapidocr_onnxruntime import RapidOCR
 
         usa_dml = abilita_gpu and "DmlExecutionProvider" in get_available_providers()
-        self.ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, max_side_len=LATO_OCR,
-                            det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml)
+        return RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, max_side_len=LATO_OCR,
+                        det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml)
 
     def carica_cataloghi(self, percorsi):
         self.carte = {}

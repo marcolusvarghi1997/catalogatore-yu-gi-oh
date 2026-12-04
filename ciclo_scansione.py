@@ -10,7 +10,7 @@ from zipfile import BadZipFile
 from acquisizione.area import AREA_60, area_pixel, leggi_area, salva_area
 from acquisizione.fotocamera_android import fotografa
 from acquisizione.retro import piattaforma_vuota
-from archivio.file_locali import scrivi_atomico
+from archivio.file_locali import riprova_permesso, scrivi_atomico
 from archivio.foto import LIMITE_SCANSIONI, salva_progressivo, valida_scatola
 from archivio.stato import (
     BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
@@ -224,7 +224,7 @@ def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, are
     pendente = nuova_carta(sessione, foglio, ir_active, locale)
     scrivi_json(PENDENTE, pendente)
     if not carica_carta(collegamento, sessione, pendente):
-        PENDENTE.unlink()
+        riprova_permesso(PENDENTE.unlink)
         return False
     scrivi_json(PENDENTE, pendente)
     dopo_recupero = FOTO_DOPO_RECUPERO.exists()
@@ -253,7 +253,7 @@ def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, are
             if piattaforma_vuota(ritaglio):
                 sessione.aggiorna(fase="scarico a vuoto")
                 scarica_carta(collegamento, ir_active)
-                PENDENTE.unlink()
+                riprova_permesso(PENDENTE.unlink)
                 segnala("Piattaforma vuota a 60°. Riprendo la ricerca della carta.")
                 return None
         fotogrammi[angolo] = immagine.info["jpeg_originale"]
@@ -273,7 +273,7 @@ def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, are
     while monotonic() < dopo_foto:
         collegamento.verifica_collegamento()
     scarica_carta(collegamento, ir_active)
-    PENDENTE.unlink()
+    riprova_permesso(PENDENTE.unlink)
     return True
 
 
@@ -283,7 +283,7 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
     dati = nuova_carta(sessione, foglio, ir_active, locale)
     scrivi_json(PENDENTE, dati)
     if not carica_carta(collegamento, sessione, dati):
-        PENDENTE.unlink()
+        riprova_permesso(PENDENTE.unlink)
         return None
     scrivi_json(PENDENTE, dati)
     collegamento.invia("RETAKE 60")
@@ -316,7 +316,7 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
             salva_lavoro(PENDENTE, dict(dati, area_60=area), fotogrammi)
         return area
     finally:
-        PENDENTE.unlink(missing_ok=True)
+        riprova_permesso(PENDENTE.unlink, missing_ok=True)
 
 
 def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnala,

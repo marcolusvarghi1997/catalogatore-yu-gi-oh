@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 import re
+import unicodedata
 
 from archivio.foto import normalizza_id_scansione
 
@@ -57,6 +58,11 @@ def campi_mancanti(riga):
 
 def da_verificare(riga):
     return riga.get("Esito riconoscimento") != "Carta capovolta" and bool(campi_mancanti(riga))
+
+
+def chiave_set(nome):
+    return "".join(carattere for carattere in unicodedata.normalize("NFKD", nome.casefold())
+                   if carattere.isalnum())
 
 
 def testo_cella(valore, colonna):

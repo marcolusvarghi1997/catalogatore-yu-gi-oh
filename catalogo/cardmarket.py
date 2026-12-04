@@ -7,8 +7,7 @@ from time import time
 
 from archivio.file_locali import DATI, scrivi_atomico
 
-from .schema import COLONNA_CARDMARKET, testo_cella
-from .tcgplayer import chiave_set
+from .schema import COLONNA_CARDMARKET, chiave_set, testo_cella
 
 
 FEED = "https://downloads.s3.cardmarket.com/productCatalog"

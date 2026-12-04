@@ -1,6 +1,8 @@
 # Catalogatore Yu-Gi-Oh!
 
-Catalogatore per Windows che controlla uno scanner ESP32, fotografa le carte con un telefono Android via USB e registra le scansioni in CSV e Google Sheets. Il bot Telegram consente di avviare le scansioni, controllare lo stato e correggere i riconoscimenti. Il catalogo riporta le quotazioni di TCGplayer, Trading Card Mint e Cardmarket.
+![Dallo scanner ESP32 con telefono Android al riconoscimento OCR, al catalogo e al bot Telegram](docs/banner.webp)
+
+Catalogatore per Windows che controlla uno scanner ESP32, fotografa le carte con un telefono Android via USB e le riconosce con OCR locale. Salva le scansioni in CSV e le sincronizza con Google Sheets. Da Telegram puoi avviare le scansioni, vedere la webcam in diretta e correggere i riconoscimenti. Il catalogo riporta le quotazioni di TCGplayer, Trading Card Mint e Cardmarket.
 
 [Pagina del progetto](https://marcolusvarghi1997.github.io/catalogatore-yu-gi-oh/)
 

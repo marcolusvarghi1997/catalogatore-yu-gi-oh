@@ -4,6 +4,7 @@ from random import Random
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 from . import retro
@@ -55,3 +56,10 @@ class RetroTest(unittest.TestCase):
         with Image.open(self.riferimento) as foto:
             angolo = foto.crop((570, 830, 840, 990))
         self.assertFalse(retro.is_retro_tcg(angolo))
+
+    def test_riferimento_con_un_solo_descrittore_lascia_proseguire_l_ocr(self):
+        riferimento = ([None], np.zeros((1, 128), dtype=np.float32), (100, 100))
+        osservati = ([None] * 4, np.ones((4, 128), dtype=np.float32), (100, 100))
+        with patch.object(retro, "punti_riferimento", return_value=riferimento), \
+                patch.object(retro, "punti_visivi", return_value=osservati):
+            self.assertFalse(retro.is_retro_tcg(Image.new("RGB", (100, 100))))
