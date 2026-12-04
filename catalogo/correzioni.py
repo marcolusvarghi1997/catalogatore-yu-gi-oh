@@ -20,7 +20,7 @@ def carica_catalogo():
     return Riconoscitore(cataloghi_predefiniti())
 
 
-def opzioni_completamento(catalogo, riga, identita_foto=()):
+def opzioni_completamento(catalogo, riga, identita_foto=(), *, scelta=None):
     nome, codice, univoco = (riga.get(campo, "").strip() for campo in CAMPI_RICONOSCIMENTO)
     mancanti = campi_mancanti(riga)
     candidati = []
@@ -30,10 +30,19 @@ def opzioni_completamento(catalogo, riga, identita_foto=()):
         candidati.append(catalogo.nomi.get(chiave(nome), set()))
     if univoco:
         candidati.append({int(univoco)} if len(univoco) == 8 and univoco.isascii() and univoco.isdecimal() else set())
+    codice_ricerca = codice
+    if scelta is not None:
+        id_scelto, codice_scelto = scelta
+        candidati.append({int(id_scelto)})
+        if codice_scelto != "-":
+            if codice and chiave(codice) != chiave(codice_scelto):
+                return {}
+            codice_ricerca = codice_scelto
     identita = set.intersection(*candidati) if candidati else None
     if candidati and not identita:
         return {}
-    riferimenti = catalogo.stampe.get(chiave(codice), ()) if codice else chain.from_iterable(catalogo.stampe.values())
+    riferimenti = (catalogo.stampe.get(chiave(codice_ricerca), ()) if codice_ricerca
+                   else chain.from_iterable(catalogo.stampe.values()))
     opzioni = {}
     stampate = set()
 
@@ -50,7 +59,7 @@ def opzioni_completamento(catalogo, riga, identita_foto=()):
             if CODICE_GREZZO.fullmatch(codice_set):
                 stampate.add(carta)
                 aggiungi(carta, codice_set)
-    if not codice:
+    if not codice_ricerca:
         for carta in (set(catalogo.carte) if identita is None else identita & catalogo.carte.keys()) - stampate:
             aggiungi(carta, "")
     return opzioni

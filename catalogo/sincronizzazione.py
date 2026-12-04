@@ -117,13 +117,15 @@ class CatalogoSincronizzato:
         unione.update((riga[0], riga) for riga in mancanti)
         return unione
 
-    def completa(self, identificativo, campi_da_aggiungere):
-        with self.locale.allineamento():
+    def completa(self, identificativo, campi_da_aggiungere, *, attesa=2):
+        with self.locale.allineamento(attesa=attesa):
             _, locali = self.locale.leggi()
             if identificativo not in locali:
                 raise ValueError("La scansione non è nel CSV. Se è su Google Sheets, usa /sincronizza.")
             riga = dict(zip(COLONNE, locali[identificativo]))
             campi = campi_da_aggiungere(riga)
+            if not campi:
+                return campi, False
             intestazioni, online = self.google.leggi()
             if identificativo in online:
                 aggiornamenti = {}
@@ -137,12 +139,11 @@ class CatalogoSincronizzato:
                 if aggiornamenti:
                     numero = list(online).index(identificativo) + 2
                     self.google.completa(numero, aggiornamenti)
-            if campi:
-                with self.locale.transazione():
-                    _, correnti = self.locale.leggi()
-                    for campo, valore in campi.items():
-                        correnti[identificativo][COLONNE.index(campo)] = valore
-                    self.locale.scrivi(correnti)
+            with self.locale.transazione():
+                _, correnti = self.locale.leggi()
+                for campo, valore in campi.items():
+                    correnti[identificativo][COLONNE.index(campo)] = valore
+                self.locale.scrivi(correnti)
         return campi, identificativo in online
 
     def registra(self, dati):

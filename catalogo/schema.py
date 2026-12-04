@@ -4,7 +4,7 @@ from decimal import Decimal
 import re
 import unicodedata
 
-from archivio.foto import normalizza_id_scansione
+from archivio.foto import NOME_FOTO, normalizza_id_scansione
 
 
 COLONNE_ORIGINALI = (
@@ -56,8 +56,13 @@ def campi_mancanti(riga):
     return mancanti
 
 
+def carta_capovolta(riga):
+    foto = NOME_FOTO.fullmatch(riga.get("File foto") or "")
+    return riga.get("Esito riconoscimento") == "Carta capovolta" or (foto is not None and foto[2] == "RETRO")
+
+
 def da_verificare(riga):
-    return riga.get("Esito riconoscimento") != "Carta capovolta" and bool(campi_mancanti(riga))
+    return not carta_capovolta(riga) and bool(campi_mancanti(riga))
 
 
 def chiave_set(nome):

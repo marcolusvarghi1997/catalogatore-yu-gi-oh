@@ -15,6 +15,7 @@ from acquisizione import elaborazione
 from archivio.foto import salva_foto
 from archivio.stato import lavori_ocr, salva_lavoro, scrivi_json
 from catalogo import locale
+from catalogo.schema import CAMPI_RICONOSCIMENTO
 import servizio_ocr as servizio
 
 
@@ -77,6 +78,21 @@ class ElaboraScansioniTest(TestCase):
         self.riconoscitore.riconosci.assert_called_once_with([{"angolo": angolo} for angolo in (40, 60, 80)])
         self.assertEqual(lavori_ocr(self.pendente), [])
         self.assertFalse(lavoro.with_suffix(".json").exists())
+
+    def test_il_retro_e_catalogato_subito_con_i_campi_della_carta_vuoti(self):
+        lavoro = self.accoda()
+        avvisa = Mock()
+        with patch.object(elaborazione, "is_retro_tcg", return_value=True):
+            dati, _ = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, avvisa)
+
+        intestazioni, righe = self.csv.leggi()
+        riga = dict(zip(intestazioni, righe["000001"]))
+        self.assertEqual([riga[campo] for campo in CAMPI_RICONOSCIMENTO], ["", "", ""])
+        self.assertEqual(riga["Esito riconoscimento"], "Carta capovolta")
+        self.assertTrue((self.foto / "BOX01" / riga["File foto"]).is_file())
+        self.assertFalse(lavoro.exists())
+        self.riconoscitore.riconosci.assert_not_called()
+        avvisa.assert_called_once_with(dati["File foto"], "")
 
     def test_riprende_dopo_la_scrittura_csv_senza_ripetere_ocr_o_riga_locale(self):
         lavoro = self.accoda(id_foglio="foglio-1")

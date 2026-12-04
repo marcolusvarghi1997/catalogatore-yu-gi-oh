@@ -1,6 +1,7 @@
 """Risponde ai comandi Telegram e inoltra foto da verificare ed errori del catalogatore."""
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -38,7 +39,7 @@ from archivio.stato import (
 from catalogo.correzioni import opzioni_completamento
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
 from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
-from catalogo.schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, campi_mancanti
+from catalogo.schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, campi_mancanti, carta_capovolta, da_verificare
 from catalogo.sincronizzazione import FASE_SINCRONIZZAZIONE, CatalogoSincronizzato, esegui_sincronizzazione
 from esp32 import protocollo
 from esp32.windows import diagnostica_esp32, porta_esp32
@@ -209,7 +210,7 @@ def riga_foto(identificativo, nome):
 def verifica_foto(identificativo, nome, pagina=0, *, riga=None):
     if riga is None:
         riga = riga_foto(identificativo, nome)
-    if not riga or not campi_mancanti(riga):
+    if not riga or not da_verificare(riga):
         return riga, {}
 
     opzioni = {}
@@ -290,7 +291,8 @@ def invia_foto_carta(token, chat_id, identificativo):
     if foto is None:
         return messaggio("Foto carta", f"Nessun JPEG trovato per l’ID {identificativo}.")
     riga, opzioni = verifica_foto(identificativo, foto.name)
-    didascalia = didascalia_foto("Foto carta", identificativo, riga, opzioni)
+    titolo = "Carta capovolta" if carta_capovolta(riga) else "Foto carta"
+    didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)
     with foto.open("rb") as file:
         risposta = invia_anteprima_archiviata(token, chat_id, foto.name, file, didascalia, **opzioni)
     risposta.raise_for_status()
@@ -531,6 +533,8 @@ def id_foto_risposta(ricevuto, token):
 
 
 def campi_risposta(testo, riga):
+    if carta_capovolta(riga):
+        raise ValueError("Carta capovolta già archiviata.")
     mancanti = campi_mancanti(riga)
     if not mancanti:
         raise ValueError("I campi nome, set e identificativo sono già compilati.")
@@ -611,9 +615,11 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
     def campi(riga):
         if impronta_foto(riga.get("File foto", "")) != impronta:
             raise ValueError("Questa foto non corrisponde più alla scansione nel catalogo.")
+        if carta_capovolta(riga):
+            raise ValueError("Carta capovolta già archiviata.")
         catalogo = catalogo_foto()
         riga, identita = riga_verifica(riga, catalogo)
-        opzione = opzioni_completamento(catalogo, riga, identita).get((passcode, codice))
+        opzione = opzioni_completamento(catalogo, riga, identita, scelta=(passcode, codice)).get((passcode, codice))
         if opzione is None:
             raise ValueError("Questa opzione non è più compatibile con la carta. Controlla il catalogo.")
         return {campo: opzione[campo] for campo in campi_mancanti(riga) if opzione[campo]}
@@ -626,7 +632,12 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
             if impronta_foto(riga.get("File foto", "")) != impronta:
                 raise ValueError("Questa foto non corrisponde più alla scansione nel catalogo.")
         else:
-            CatalogoSincronizzato(locale, CatalogoGoogle.da_ambiente()).completa(identificativo, campi)
+            catalogo = CatalogoSincronizzato(locale, CatalogoGoogle.da_ambiente())
+            try:
+                catalogo.completa(identificativo, campi, attesa=10)
+            except (requests.ConnectionError, requests.Timeout):
+                # La rilettura di Sheets gestisce anche una scrittura riuscita con risposta persa.
+                catalogo.completa(identificativo, campi, attesa=10)
     except ValueError as errore:
         return str(errore)
     except Exception as errore:
@@ -636,7 +647,7 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
     destinazione = {"chat_id": chat_id, "message_id": foto["message_id"]}
     try:
         if elimina_messaggio(token, destinazione, foto.get("date")):
-            return "Carta archiviata."
+            return None
         titolo = "Carta archiviata con dato mancante" if incompleta else "Carta archiviata"
         api_telegram(token, "editMessageCaption", dict(
             destinazione, caption=f"{titolo}\n\nID scansione · {identificativo}",
@@ -1144,7 +1155,7 @@ def api_telegram(token, metodo, payload, *, sessione=None):
         richiesta = Request(url, data=json.dumps(payload).encode("utf-8"),
                             headers={"Content-Type": "application/json"})
         try:
-            with urlopen(richiesta, timeout=15) as risposta:
+            with urlopen(richiesta, timeout=3 if metodo == "answerCallbackQuery" else 15) as risposta:
                 dati = json.load(risposta)
         except HTTPError as errore:
             if metodo in {"editMessageText", "editMessageCaption", "editMessageReplyMarkup"} and errore.code == 400:
@@ -1311,6 +1322,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 and monotonic() < richiesta_reset[1]):
             scatola = richiesta_reset[2]
             richiesta_reset = None
+            if consegna_foto is not None:
+                consegna_foto.result()
             if scatola is not None:
                 return scansione.avvia_manutenzione("azzerascatola", scatola)
             return scansione.avvia_manutenzione("azzeracatalogo")
@@ -1391,6 +1404,17 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         azione, _, voce = callback.get("data", "").partition(":")
         id_messaggio = origine["message_id"]
         if azione in {"archivia", "sfoglia"}:
+            identificativo = voce.partition(":")[0]
+            valido = pulsante_della_foto(token, origine, identificativo, callback["data"])
+            risposta = {"callback_query_id": callback["id"]}
+            if not valido:
+                risposta["text"] = "Opzione non disponibile per questa foto."
+            elif azione == "archivia":
+                risposta["text"] = "Archiviazione in corso…"
+            with suppress(OSError, ValueError):
+                api_telegram(token, "answerCallbackQuery", risposta)
+            if not valido:
+                return
             try:
                 funzione = archivia_foto_con_pulsante if azione == "archivia" else sfoglia_foto
                 esito = funzione(token, chat_id, origine, voce)
@@ -1399,11 +1423,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             except OSError as errore:
                 registra_problema("Aggiornamento delle opzioni foto interrotto", errore)
                 esito = "Riprova tra poco."
-            with suppress(OSError, ValueError):
-                risposta = {"callback_query_id": callback["id"]}
-                if esito:
-                    risposta["text"] = limita_testo(esito, 200)
-                api_telegram(token, "answerCallbackQuery", risposta)
+            if esito:
+                invia(messaggio("Verifica carta", f"ID scansione · {identificativo}", esito))
             return
         try:
             api_telegram(token, "answerCallbackQuery", {"callback_query_id": callback["id"]})
@@ -1418,7 +1439,15 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         scrivi_json(CURSORE, cursore | avanzamento)
         cursore.update(avanzamento)
 
+    def invia_foto_in_attesa():
+        try:
+            inoltra_foto(token, chat_id)
+        except (OSError, ValueError) as errore:
+            registra_problema("Inoltro delle foto sospeso, riprovo", errore)
+
     sessione_polling = requests.Session()
+    invii_foto = ThreadPoolExecutor(max_workers=1, thread_name_prefix="telegram-foto")
+    consegna_foto = None
     attesa_polling = 0
     try:
         try:
@@ -1443,12 +1472,12 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 inoltra_fine_scansioni(invia)
             except (OSError, ValueError, KeyError) as errore:
                 registra_problema("Avviso di fine scansione in attesa, riprovo", errore)
-            try:
+            if consegna_foto is None or consegna_foto.done():
+                if consegna_foto is not None:
+                    consegna_foto.result()
                 lavoro_catalogo = scansione.lavoro_catalogo
                 if not RESET_IN_CORSO.exists() and (lavoro_catalogo is None or not lavoro_catalogo.is_alive()):
-                    inoltra_foto(token, chat_id)
-            except (OSError, ValueError) as errore:
-                registra_problema("Inoltro delle foto sospeso, riprovo", errore)
+                    consegna_foto = invii_foto.submit(invia_foto_in_attesa)
             try:
                 while scansione.avvisi:
                     invia(scansione.avvisi[0])
@@ -1481,8 +1510,12 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 for aggiornamento in aggiornamenti:
                     offset = aggiornamento["update_id"] + 1
                     if callback := aggiornamento.get("callback_query"):
-                        salva_cursore(update=offset, update_salvato_il=int(time()))
-                        pulsante(callback)
+                        if callback.get("data", "").partition(":")[0] in {"archivia", "sfoglia"}:
+                            pulsante(callback)
+                            salva_cursore(update=offset, update_salvato_il=int(time()))
+                        else:
+                            salva_cursore(update=offset, update_salvato_il=int(time()))
+                            pulsante(callback)
                         continue
                     ricevuto = aggiornamento.get("message", {})
                     richiesta = comando_autorizzato(ricevuto, chat_id)
@@ -1512,6 +1545,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         return 0
     finally:
         sessione_polling.close()
+        invii_foto.shutdown(cancel_futures=True)
         diretta.ferma()
         if scansione.lavoro is not None:
             scansione.arresto.set()

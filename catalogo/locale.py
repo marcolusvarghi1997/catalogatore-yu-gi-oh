@@ -32,8 +32,8 @@ class CatalogoLocale:
         self.azzeramenti_scatole = percorso.with_name("azzeramenti_scatole.json")
 
     @contextmanager
-    def allineamento(self):
-        with blocco_esclusivo(self.percorso.with_suffix(".allineamento.lock"), attesa=2) as libero:
+    def allineamento(self, *, attesa=2):
+        with blocco_esclusivo(self.percorso.with_suffix(".allineamento.lock"), attesa=attesa) as libero:
             if not libero:
                 raise OSError("Catalogo in sincronizzazione. Riprova tra poco.")
             yield

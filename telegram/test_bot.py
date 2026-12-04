@@ -134,7 +134,7 @@ class TestBot(TestCase):
         google.leggi.return_value = bot.COLONNE, locale.leggi()[1]
         with patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), patch.object(bot, "api_telegram") as api:
             esito = bot.archivia_foto_con_pulsante("99:token-finto", 123, foto, scelta["callback_data"].partition(":")[2])
-        self.assertEqual(esito, "Carta archiviata.")
+        self.assertIsNone(esito)
         google.completa.assert_called_once_with(2, {2: "Blue-Eyes Twin Burst Dragon", 3: "LDS2-EN005", 4: "02129638"})
         self.assertEqual(locale.leggi()[1]["000139"][1:4], ["Blue-Eyes Twin Burst Dragon", "LDS2-EN005", "02129638"])
         api.assert_called_once_with("99:token-finto", "deleteMessage", {"chat_id": 123, "message_id": 81})
@@ -158,7 +158,7 @@ class TestBot(TestCase):
             self.assertEqual([riga[0]["text"] for riga in tastiera["inline_keyboard"][:2]], ["ALT-EN003", "ALT-EN004"])
             mancante = tastiera["inline_keyboard"][-1][0]["callback_data"].partition(":")[2]
             esito = bot.archivia_foto_con_pulsante("99:token-finto", 123, dict(foto, reply_markup=tastiera), mancante)
-        self.assertEqual(esito, "Carta archiviata.")
+        self.assertIsNone(esito)
         self.assertEqual(api.call_args.args[1:], ("deleteMessage", {"chat_id": 123, "message_id": 81}))
         google.assert_not_called()
         self.assertEqual(locale.percorso.read_bytes(), prima)
@@ -172,12 +172,25 @@ class TestBot(TestCase):
         scelta = tastiera["inline_keyboard"][0][0]["callback_data"]
         _, online = locale.leggi()
         google = Mock()
-        google.leggi.return_value = bot.COLONNE, online
+        caricamento = Event()
+        scelta_ricevuta = Event()
+
+        def inoltro_lento(*_):
+            caricamento.set()
+            self.assertTrue(scelta_ricevuta.wait(4), "La scelta è rimasta in attesa dell’invio di una foto.")
+
+        def leggi_google():
+            self.assertTrue(scelta_ricevuta.is_set(), "Conferma Telegram da inviare prima di leggere Google Sheets.")
+            self.assertEqual(bot.leggi_json(self.cursore)["update"], 4)
+            return bot.COLONNE, online
+
+        google.leggi.side_effect = leggi_google
 
         def scrivi(numero, aggiornamenti):
             self.assertEqual(numero, 2)
             for indice, valore in aggiornamenti.items():
                 online["000001"][indice - 1] = valore
+            raise requests.Timeout("Risposta persa dopo il salvataggio su Sheets.")
 
         google.completa.side_effect = scrivi
         foto = {"chat": {"id": 123, "type": "private"}, "message_id": 81, "date": 100,
@@ -195,6 +208,10 @@ class TestBot(TestCase):
                 return [{"update_id": i, "callback_query": {"id": str(i), "from": {"id": utente},
                                                               "data": dato, "message": messaggio}}
                         for i, (utente, dato, messaggio) in enumerate(azioni, 1)]
+            if metodo == "answerCallbackQuery" and payload["callback_query_id"] == "4":
+                self.assertEqual(payload["text"], "Archiviazione in corso…")
+                self.assertTrue(caricamento.wait(4))
+                scelta_ricevuta.set()
             if metodo == "deleteMessage":
                 self.assertEqual(payload, {"chat_id": 123, "message_id": 81})
                 finale = dict(zip(bot.COLONNE, locale.leggi()[1]["000001"]))
@@ -203,9 +220,11 @@ class TestBot(TestCase):
                 self.assertTrue(jpeg.is_file())
 
         with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=101), \
-                patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google):
+                patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), \
+                patch.object(bot, "inoltra_foto", side_effect=inoltro_lento):
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
         google.completa.assert_called_once_with(2, {2: "Kuriboh", 4: "12345678"})
+        self.assertEqual(google.leggi.call_count, 2)
         self.assertEqual([metodo for metodo, _ in chiamate].count("deleteMessage"), 1)
         self.assertNotIn("sendMessage", [metodo for metodo, _ in chiamate])
 
@@ -229,7 +248,7 @@ class TestBot(TestCase):
             api.side_effect = [URLError("Telegram non disponibile"), True, True]
             self.assertIn("Tocca di nuovo", clicca())
             self.assertEqual(locale.leggi()[1]["000001"][bot.COLONNE.index("Codice set")], "PRV-EN001")
-            self.assertEqual(clicca(), "Carta archiviata.")
+            self.assertIsNone(clicca())
             ora.return_value = 100 + bot.LIMITE_CANCELLAZIONE_TELEGRAM
             self.assertIn("ha conservato il messaggio", clicca())
             self.assertEqual(api.call_args.args[1], "editMessageCaption")
@@ -280,17 +299,27 @@ class TestBot(TestCase):
             self.assertEqual(bot.comando_autorizzato({**privato, "text": testo}, 123), ("recupera", None))
         self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/recupera altro"}, 123))
 
-    def test_foto_retro_ha_didascalia_carta_capovolta(self):
+    def test_foto_retro_archiviata_senza_opzioni_anche_se_riaperta(self):
         foto = self.dati / "foto" / "SCT01" / "SCT01_20261202-100000_RETRO_aaaaaaaaaaaa.jpg"
         foto.parent.mkdir(parents=True)
         foto.write_bytes(jpeg_di_prova())
+        # Le vecchie righe possono già avere un JPEG RETRO senza la colonna dell’esito.
+        locale = self.prepara_pulsanti()
+        locale.registra({"ID scansione": "aaaaaaaaaaaa", "File foto": foto.name})
         bot.accoda_foto(foto.name)
 
-        with patch.object(bot, "invia_foto", return_value=Mock(status_code=200)) as invia:
+        with patch.object(bot, "invia_foto", return_value=Mock(status_code=200)) as invia, \
+                patch.object(bot, "foto_scansione", return_value=foto), patch.object(bot, "catalogo_foto") as catalogo:
             bot.inoltra_foto("token-finto", 123)
-
-        self.assertIn("<b>Carta capovolta</b>", invia.call_args.args[-1])
-        self.assertNotIn("Dati di riconoscimento incompleti", invia.call_args.args[-1])
+            self.assertIsNone(bot.invia_foto_carta("token-finto", 123, "aaaaaaaaaaaa"))
+        catalogo.assert_not_called()
+        for invio in invia.call_args_list:
+            self.assertIn("<b>Carta capovolta</b>", invio.args[-1])
+            self.assertNotIn("Scegli", invio.args[-1])
+            self.assertNotIn("tastiera", invio.kwargs)
+        riga, _ = bot.verifica_foto("aaaaaaaaaaaa", foto.name)
+        with self.assertRaisesRegex(ValueError, "Carta capovolta già archiviata"):
+            bot.campi_risposta("nome: Kuriboh", riga)
         self.assertTrue((self.coda / f"{foto.name}.inviata").is_file())
 
     def test_inoltra_anche_il_jpeg_completo_dopo_recupero_ir(self):
