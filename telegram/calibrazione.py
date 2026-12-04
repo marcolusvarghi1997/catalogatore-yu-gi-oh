@@ -1,6 +1,7 @@
 """Mini App temporanea per impostare il ritaglio Android a 60°."""
 
 import asyncio
+from contextlib import suppress
 from io import BytesIO
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from time import time
 
-from aiohttp import web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 from acquisizione.area import valida_area
 from acquisizione.webcam_windows import SILENZIOSO, eseguibile
@@ -59,6 +60,30 @@ def seleziona_area(foto, token, chat_id, annuncia, *, area_precedente=None, arre
         return asyncio.run(servi(file.getvalue(), token, chat_id, annuncia, area_precedente, arresto_richiesto))
 
 
+async def attendi_tunnel(processo, log, arresto_richiesto):
+    pagina = PAGINA.read_bytes()
+    url = None
+    try:
+        async with asyncio.timeout(45), ClientSession(timeout=ClientTimeout(total=3)) as client:
+            while True:
+                if arresto_richiesto():
+                    raise OSError("Calibrazione interrotta da /stopscan.")
+                vivo((processo, log))
+                if url is None:
+                    uscita = log.read_bytes()
+                    trovato = re.search(rb"https://[a-z0-9-]+\.trycloudflare\.com", uscita)
+                    if trovato and b"Registered tunnel connection" in uscita:
+                        url = trovato[0].decode("ascii")
+                if url:
+                    with suppress(ClientError, TimeoutError):
+                        async with client.get(url, allow_redirects=False) as risposta:
+                            if risposta.status == 200 and await risposta.read() == pagina:
+                                return url
+                await asyncio.sleep(.5)
+    except TimeoutError as errore:
+        raise OSError("La pagina pubblica di calibrazione non è diventata raggiungibile.") from errore
+
+
 async def servi(foto, token, chat_id, annuncia, area_precedente, arresto_richiesto):
     area = asyncio.get_running_loop().create_future()
     runner = web.AppRunner(app_calibrazione(foto, token, chat_id, area, area_precedente),
@@ -76,17 +101,8 @@ async def servi(foto, token, chat_id, annuncia, area_precedente, arresto_richies
                                         creationflags=SILENZIOSO, cwd=directory)
             terminale = mostra_log("Calibrazione - cloudflared", log)
             try:
-                async with asyncio.timeout(25):
-                    while True:
-                        if arresto_richiesto():
-                            raise OSError("Calibrazione interrotta da /stopscan.")
-                        vivo((proc, log))
-                        uscita = log.read_bytes()
-                        url = re.search(rb"https://[a-z0-9-]+\.trycloudflare\.com", uscita)
-                        if url and b"Registered tunnel connection" in uscita:
-                            break
-                        await asyncio.sleep(.2)
-                await asyncio.to_thread(annuncia, url[0].decode("ascii"))
+                url = await attendi_tunnel(proc, log, arresto_richiesto)
+                await asyncio.to_thread(annuncia, url)
                 async with asyncio.timeout(300):
                     while True:
                         if arresto_richiesto():

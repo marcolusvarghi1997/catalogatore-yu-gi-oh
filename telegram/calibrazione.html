@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Calibrazione crop</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://telegram.org/js/telegram-web-app.js?65"></script>
 <style>
   body { margin: 0 auto; padding: 18px; max-width: 760px; font: 16px system-ui, sans-serif;
          color: var(--tg-theme-text-color, #eef2f5); background: var(--tg-theme-bg-color, #18212a); }
@@ -23,7 +23,7 @@
   <div id="selezione" hidden></div>
 </div>
 <button id="salva" disabled>Salva ritaglio</button>
-<p id="stato" role="status"></p>
+<p id="stato" role="status">Caricamento dello scatto…</p>
 <script>
   const tg = window.Telegram?.WebApp;
   const campo = document.getElementById('campo');
@@ -83,8 +83,13 @@
   (async () => {
     try {
       tg?.ready();
+      tg?.disableVerticalSwipes?.();
       tg?.expand();
       const risposta = await fetch('/foto', {headers: intestazioni});
+      if (risposta.status === 403) {
+        stato.textContent = 'Accesso non valido o scaduto. Riapri la calibrazione dal pulsante del bot.';
+        return;
+      }
       if (!risposta.ok) throw new Error();
       const url = URL.createObjectURL(await risposta.blob());
       foto.src = url;
@@ -93,8 +98,9 @@
         caricata = true;
         const precedente = JSON.parse(risposta.headers.get('X-Area'));
         if (precedente) mostra(precedente);
+        stato.textContent = '';
       } finally { URL.revokeObjectURL(url); }
-    } catch { stato.textContent = 'Apri la calibrazione dalla chat Telegram autorizzata.'; }
+    } catch { stato.textContent = 'Caricamento dello scatto non riuscito. Riapri la calibrazione dal bot.'; }
   })();
 </script>
 </html>
