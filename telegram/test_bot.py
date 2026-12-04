@@ -106,7 +106,8 @@ class TestBot(TestCase):
                     bot.inoltra_foto("99:token-finto", 123)
                     dati = invia.call_args.kwargs["data"]
                     tastiera = json.loads(dati.get("reply_markup", "{}")).get("inline_keyboard", [])
-                    self.assertEqual([riga[0]["text"] for riga in tastiera], attesi + ["📥 Archivia con dato mancante"])
+                    self.assertEqual([riga[0]["text"] for riga in tastiera],
+                                     attesi + ["Compila a mano", "📥 Archivia con dato mancante"])
                     self.assertIn("Scegli · " if attesi else "Manca · ", dati["caption"])
                     self.assertNotIn("Rispondi", dati["caption"])
                     self.assertTrue(all(len(riga[0]["callback_data"].encode()) <= 64 for riga in tastiera))
@@ -127,7 +128,7 @@ class TestBot(TestCase):
         riga, opzioni = bot.verifica_foto("000139", jpeg.name)
         self.assertFalse(riga[bot.CODICE_CARTA])
         tastiera = opzioni["tastiera"]
-        scelta, _ = [riga[0] for riga in tastiera["inline_keyboard"]]
+        scelta = tastiera["inline_keyboard"][0][0]
         self.assertEqual(scelta["text"], "Blue-Eyes Twin Burst Dragon · LDS2-EN005 · 02129638")
         foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
                 "caption": "ID scansione · 000139", "reply_markup": tastiera}
@@ -149,7 +150,7 @@ class TestBot(TestCase):
                 patch.object(bot.CatalogoGoogle, "da_ambiente") as google:
             _, opzioni = bot.verifica_foto("000001", jpeg.name)
             tastiera = opzioni["tastiera"]
-            avanti = tastiera["inline_keyboard"][-2][0]["callback_data"].partition(":")[2]
+            avanti = tastiera["inline_keyboard"][-3][0]["callback_data"].partition(":")[2]
             foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
                     "caption": "ID scansione · 000001", "reply_markup": tastiera}
             self.assertEqual(bot.sfoglia_foto("99:token-finto", 123, foto, avanti), "")
@@ -317,11 +318,14 @@ class TestBot(TestCase):
         self.assertEqual(api.call_args.args[2]["reply_markup"], tastiera)
 
     def test_rifiuto_di_una_foto_non_blocca_la_successiva(self):
+        locale = self.prepara_pulsanti()
         foto = self.dati / "foto" / "SCT01"
         foto.mkdir(parents=True)
         nomi = ("SCT01_20261202-100000_ND_aaaaaaaaaaaa.jpg", "SCT01_20261202-100001_ND_bbbbbbbbbbbb.jpg")
-        for nome in nomi:
+        for nome, identificativo in zip(nomi, ("aaaaaaaaaaaa", "bbbbbbbbbbbb")):
             (foto / nome).write_bytes(jpeg_di_prova())
+            locale.registra({"ID scansione": identificativo, "File foto": nome, "Nome carta": "Kuriboh",
+                             "Passcode": "12345678"})
             bot.accoda_foto(nome, "Campi mancanti · Codice set\nL’OCR non ha letto il codice.")
         rifiuto = requests.Response()
         rifiuto.status_code = 400
@@ -382,6 +386,9 @@ class TestBot(TestCase):
 
         archivio = self.dati / "foto"
         foto = salva_foto(jpeg_di_prova(), "SCT01", datetime(2026, 12, 3), "LOB-EN001", "12", archivio)
+        bot.CatalogoLocale(bot.FILE_CATALOGO).registra({"ID scansione": "000012", "File foto": foto.name,
+                                                       "Nome carta": "Kuriboh", "Codice set": "LOB-EN001",
+                                                       "Passcode": "12345678"})
         bot.accoda_foto(foto.name, MOTIVO_FOTO_RECUPERO)
         self.assertEqual(foto.name, "SCT01_20261203-000000_LOB-EN001_000012.jpg")
         self.assertEqual(bot.foto_scansione("12", archivio), foto)
@@ -393,6 +400,44 @@ class TestBot(TestCase):
         self.assertEqual(nome, foto.name)
         self.assertIn("ID scansione · 000012", didascalia)
         self.assertIn("Carta dopo lo sblocco IR", didascalia)
+        self.assertNotIn("tastiera", invia.call_args.kwargs)
+
+    def test_foto_di_recupero_attende_la_riga_e_permette_di_compilare_senza_opzioni(self):
+        token, chat_id = "99:token-finto", 123
+        locale = self.prepara_pulsanti()
+        for identificativo, esito in (("000001", "ND"), ("000002", "RETRO")):
+            with self.subTest(esito=esito):
+                nome = f"SCT01_20261202-100000_{esito}_{identificativo}.jpg"
+                foto = self.dati / "foto" / "SCT01" / nome
+                foto.parent.mkdir(parents=True, exist_ok=True)
+                foto.write_bytes(jpeg_di_prova())
+                bot.accoda_foto(nome, bot.MOTIVO_FOTO_RECUPERO)
+                with patch.object(bot, "invia_foto", return_value=Mock(status_code=200)) as invia, \
+                        patch.object(bot, "catalogo_foto", side_effect=OSError):
+                    bot.inoltra_foto(token, chat_id)
+                    invia.assert_not_called()
+                    locale.registra({"ID scansione": identificativo, "File foto": nome})
+                    bot.inoltra_foto(token, chat_id)
+                self.assertIn("dopo lo sblocco IR", invia.call_args.args[-1])
+                tastiera = invia.call_args.kwargs["tastiera"]["inline_keyboard"]
+                self.assertEqual([tasti[0]["text"] for tasti in tastiera],
+                                 ["Compila a mano", "📥 Archivia con dato mancante"])
+                scelta = tastiera[0][0]["callback_data"].partition(":")[2]
+                with patch.object(bot, "api_telegram") as api:
+                    self.assertEqual(bot.chiedi_compilazione_foto(token, chat_id, {"message_id": 81}, scelta), "")
+                payload = api.call_args.args[2]
+                self.assertEqual(payload["reply_markup"], {"force_reply": True})
+                self.assertEqual(payload["reply_parameters"]["message_id"], 81)
+                ricevuto = {"reply_to_message": {"from": {"id": 99, "is_bot": True},
+                                                 "text": payload["text"]}}
+                id_risposta, impronta = bot.dati_risposta_compilazione(ricevuto, token)
+                self.assertEqual((id_risposta, impronta), (identificativo, bot.impronta_foto(nome)))
+                google = Mock()
+                google.leggi.return_value = bot.COLONNE, locale.leggi()[1]
+                with patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google):
+                    self.assertIn("non corrisponde", bot.completa_foto(identificativo, "set: PRV-EN001", impronta="vecchia"))
+                    self.assertIn("Carta aggiornata", bot.completa_foto(id_risposta, "set: PRV-EN001", impronta=impronta))
+                self.assertEqual(locale.leggi()[1][identificativo][2], "PRV-EN001")
 
     def test_offset_scaduto_e_avviso_fallito_non_bloccano_il_polling(self):
         self.cursore.write_text('{"update": 400, "update_salvato_il": 100}', encoding="utf-8")
@@ -515,6 +560,8 @@ class TestBot(TestCase):
         foto.mkdir(parents=True)
         nome = "SCT01_20261202-100000_ND_aaaaaaaaaaaa.jpg"
         (foto / nome).write_bytes(jpeg_di_prova())
+        self.prepara_pulsanti().registra({"ID scansione": "aaaaaaaaaaaa", "File foto": nome,
+                                         "Nome carta": "Kuriboh", "Passcode": "12345678"})
         bot.accoda_foto(nome)
         for codice, descrizione in ((429, "Too Many Requests"), (503, "Service Unavailable"), (400, "chat not found")):
             with self.subTest(codice=codice):

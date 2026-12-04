@@ -14,6 +14,7 @@ from aiohttp import web
 from acquisizione.area import valida_area
 from acquisizione.webcam_windows import SILENZIOSO, eseguibile
 from telegram.diretta import convalida_accesso, termina, vivo
+from telegram.terminali import mostra_log
 
 
 PAGINA = Path(__file__).with_name("calibrazione.html")
@@ -73,6 +74,7 @@ async def servi(foto, token, chat_id, annuncia, area_precedente, arresto_richies
                 proc = subprocess.Popen([cloudflared, "tunnel", "--no-autoupdate", "--protocol", "http2",
                                          "--url", locale], stdin=subprocess.DEVNULL, stdout=file, stderr=file,
                                         creationflags=SILENZIOSO, cwd=directory)
+            terminale = mostra_log("Calibrazione - cloudflared", log)
             try:
                 async with asyncio.timeout(25):
                     while True:
@@ -97,5 +99,7 @@ async def servi(foto, token, chat_id, annuncia, area_precedente, arresto_richies
                 raise OSError("Tempo della calibrazione scaduto.") from errore
             finally:
                 termina(proc)
+                if terminale is not None:
+                    termina(terminale)
     finally:
         await runner.cleanup()

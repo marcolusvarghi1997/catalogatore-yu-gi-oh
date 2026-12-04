@@ -1,6 +1,7 @@
 """Allineamento del CSV locale con Google Sheets per ID scansione."""
 
 from contextlib import suppress
+import sys
 
 from archivio.stato import registra_errore
 
@@ -25,11 +26,13 @@ def esegui_sincronizzazione(stop):
             try:
                 if catalogo is None:
                     catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
-                catalogo.sincronizza()
+                totale = catalogo.sincronizza()
+                print(f"Google Sheets allineato · {totale} scansioni", flush=True)
                 ultimo_errore = None
             except Exception as errore:
                 messaggio = f"{type(errore).__name__}: {errore}"
                 if messaggio != ultimo_errore:
+                    print(f"Google Sheets · {messaggio}", file=sys.stderr, flush=True)
                     registra_errore(FASE_SINCRONIZZAZIONE, messaggio)
                     ultimo_errore = messaggio
         stop.wait(20)

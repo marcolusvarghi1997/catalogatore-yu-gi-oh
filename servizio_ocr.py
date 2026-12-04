@@ -2,6 +2,7 @@
 
 from multiprocessing import get_context
 from pathlib import Path
+import sys
 from time import monotonic
 
 from acquisizione.area import AREA_60, leggi_area
@@ -37,15 +38,20 @@ def _esegui_ocr(chiudi, svuota):
                 if lavoro is not None:
                     try:
                         dati = metadati_lavoro(lavoro)
+                        print(f"Lettura OCR · {dati['id']}", flush=True)
                         percorsi = tuple(map(Path, dati.get("cataloghi") or cataloghi_predefiniti()))
                         if chiave_catalogo != percorsi:
                             riconoscitore = Riconoscitore(percorsi)
                             chiave_catalogo = percorsi
                         id_foglio = None if dati["destinazione"] == "locale" else id_foglio_configurato()
                         area = dati["area_60"] if "area_60" in dati else leggi_area(AREA_60)
-                        elabora_scansione(lavoro, riconoscitore, locale, area, accoda_foto, id_foglio=id_foglio)
+                        riga, _ = elabora_scansione(lavoro, riconoscitore, locale, area, accoda_foto, id_foglio=id_foglio)
+                        print(f"OCR concluso · {dati['id']} · {riga.get('Nome carta') or 'nome da compilare'} · "
+                              f"{riga.get('Codice set') or 'set da compilare'}", flush=True)
                     except Exception as errore:
                         ritentativi[lavoro] = monotonic() + 15
+                        print(f"OCR scansione {lavoro.stem} · {type(errore).__name__}: {errore}",
+                              file=sys.stderr, flush=True)
                         registra_errore(f"OCR scansione {lavoro.stem}", f"{type(errore).__name__}: {errore}")
             if lavoro is None:
                 if svuota.is_set():
@@ -54,14 +60,20 @@ def _esegui_ocr(chiudi, svuota):
 
 
 class ProcessoOCR:
-    def __init__(self):
+    def __init__(self, *, terminale=False):
         self.contesto = get_context("spawn")
         self.chiudi = self.contesto.Event()
         self.svuota = self.contesto.Event()
         self.processo = None
+        self.terminale = terminale
 
     def avvia(self):
-        self.processo = self.contesto.Process(target=esegui_ocr, args=(self.chiudi, self.svuota),
+        funzione, args = esegui_ocr, (self.chiudi, self.svuota)
+        if self.terminale:
+            from telegram.terminali import esegui_in_terminale
+
+            funzione, args = esegui_in_terminale, ("OCR", funzione, args)
+        self.processo = self.contesto.Process(target=funzione, args=args,
                                               name="catalogatore-ocr", daemon=True)
         self.processo.start()
 

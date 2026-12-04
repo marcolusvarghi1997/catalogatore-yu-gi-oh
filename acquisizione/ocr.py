@@ -292,20 +292,19 @@ class Riconoscitore:
                      if any(candidato == identita for candidato, _ in self.stampe[codice])]
         codice_scelto, _ = statistica_ocr(set_letti)
         stampe = [stampa for candidato, stampa in self.stampe.get(codice_scelto, ()) if candidato == identita]
-        suggerito, frammento = "", ("", "")
+        frammento = "", ""
         if not codici:
             stampe = self._stampa_probabile(carta, righe)
             if stampe:
                 fonte += " (stampa stimata)"
-            elif identita < 100_000_000:
-                disponibili = [stampa for riferimenti in self.stampe.values() for candidato, stampa in riferimenti
-                               if candidato == identita]
-                suggerito = univoco(disponibili, "set_code")
-                if suggerito:
-                    frammento = riscontro_stampa_parziale(suggerito, righe)
-                    if frammento[0]:
-                        stampe, suggerito = disponibili, ""
-                        fonte += " (stampa da codice parziale)"
+        if not stampe:
+            disponibili = [stampa for riferimenti in self.stampe.values() for candidato, stampa in riferimenti
+                           if candidato == identita and CODICE_GREZZO.fullmatch(stampa["set_code"].upper())]
+            codice_unico = univoco(disponibili, "set_code")
+            if codice_unico:
+                stampe = disponibili
+                frammento = riscontro_stampa_parziale(codice_unico, righe)
+                fonte += " (stampa da codice parziale)" if frammento[0] else " (unico set a catalogo)"
         dati_catalogo = self.dati_catalogo(identita, stampe)
         codice_set = dati_catalogo["Codice set"]
         codice_letto = evidenza(righe, lambda testo: bool(codice_set) and chiave(testo) == chiave(codice_set))
@@ -328,7 +327,6 @@ class Riconoscitore:
             "Nome OCR": nome_letto[0], "Confidenza nome OCR": nome_letto[1],
             "Codice set OCR": codice_letto[0] or stampati["Codice set OCR"],
             "Confidenza codice set OCR": codice_letto[1] or stampati["Confidenza codice set OCR"],
-            **({"Codice set suggerito": suggerito} if suggerito else {}),
             "ATK OCR": atk, "Confidenza ATK OCR": fiducia_atk,
             "DEF OCR": difesa, "Confidenza DEF OCR": fiducia_difesa,
         }

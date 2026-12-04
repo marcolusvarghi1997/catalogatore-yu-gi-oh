@@ -98,7 +98,8 @@ class RiconoscimentoTest(TestCase):
         italiano = ("Quando il tuo avversario attiva un effetto,",
                     "fai ritornare una carta che controlla nella mano.")
         carta = {"id": 12345678, "name": "Kuriboh", "desc": " ".join(inglese),
-                 "card_sets": [{"set_code": "PROVA-EN001", "set_name": "Prova", "set_rarity": "Comune"}]}
+                 "card_sets": [{"set_code": "PROVA-EN001", "set_name": "Prova", "set_rarity": "Comune"},
+                               {"set_code": "PROVA-IT001", "set_name": "Prova", "set_rarity": "Comune"}]}
         diversa = {"id": 87654321, "name": "Dark Magician", "desc": inglese[0] + " draw one card."}
         tradotta = dict(carta, name="Kuriboh IT", desc=" ".join(italiano))
         with TemporaryDirectory() as cartella, patch("rapidocr_onnxruntime.RapidOCR"):
@@ -156,7 +157,8 @@ class RiconoscimentoTest(TestCase):
         lettore.italiano, lettore.inglese = {}, {}
         lettore.nomi = {"KURIBOH": {12345678}, "MAGONERO": {87654321}}
         lettore.carte = {12345678: {"name": "Kuriboh"}, 87654321: {"name": "Mago Nero"}}
-        lettore.stampe = {"PROVAEN001": [(12345678, {"set_code": "PROVA-EN001"})]}
+        lettore.stampe = {"PROVAEN001": [(12345678, {"set_code": "PROVA-EN001"})],
+                         "PROVAIT001": [(12345678, {"set_code": "PROVA-IT001"})]}
         prima = {"angolo": 40, "righe": [("12345678", .94)], "titoli": [], "fondo": [("12345678", .94)]}
         seconda = {"angolo": 60, "righe": [("Mago Nero", .89)], "titoli": [("Mago Nero", .89)], "fondo": []}
         terza = {"angolo": 80, "righe": [("PROVA-EN001", .90), ("12345678", .79)],
@@ -194,7 +196,7 @@ class RiconoscimentoTest(TestCase):
         self.assertEqual(lettore._stampa_probabile(carta, [("DUNE-ENO38", .95)]), [stampa])
         self.assertEqual(lettore._stampa_probabile(carta, [("DUNE-ENSP1", .99)]), [])
 
-    def test_suggerisce_la_stampa_unica_e_la_compila_solo_con_un_frammento_compatibile(self):
+    def test_compila_la_stampa_unica_anche_senza_codice_letto(self):
         carta = {"id": 12345678, "name": "Kuriboh", "card_sets": [
             {"set_code": "PROVA-IT014", "set_rarity": "Comune"},
             {"set_code": "PROVA-IT014", "set_rarity": "Rara"},
@@ -213,21 +215,19 @@ class RiconoscimentoTest(TestCase):
                       [("PROVA-IT01", .84)], [("PROVA-IT01", .98), ("PROVA-IT099", .98)]):
             with self.subTest(righe=righe):
                 dati = riconosci(righe)
-                self.assertEqual(dati["Codice set"], "")
-                self.assertEqual(dati["Codice set suggerito"], "PROVA-IT014")
-                self.assertEqual(dati["Rarità possibili"], "")
+                self.assertEqual(dati["Codice set"], "PROVA-IT014")
+                self.assertIn("unico set a catalogo", dati["Fonte riconoscimento"])
+                self.assertEqual(dati["Rarità possibili"], "Comune, Rara")
 
         dati = riconosci([("PROVA-IT01", .94)])
         self.assertEqual((dati["Codice set"], dati["Codice set OCR"]), ("PROVA-IT014", "PROVA-IT01"))
         self.assertEqual((dati["Rarità"], dati["Rarità possibili"]), ("", "Comune, Rara"))
-        self.assertNotIn("Codice set suggerito", dati)
 
         lettore = Riconoscitore([inglese, italiano])
         dati = riconosci([("PROVA-IT01", .94)])
         self.assertEqual(dati["Codice set"], "")
-        self.assertNotIn("Codice set suggerito", dati)
 
-    def test_non_stima_una_stampa_se_il_codice_esatto_indica_un_altra_carta(self):
+    def test_set_unico_della_carta_identificata_conserva_il_codice_ocr_estraneo(self):
         lettore = Riconoscitore.__new__(Riconoscitore)
         lettore.italiano, lettore.inglese = {}, {}
         lettore.nomi = {"KURIBOH": {12345678}}
@@ -241,8 +241,7 @@ class RiconoscimentoTest(TestCase):
         dati = lettore.riconosci(letture)
 
         self.assertEqual((dati["Nome carta"], dati["Codice set OCR"], dati["Codice set"]),
-                         ("Kuriboh", "PROVA-EN011", ""))
-        self.assertNotIn("Codice set suggerito", dati)
+                         ("Kuriboh", "PROVA-EN011", "PROVA-EN001"))
 
     def test_area_riutilizzabile_su_risoluzioni_diverse(self):
         with TemporaryDirectory() as cartella:

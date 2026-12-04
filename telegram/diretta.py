@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
 from acquisizione.webcam_windows import SILENZIOSO, eseguibile, ingresso_webcam, snapshot
+from telegram.terminali import mostra_log
 
 SITO = Path(__file__).with_name("live.html")
 INATTIVITA = 60
@@ -205,6 +206,8 @@ class Diretta:
                             proc = subprocess.Popen(comando, stdin=subprocess.DEVNULL, stdout=file, stderr=file,
                                                     creationflags=SILENZIOSO, cwd=cartella)
                         processi.callback(termina, proc)
+                        if terminale := mostra_log(f"Webcam - {nome}", log):
+                            processi.callback(termina, terminale)
                         return proc, log
 
                     async def attendi(condizione, secondi):
@@ -228,6 +231,7 @@ class Diretta:
                     await attendi(rete_locale, 5)
                     progresso = cartella / "progresso"
                     encoder = avvia_processo(ingresso + [
+                        "-loglevel", "info", "-stats_period", "2",
                         "-an", "-vf", "hflip,vflip", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast",
                         "-tune", "zerolatency",
                         "-pix_fmt", "yuv420p", "-g", str(max(1, fps // 2)), "-b:v", "3500k", "-maxrate", "5000k",

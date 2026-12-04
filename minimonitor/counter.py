@@ -247,6 +247,7 @@ def run(count_file=COUNT_FILE, value=None, porta=None, *, stop=None):
                         if valori != shown:
                             show_count(port, valori, shown)
                             shown = valori
+                            print(f"Display aggiornato · {count} scaricate · {complete[1]} complete", flush=True)
                         if value is not None or ultimo:
                             port.flush()
                             return
