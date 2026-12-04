@@ -8,9 +8,7 @@ ID_USB = (0x1A86, 0x7523)
 
 # Impostazioni inviate all'ESP32 a ogni avvio della scansione o del recupero manuale.
 # Funzionamento normale (tempi in secondi)
-VELOCITA_DC_AVVIO = 0.65  # PWM DC da 0.0 a 1.0
-DURATA_DC_AVVIO = 0.25
-VELOCITA_DC = 0.15        # PWM dopo lo spunto
+VELOCITA_DC = 0.3         # PWM DC da 0.0 a 1.0
 FREQUENZA_PWM = 100       # Hz
 PAUSA_AVVIO_DC = 0.05
 DELAY_STEPPER = 0.002     # Intervallo tra passi
@@ -124,8 +122,7 @@ class Collegamento:
             if riga == evento:
                 return
             if riga == "FEEDING":
-                print(f"Motore DC al {VELOCITA_DC_AVVIO:.0%} per {DURATA_DC_AVVIO:g} s, "
-                      f"poi al {VELOCITA_DC:.0%}. Stepper avviato.")
+                print(f"Avanzamento avviato. PWM motore DC al {VELOCITA_DC:.0%}.")
             elif riga == "DETECTED":
                 print(f"Carta rilevata. Stepper ancora attivo per {RITARDO_STEPPER:g} s.")
             elif riga == "STEPPER_STOPPED":
@@ -141,8 +138,9 @@ class Collegamento:
 
 def configura_esp32(collegamento, polarita):
     # Il firmware riceve il PWM in millesimi e i tempi in ms, salvo i passi in µs.
+    pwm_dc = round(VELOCITA_DC * 1000)
     parametri = (
-        round(VELOCITA_DC * 1000), FREQUENZA_PWM, round(PAUSA_AVVIO_DC * 1000),
+        pwm_dc, FREQUENZA_PWM, round(PAUSA_AVVIO_DC * 1000),
         round(DELAY_STEPPER * 1_000_000), round(RITARDO_STEPPER * 1000),
         round(RITARDO_DC * 1000), round(TIMEOUT * 1000), polarita,
         round(RECUPERO_DC * 1000), round(RECUPERO_STEPPER * 1_000_000),
@@ -150,7 +148,7 @@ def configura_esp32(collegamento, polarita):
         ANGOLO_MIN, ANGOLO_MAX, round(TEMPO_SERVO * 1000),
         round(TEMPO_APERTURA * 1000),
         round((TIMEOUT_ACQUISIZIONE_E_SALVATAGGIO + PAUSA_FOTO + 5) * 1000),
-        round(VELOCITA_DC_AVVIO * 1000), round(DURATA_DC_AVVIO * 1000),
+        pwm_dc, 1,  # Il protocollo 5 richiede PWM e durata di avvio (minimo 1 ms).
     )
     collegamento.invia("CONFIG " + " ".join(map(str, parametri)))
     collegamento.attendi("CONFIGURED", 2)
