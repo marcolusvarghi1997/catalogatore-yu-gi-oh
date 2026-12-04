@@ -22,6 +22,7 @@ import requests
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from acquisizione.fotocamera_android import fotografa
+from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from archivio.file_locali import DATI, scrivi_atomico
 from archivio.foto import (
     CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, accoda_foto, foto_scansione, normalizza_id_scansione, valida_scatola,
@@ -787,7 +788,7 @@ class ControlloScansione:
 
         try:
             with BytesIO() as file:
-                immagine.save(file, format="JPEG", quality=90)
+                ruota_foto(immagine, rotazione_riferimenti(immagine)).save(file, format="JPEG", quality=90)
                 file.seek(0)
                 didascalia = messaggio("Fotocamera Android USB", f"Scatto · {istante}", limite=1024)
                 risposta = invia_foto(token, chat_id, "scanner.jpg", file, didascalia)

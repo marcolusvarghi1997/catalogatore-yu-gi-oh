@@ -22,7 +22,7 @@ def foto_archivio(jpeg, area, rotazione_ocr):
         foto = ImageOps.exif_transpose(originale).convert("RGB")
         rotazione = rotazione_riferimenti(foto)
         if rotazione is None:
-            rotazione = rotazione_ocr if rotazione_ocr is not None else (90 if foto.width > foto.height else 0)
+            rotazione = rotazione_ocr
         if area is None and not rotazione:
             return jpeg
         if area is not None:
@@ -51,8 +51,7 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
                     with Image.open(BytesIO(archivio.read(nome))) as immagine:
                         fotogrammi[int(nome[:-4])] = ImageOps.exif_transpose(immagine).convert("RGB")
             dati, letture, motivo, retro = riconosci_carta(riconoscitore, fotogrammi, area_60)
-            rotazioni = {lettura.get("angolo"): lettura.get("rotazione") for lettura in letture}
-            fallback = next((rotazioni[a] for a in (60, 40, 80) if rotazioni.get(a) is not None), None)
+            fallback = next((lettura.get("rotazione") for lettura in letture if lettura["angolo"] == 60), None)
             da_compilare = not retro and da_verificare(dati)
             codice = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
             dati.update({"ID scansione": pendente["id"], "Scatola": pendente["scatola"],

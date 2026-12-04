@@ -9,13 +9,10 @@ from .retro import is_retro_tcg
 
 
 def riconosci_carta(riconoscitore, fotogrammi, area_60):
-    foto_ocr = fotogrammi.copy()
-    rotazione = None
-    if 60 in fotogrammi:
-        originale = fotogrammi[60]
-        rotazione = rotazione_riferimenti(originale)
-        ritaglio = originale.crop(area_pixel(area_60, originale.size)) if area_60 is not None else originale
-        foto_ocr[60] = ruota_foto(ritaglio, rotazione)
+    rotazioni = {angolo: rotazione_riferimenti(foto) for angolo, foto in fotogrammi.items()}
+    foto_ocr = {angolo: ruota_foto(foto.crop(area_pixel(area_60, foto.size))
+                                  if angolo == 60 and area_60 is not None else foto, rotazioni[angolo])
+                for angolo, foto in fotogrammi.items()}
 
     if any(is_retro_tcg(foto) for foto in foto_ocr.values()):
         return {"Esito riconoscimento": "Carta capovolta",
@@ -23,12 +20,13 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
 
     letture = []
     for angolo, foto in foto_ocr.items():
-        lettura = riconoscitore.leggi_fotogramma(foto, angolo)
-        if angolo == 60:
-            if area_60 is not None:
-                lettura = dict(lettura, zona="ritaglio fisso")
-            if rotazione is not None:
-                lettura = dict(lettura, rotazione=(rotazione + (lettura.get("rotazione") or 0)) % 360)
+        rotazione = rotazioni[angolo]
+        if rotazione is None:
+            lettura = riconoscitore.leggi_fotogramma(foto, angolo)
+        else:
+            lettura = dict(riconoscitore.leggi_fotogramma(foto, angolo, orientata=True), rotazione=rotazione)
+        if angolo == 60 and area_60 is not None:
+            lettura = dict(lettura, zona="ritaglio fisso")
         letture.append(lettura)
 
     motivo_ocr = ""

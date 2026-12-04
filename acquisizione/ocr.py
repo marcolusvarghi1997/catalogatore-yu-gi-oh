@@ -99,7 +99,7 @@ class Riconoscitore:
                     chiave_set = chiave(stampa["set_code"])
                     self.stampe[chiave_set].append((identita, stampa))
 
-    def leggi_fotogramma(self, immagine, angolo):
+    def leggi_fotogramma(self, immagine, angolo, *, orientata=False):
         import numpy as np
 
         def leggi(foto, gradi):
@@ -139,7 +139,9 @@ class Riconoscitore:
                                               for set_letto in CODICE_OCR.findall(stampato))):
                     codice = y
 
-            if nome is not None and codice is not None and abs(codice - nome) > .05:
+            if orientata:
+                capovolta = False
+            elif nome is not None and codice is not None and abs(codice - nome) > .05:
                 capovolta = nome > codice
             elif nome is not None and abs(nome - .5) > .08:
                 capovolta = nome > .5
@@ -158,7 +160,7 @@ class Riconoscitore:
                                     if rotazione is None or y >= .58],
                     "coordinate": [[testo, x, y] for testo, _, x, y in uniche]}
 
-        gradi = 90 if immagine.width > immagine.height else 0
+        gradi = 90 if not orientata and immagine.width > immagine.height else 0
         lettura = leggi(ruota_foto(immagine, gradi), gradi)
         if lettura["rotazione"] is None:
             alternativa = (gradi + 90) % 360

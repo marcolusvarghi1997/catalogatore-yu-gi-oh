@@ -6,7 +6,7 @@ from unittest.mock import Mock, call, patch, sentinel
 
 from google.auth.exceptions import DefaultCredentialsError
 
-from .google_sheets import CatalogoGoogle, ETICHETTA_STATISTICHE, id_foglio_configurato
+from .google_sheets import CatalogoGoogle, ETICHETTA_STATISTICHE, STATISTICHE, id_foglio_configurato
 from .schema import COLONNE, COLONNE_CON_CARDMARKET, riga_catalogo
 
 
@@ -128,6 +128,22 @@ class TestScritturaGoogle(TestCase):
         self.assertEqual(statistiche["values"][5]["userEnteredValue"], {"formulaValue": "=SUM(G3:G)"})
         self.assertEqual(catalogo._intervallo(2, 2).split(":")[0], "'Carte'!A3")
         self.assertFalse(catalogo.migra(COLONNE))
+
+    def test_ripara_statistiche_con_errore_senza_spostare_righe_o_colonne(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        statistiche = list(STATISTICHE)
+        statistiche[1::2] = [1, "#ERROR!", 0, 0]
+        sessione.get.return_value.json.return_value = {"values": [statistiche, list(COLONNE), [1, "Kuriboh"]]}
+
+        intestazioni, righe = catalogo.leggi()
+        self.assertEqual(list(righe), ["000001"])
+        self.assertTrue(catalogo.migra(intestazioni))
+        richieste = sessione.post.call_args.kwargs["json"]["requests"]
+        self.assertEqual([next(iter(richiesta)) for richiesta in richieste], ["updateCells", "autoResizeDimensions"])
+        formula = richieste[0]["updateCells"]["rows"][0]["values"][3]["userEnteredValue"]["formulaValue"]
+        self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>""))')
 
     def test_completamento_scrive_solo_i_campi_scelti_e_conserva_gli_zeri(self):
         sessione = Mock()

@@ -57,6 +57,11 @@ class RiconoscimentoTest(TestCase):
         lettore.ocr = Mock(side_effect=[(None, None), ([(alto, "Kuriboh", .99)], None)])
         self.assertEqual(lettore.leggi_fotogramma(foto, 60)["rotazione"], 90)
 
+        lettore.ocr = Mock(return_value=([(basso, "Kuriboh", .99), (alto, "12345678", .94)], None))
+        lettura = lettore.leggi_fotogramma(foto, 60, orientata=True)
+        self.assertEqual((lettura["rotazione"], lettura["titoli"]), (0, [("12345678", .94)]))
+        lettore.ocr.assert_called_once()
+
     def test_ocr_a_tasselli_conserva_pixel_e_coordinate_del_fotogramma(self):
         lettore = Riconoscitore.__new__(Riconoscitore)
         lettore.nomi, lettore.stampe = {}, {}

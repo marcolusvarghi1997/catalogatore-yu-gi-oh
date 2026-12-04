@@ -751,7 +751,10 @@ class TestBot(TestCase):
             risposta._content = b'{"ok":true}'
             return risposta
 
-        immagine = Image.new("RGB", (40, 30), "green")
+        immagine = Image.new("RGB", (800, 600), "gray")
+        for alto, basso, colore in ((220, 267, "white"), (269, 313, "orange"),
+                                    (315, 358, "orange"), (360, 400, "black")):
+            immagine.paste(colore, (39, alto, 78, basso))
         with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
                 patch.object(bot, "BLOCCO_SCANNER", self.dati / "scanner.lock"), \
                 patch.object(bot, "fotografa", return_value=immagine) as scatto, \
@@ -771,7 +774,7 @@ class TestBot(TestCase):
         self.assertEqual((nome, formato), ("scanner.jpg", "image/jpeg"))
         with Image.open(io.BytesIO(jpeg)) as ricevuta:
             self.assertEqual(ricevuta.format, "JPEG")
-            self.assertEqual(ricevuta.size, immagine.size)
+            self.assertEqual(ricevuta.size, (600, 800))
 
     def test_jpeg_grande_inviato_come_allegato_e_valido_per_la_correzione(self):
         file = io.BytesIO()

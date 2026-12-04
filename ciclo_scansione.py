@@ -7,8 +7,9 @@ from time import monotonic, sleep
 from uuid import uuid4
 from zipfile import BadZipFile
 
-from acquisizione.area import AREA_60, area_pixel, leggi_area, salva_area
+from acquisizione.area import AREA_60, area_pixel, leggi_area, ruota_area, salva_area
 from acquisizione.fotocamera_android import fotografa
+from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from acquisizione.retro import piattaforma_vuota
 from archivio.file_locali import riprova_permesso, scrivi_atomico
 from archivio.foto import LIMITE_SCANSIONI, salva_progressivo, valida_scatola
@@ -310,7 +311,9 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
             sessione.aggiorna(carte=sessione.dati["carte"] + 1)
             sessione.lcd()
         sessione.aggiorna(fase="attesa ritaglio a 60°", angolo=60)
-        area = seleziona(foto, area_precedente)
+        rotazione = rotazione_riferimenti(foto) or 0
+        selezione = seleziona(ruota_foto(foto, rotazione), ruota_area(area_precedente, rotazione))
+        area = ruota_area(selezione, -rotazione % 360)
         salva_area(area, AREA_60)
         if conserva:
             salva_lavoro(PENDENTE, dict(dati, area_60=area), fotogrammi)

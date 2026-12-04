@@ -60,16 +60,14 @@ class ElaboraScansioniTest(TestCase):
                 "durata": 1.25, "destinazione": "locale" if id_foglio is None else "google", "id_foglio": id_foglio}
         return salva_lavoro(self.pendente, dati, self.fotogrammi)
 
-    def test_archivia_solo_il_jpeg_a_60_orientato_e_passano_tre_fotogrammi_all_ocr(self):
+    def test_archivia_solo_il_jpeg_originale_a_60_senza_indizi_e_legge_tre_fotogrammi(self):
         lavoro = self.accoda()
         dati, angolo = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, None)
 
         self.assertEqual(angolo, 60)
         foto, = (self.foto / "BOX01").glob("*.jpg")
         self.assertEqual(foto.name, dati["File foto"])
-        with Image.open(foto) as jpeg:
-            self.assertEqual(jpeg.size, (60, 100))
-            self.assertEqual(jpeg.getpixel((20, 20)), (60, 60, 60))
+        self.assertEqual(foto.read_bytes(), self.fotogrammi[60])
         chiamate = self.riconoscitore.leggi_fotogramma.call_args_list
         self.assertEqual([(c.args[1], c.args[0].size) for c in chiamate],
                          [(40, (40, 100)), (60, (100, 60)), (80, (80, 100))])
@@ -136,13 +134,30 @@ class ElaboraScansioniTest(TestCase):
             processo.close()
 
     def test_crop_e_rotazione_ocr_di_fallback_del_jpeg(self):
-        lavoro = self.accoda()
-        self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo: {
-            "angolo": angolo, "rotazione": 0 if angolo == 40 else None,
-        }
-        dati, _ = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, (.1, .2, .8, .7), None)
-        with Image.open(self.foto / "BOX01" / dati["File foto"]) as jpeg:
-            self.assertEqual(jpeg.size, (70, 30))
+        casi = ((None, (70, 30)), (0, (70, 30)), (90, (30, 70)))
+        for numero, (rotazione, dimensioni) in enumerate(casi, 1):
+            with self.subTest(rotazione=rotazione):
+                self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo: {
+                    "angolo": angolo, "rotazione": rotazione if angolo == 60 else 90,
+                }
+                dati, _ = elabora.elabora_scansione(self.accoda(f"{numero:06d}"), self.riconoscitore, self.csv,
+                                                   (.1, .2, .8, .7), None)
+                with Image.open(self.foto / "BOX01" / dati["File foto"]) as jpeg:
+                    self.assertEqual(jpeg.size, dimensioni)
+
+    def test_il_riferimento_prevale_per_la_foto_archiviata_anche_col_ritaglio(self):
+        foto = Image.new("RGB", (800, 600), "gray")
+        for alto, basso, colore in ((220, 267, "white"), (269, 313, "orange"),
+                                    (315, 358, "orange"), (360, 400, "black")):
+            foto.paste(colore, (39, alto, 78, basso))
+        foto.paste("blue", (200, 200, 400, 400))
+        with BytesIO() as file:
+            foto.save(file, "JPEG")
+            jpeg = file.getvalue()
+        with Image.open(BytesIO(elabora.foto_archivio(jpeg, (.25, .25, .75, .75), 180))) as risultato:
+            self.assertEqual(risultato.size, (300, 400))
+            r, g, b = risultato.getpixel((120, 310))
+            self.assertGreater(b, max(r, g) + 100)
 
     def test_riprova_la_segnalazione_senza_ripetere_ocr_o_catalogazione(self):
         lavoro = self.accoda()

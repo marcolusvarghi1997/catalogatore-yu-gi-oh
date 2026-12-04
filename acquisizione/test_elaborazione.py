@@ -13,7 +13,7 @@ class ElaborazioneTest(TestCase):
         self.fotogrammi = {angolo: Image.new("RGB", (200, 300)) for angolo in (40, 60, 80)}
         self.area = (.25, .25, .75, .75)
         self.riconoscitore = Mock()
-        self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo: {
+        self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo, **opzioni: {
             "angolo": angolo, "zona": "foto intera", "descrizione": [("Testo della carta", .95)],
         }
         self.dati = {"Nome carta": "Kuriboh", "Codice set": "PROVA-IT001", "Passcode": "01234567"}
@@ -44,21 +44,25 @@ class ElaborazioneTest(TestCase):
         self.riconoscitore.riconosci.assert_not_called()
 
     def test_orienta_dai_quattro_riferimenti_prima_del_riconoscimento(self):
-        foto = Image.new("RGB", (800, 600))
+        foto = Image.new("RGB", (800, 600), "gray")
         for alto, basso, colore in ((220, 267, "white"), (269, 313, "orange"),
                                     (315, 358, "orange"), (360, 400, "black")):
-            foto.paste(colore, (39, alto, 78, basso))
+            foto.paste(colore, (26, alto + 18, 53, basso + 18))
 
         for gradi in (0, 90, 180, 270):
             with self.subTest(gradi=gradi):
                 self.assertEqual(rotazione_riferimenti(ruota_foto(foto, gradi)), (90 - gradi) % 360)
 
-        _, letture, _, _ = elaborazione.riconosci_carta(self.riconoscitore, {60: foto}, self.area)
-        attesa = ruota_foto(foto.crop((200, 150, 600, 450)), 90)
-        self.assertEqual(self.retro.call_args.args[0], attesa)
-        self.assertEqual(self.riconoscitore.leggi_fotogramma.call_args.args, (attesa, 60))
-        self.assertEqual((letture[0]["rotazione"], letture[0]["zona"]), (90, "ritaglio fisso"))
-        foto.paste("black", (39, 315, 78, 358))
+        scatti = {40: foto, 60: ruota_foto(foto, 180), 80: ruota_foto(foto, 90)}
+        _, letture, _, _ = elaborazione.riconosci_carta(self.riconoscitore, scatti, self.area)
+        attese = [ruota_foto(foto, 90), ruota_foto(foto.crop((200, 150, 600, 450)), 90), ruota_foto(foto, 90)]
+        self.assertEqual([c.args[0] for c in self.retro.call_args_list], attese)
+        chiamate = self.riconoscitore.leggi_fotogramma.call_args_list
+        self.assertEqual([c.args[0] for c in chiamate], attese)
+        self.assertTrue(all(c.kwargs == {"orientata": True} for c in chiamate))
+        self.assertEqual([(r["rotazione"], r["zona"]) for r in letture],
+                         [(90, "foto intera"), (270, "ritaglio fisso"), (0, "foto intera")])
+        foto.paste("black", (26, 333, 53, 376))
         self.assertIsNone(rotazione_riferimenti(foto))
 
     def test_ocr_incompleto_mantiene_il_ritaglio_e_segnala_i_dati_da_verificare(self):

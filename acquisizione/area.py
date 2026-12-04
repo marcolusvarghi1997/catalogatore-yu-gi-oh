@@ -39,6 +39,17 @@ def area_pixel(area, dimensioni):
             ceil(destra * larghezza), ceil(basso * altezza))
 
 
+def ruota_area(area, gradi):
+    if area is None or gradi == 0:
+        return area
+    sinistra, alto, destra, basso = area
+    if gradi == 90:
+        return alto, 1 - destra, basso, 1 - sinistra
+    if gradi == 180:
+        return 1 - destra, 1 - basso, 1 - sinistra, 1 - alto
+    return 1 - basso, sinistra, 1 - alto, destra
+
+
 def seleziona_locale(foto, precedente):
     """Selezione su Windows per le scansioni avviate da terminale."""
     import tkinter as tk

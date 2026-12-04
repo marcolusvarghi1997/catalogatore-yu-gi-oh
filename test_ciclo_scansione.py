@@ -258,6 +258,22 @@ class TentativiFotoTest(unittest.TestCase):
             self.assertEqual(set(archivio.namelist()), {"scansione.json", "60.jpg"})
             self.assertEqual(json.loads(archivio.read("scansione.json"))["area_60"], list(area))
 
+    def test_anteprima_ruotata_salva_il_ritaglio_nelle_coordinate_del_jpeg(self):
+        self.fotografa.side_effect = None
+        self.fotografa.return_value = self.scatti[60]
+        seleziona = Mock(return_value=(.125, .125, .625, .75))
+        percorso = self.pendente.with_name("area_60.json")
+        precedente = (.125, .25, .75, .875)
+        with patch.object(ciclo, "AREA_60", percorso), patch.object(ciclo, "rotazione_riferimenti", return_value=90):
+            area = ciclo.calibra_crop(self.collegamento, self.sessione, self.foglio, locale=True, ir_active=0,
+                                    seleziona=seleziona, conserva=True, area_precedente=precedente, catalogo=None)
+        foto, selezione_precedente = seleziona.call_args.args
+        self.assertEqual((foto.size, selezione_precedente), ((80, 100), (.25, .25, .875, .875)))
+        self.assertEqual(area, (.25, .125, .875, .625))
+        self.assertEqual(json.loads(percorso.read_bytes()), list(area))
+        lavoro, = lavori_pronti(self.pendente)
+        self.assertEqual(ciclo.metadati_lavoro(lavoro)["area_60"], list(area))
+
     def test_rifiuto_del_crop_sblocca_l_ocr_della_prima_carta_gia_scaricata(self):
         self.fotografa.side_effect = None
         self.fotografa.return_value = self.scatti[60]

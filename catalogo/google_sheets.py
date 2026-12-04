@@ -15,6 +15,11 @@ from .schema import (
 
 SCHEDA = "'Carte'"
 ETICHETTA_STATISTICHE = "Scansioni"
+STATISTICHE = (
+    ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "Carte riconosciute",
+    '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>""))',
+    "Valore totale (€)", "=SUM(G3:G)", "Totale Cardmarket (€)", "=SUM(H3:H)",
+)
 FILE_ID_FOGLIO = DATI / "foglio-id.txt"
 
 
@@ -54,6 +59,7 @@ class CatalogoGoogle:
         self.base = f"https://sheets.googleapis.com/v4/spreadsheets/{quote(id_foglio, safe='')}"
         self.griglia = None
         self.preambolo = 0
+        self.statistiche_valide = False
 
     @classmethod
     def da_ambiente(cls):
@@ -93,6 +99,10 @@ class CatalogoGoogle:
     def leggi(self):
         righe = self._valori(SCHEDA)
         self.preambolo = int(bool(righe and righe[0] and righe[0][0] == ETICHETTA_STATISTICHE))
+        self.statistiche_valide = bool(self.preambolo and len(righe[0]) >= len(STATISTICHE) and all(
+            type(valore) in (int, float) if atteso.startswith("=") else valore == atteso
+            for valore, atteso in zip(righe[0], STATISTICHE)
+        ))
         righe = righe[self.preambolo:]
         if not righe:
             return (), {}
@@ -105,7 +115,7 @@ class CatalogoGoogle:
         leggi_catalogo(righe[:1], "Google Sheets")
 
     def migra(self, intestazioni):
-        if intestazioni == COLONNE and self.preambolo:
+        if intestazioni == COLONNE and self.statistiche_valide:
             return False
         self._riserva(2)
         foglio = self.griglia["sheetId"]
@@ -126,14 +136,9 @@ class CatalogoGoogle:
             richieste.append({"insertDimension": {
                 "range": {"sheetId": foglio, "dimension": "ROWS", "startIndex": 0, "endIndex": 1},
             }})
-        statistiche = (
-            ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "Carte riconosciute",
-            '=COUNTIFS(A3:A,"<>",B3:B,"<>",C3:C,"<>",D3:D,"<>")',
-            "Valore totale (€)", "=SUM(G3:G)", "Totale Cardmarket (€)", "=SUM(H3:H)",
-        )
         righe = [{"values": [{"userEnteredValue": {
             "formulaValue" if valore.startswith("=") else "stringValue": valore,
-        }} for valore in riga]} for riga in (statistiche, COLONNE)]
+        }} for valore in riga]} for riga in (STATISTICHE, COLONNE)]
         richieste.extend([
             {"updateCells": {
                 "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 0},
@@ -145,6 +150,7 @@ class CatalogoGoogle:
         risposta.raise_for_status()
         self.griglia = None
         self.preambolo = 1
+        self.statistiche_valide = True
         return True
 
     def _carica_griglia(self):
