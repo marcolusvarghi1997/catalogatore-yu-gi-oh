@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Scanner Yu-Gi-Oh! per Windows con ESP32 e fotocamera Android via USB. Riconoscimento OCR, suggerimenti sul codice set, verifica su Telegram e catalogo CSV e Google Sheets.">
+  <meta name="description" content="Scanner Yu-Gi-Oh! per Windows con ESP32 e fotocamera Android via USB. OCR, completamento automatico del set, correzioni su Telegram e catalogo CSV e Google Sheets.">
   <title>Catalogatore Yu-Gi-Oh!</title>
   <style>
     :root {
@@ -70,7 +70,7 @@
     .flusso p { margin: 0; }
     .dettagli {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 2rem;
       padding-block: 2rem;
       border-top: 1px solid var(--line);
@@ -98,6 +98,7 @@
         <li>
           <h2>Acquisizione</h2>
           <p>Il telefono scatta a 40°, 60° e 80°, con zoom 2×, flash spento e alla massima risoluzione disponibile.</p>
+          <p>Lo scanner attende 1,5 secondi dopo ogni cambio di inclinazione e almeno 1,5 secondi dopo la terza foto prima dello scarico.</p>
           <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#fotocamera-android-via-usb">Configurazione Android USB</a>
         </li>
         <li><h2>Riconoscimento</h2><p>L’OCR unisce le letture dei tre scatti, raddrizza il fronte e rilegge a 60° con più contrasto se manca un dato.</p></li>
@@ -106,15 +107,20 @@
     </section>
     <section class="dettagli" aria-label="Funzioni del catalogatore">
       <div>
-        <h2>Codice set suggerito</h2>
-        <p>Quando la carta è identificata e il catalogo contiene un solo codice set, l’OCR lo completa se legge un frammento compatibile. Se il riscontro manca, Telegram mostra il suggerimento da verificare sulla foto.</p>
+        <h2>Completamento del codice set</h2>
+        <p>Quando l’OCR identifica la carta e il catalogo contiene un solo codice set compatibile, lo compila automaticamente. Se il set resta incerto, Telegram mostra le opzioni compatibili sotto la foto.</p>
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#catalogo-e-acquisizione">Come funziona il riconoscimento</a>
       </div>
       <div>
         <h2>Controllo da Telegram</h2>
-        <p>Quando trova fino a tre opzioni compatibili, il bot le mostra come pulsanti sotto la foto. Tocca quella corretta per salvare i dati mancanti e rimuovere il messaggio dalla chat. Puoi anche rispondere scrivendo i dati a mano.</p>
+        <p>Tocca l’opzione corretta sotto la foto per salvare i dati mancanti. Puoi sfogliare le opzioni o usare <strong>Compila a mano</strong>. I pulsanti restano disponibili anche per le foto con dati mancanti inviate dopo lo sblocco del sensore IR.</p>
         <p>Il bot indica il motivo della fine scansione e l’eventuale coda OCR. Dalla categoria Webcam puoi aprire la diretta USB o chiedere uno snapshot.</p>
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#comandi-telegram">Comandi del bot</a>
+      </div>
+      <div>
+        <h2>Log su Windows</h2>
+        <p>Telegram, OCR, Google Sheets e display Turing hanno console separate. Acquisizione, prezzi e strumenti della diretta o della calibrazione aprono una console quando partono.</p>
+        <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#configurazione">Avvio e arresto</a>
       </div>
       <div>
         <h2>Quotazioni della stampa</h2>

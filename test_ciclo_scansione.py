@@ -154,6 +154,7 @@ class TentativiFotoTest(unittest.TestCase):
         self.enterContext(patch.object(ciclo, "salva_progressivo"))
         self.enterContext(patch.object(ciclo, "pubblica_stato"))
         self.enterContext(patch.object(ciclo.Sessione, "lcd"))
+        self.pausa_foto = ciclo.protocollo.PAUSA_FOTO
         self.enterContext(patch.object(ciclo.protocollo, "PAUSA_FOTO", 0))
         self.assestamento = self.enterContext(patch.object(ciclo, "attendi_assestamento"))
         self.conferma_ir = self.enterContext(patch.object(ciclo.protocollo, "conferma_ir_libero"))
@@ -183,7 +184,7 @@ class TentativiFotoTest(unittest.TestCase):
             if comando == "EJECT":
                 self.assertEqual(self.fotografa.call_count, 3)
                 self.assertEqual(lavori_pronti(self.pendente), [])
-                self.collegamento.verifica_collegamento.assert_called()
+                self.assertEqual(self.collegamento.verifica_collegamento.call_count, 2)
                 lavoro, = lavori_ocr(self.pendente)
                 with ZipFile(lavoro) as archivio:
                     self.assertEqual(set(archivio.namelist()), {"scansione.json", "40.jpg", "60.jpg", "80.jpg"})
@@ -198,14 +199,14 @@ class TentativiFotoTest(unittest.TestCase):
 
         self.collegamento.invia.side_effect = invia
         self.collegamento.attendi.side_effect = attendi
-        with patch.object(ciclo.protocollo, "PAUSA_FOTO", 1), \
-                patch.object(ciclo, "monotonic", side_effect=[0, 3, 3, 3, 4]):
+        with patch.object(ciclo.protocollo, "PAUSA_FOTO", self.pausa_foto), \
+                patch.object(ciclo, "monotonic", side_effect=[0, 3, 3, 4, 4.49, 4.5]):
             self.sessione.aggiorna = Mock()
             self.assertTrue(self.scansione())
         self.assertEqual(self.collegamento.invia.call_args_list,
                          [call("BEGIN"), call("RETAKE 60"), call("RETAKE 80"), call("EJECT")])
         self.assertEqual([l.name for l in lavori_pronti(self.pendente)], ["000001.zip"])
-        self.assertEqual(self.assestamento.call_args_list, [call(self.collegamento, .5)] * 2)
+        self.assertEqual(self.assestamento.call_args_list, [call(self.collegamento, 1.5)] * 2)
         self.vuota.assert_called_once_with(self.scatti[60].crop((25, 20, 75, 60)))
         self.conferma_ir.assert_called_once_with(self.collegamento, 0)
         self.foglio.registra.assert_not_called()

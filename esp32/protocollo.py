@@ -28,10 +28,10 @@ RECUPERO_PAUSA = 0.1      # Pausa a motori fermi tra tentativi
 ANGOLO_MIN = 40           # Piattaforma chiusa
 ANGOLO_MAX = 120          # Piattaforma aperta
 ANGOLI_SCATTO = (ANGOLO_MIN, 60, 80)
-PAUSA_TRA_FOTO = 0.5
+PAUSA_TRA_FOTO = 1.5
 TEMPO_SERVO = 0.8         # Tempo per raggiungere la posizione
 TEMPO_APERTURA = 1.0      # Permanenza a piattaforma aperta
-PAUSA_FOTO = 0.5          # Attesa dopo la foto, prima di scaricare
+PAUSA_FOTO = 1.5          # Attesa dopo la foto, prima di scaricare
 
 # Include scatto Android USB, OCR e salvataggio. Si rinnova a ogni posizione.
 TIMEOUT_ACQUISIZIONE_E_SALVATAGGIO = 170
