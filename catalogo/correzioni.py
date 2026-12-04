@@ -1,6 +1,8 @@
-"""Ricostruzione delle righe corrette direttamente nella scheda Carte."""
+"""Correzioni delle righe e opzioni di completamento dal catalogo."""
 
-from acquisizione.ocr import Riconoscitore, cataloghi_predefiniti, chiave
+from itertools import chain
+
+from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti, chiave
 
 from .schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_VALORE, riga_da_dati
 
@@ -16,6 +18,35 @@ CAMPI_DERIVATI = tuple(campo for campo in COLONNE if campo not in (
 
 def carica_catalogo():
     return Riconoscitore(cataloghi_predefiniti())
+
+
+def opzioni_completamento(catalogo, riga):
+    nome, codice, univoco = (riga.get(campo, "").strip() for campo in CAMPI_RICONOSCIMENTO)
+    if not (nome or codice or univoco):
+        return {}
+    candidati = []
+    if nome:
+        candidati.append(catalogo.nomi.get(chiave(nome), set()))
+    if univoco:
+        candidati.append({int(univoco)} if len(univoco) == 8 and univoco.isascii() and univoco.isdecimal() else set())
+    identita = set.intersection(*candidati) if candidati else None
+    if candidati and not identita:
+        return {}
+    riferimenti = catalogo.stampe.get(chiave(codice), ()) if codice else chain.from_iterable(catalogo.stampe.values())
+    opzioni = {}
+    for carta, stampa in riferimenti:
+        if identita is not None and carta not in identita:
+            continue
+        codice_set = stampa["set_code"].upper()
+        if not (0 < carta < 100_000_000 and CODICE_GREZZO.fullmatch(codice_set)):
+            continue
+        passcode = f"{carta:08d}"
+        opzioni[passcode, codice_set] = dict(zip(CAMPI_RICONOSCIMENTO, (
+            catalogo.carte[carta]["name"], codice_set, passcode,
+        )))
+        if len(opzioni) > 3:
+            return {}
+    return opzioni
 
 
 def correggi(catalogo, prima, dopo):

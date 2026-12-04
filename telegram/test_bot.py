@@ -62,6 +62,128 @@ class TestBot(TestCase):
         self.enterContext(patch("archivio.foto.PROGRESSIVO_SCANSIONI", self.dati / "progressivo.json"))
         self.enterContext(redirect_stderr(io.StringIO()))
 
+    def prepara_pulsanti(self):
+        dati_carte = self.dati / "cardinfo.json"
+        bot.scrivi_json(dati_carte, {"data": [
+            {"id": 12345678, "name": "Kuriboh",
+             "card_sets": [{"set_code": codice} for codice in ("PRV-EN001", "PRV-EN001", "PRV-EN002")]},
+            {"id": 87654321, "name": "Mago Nero",
+             "card_sets": [{"set_code": f"ALT-EN00{i}"} for i in range(1, 5)]},
+        ]})
+        self.enterContext(patch.object(bot, "cataloghi_predefiniti", return_value=[dati_carte]))
+        locale = bot.CatalogoLocale(self.dati / "catalogo.csv")
+        self.enterContext(patch.object(bot, "FILE_CATALOGO", locale.percorso))
+        return locale
+
+    def registra_foto_per_pulsanti(self, locale, identificativo, **campi):
+        nome = f"SCT01_20261202-100000_ND_{identificativo}.jpg"
+        foto = self.dati / "foto" / "SCT01" / nome
+        foto.parent.mkdir(parents=True, exist_ok=True)
+        foto.write_bytes(jpeg_di_prova())
+        locale.registra({"ID scansione": identificativo, "Scatola": "SCT01", "File foto": nome} | campi)
+        return foto
+
+    def test_inoltro_mostra_pulsanti_solo_per_poche_opzioni_distinte(self):
+        locale = self.prepara_pulsanti()
+        casi = (
+            ({"Nome carta": "Kuriboh", "Passcode": "12345678"}, ["PRV-EN001", "PRV-EN002"]),
+            ({"Nome carta": "Mago Nero", "Passcode": "87654321"}, []),
+            ({"Codice set": "PRV-EN001"}, ["Kuriboh · 12345678"]),
+            ({"Nome carta": "Kuriboh", "Passcode": "87654321"}, []),
+            ({}, []),
+        )
+        risposta = Mock(status_code=200)
+        risposta.json.return_value = {"ok": True}
+        with patch.object(bot.requests, "post", return_value=risposta) as invia:
+            for i, (campi, attesi) in enumerate(casi, 1):
+                with self.subTest(campi=campi):
+                    identificativo = f"{i:06d}"
+                    foto = self.registra_foto_per_pulsanti(locale, identificativo, **campi)
+                    bot.accoda_foto(foto.name)
+                    bot.inoltra_foto("99:token-finto", 123)
+                    dati = invia.call_args.kwargs["data"]
+                    tastiera = json.loads(dati.get("reply_markup", "{}")).get("inline_keyboard", [])
+                    self.assertEqual([riga[0]["text"] for riga in tastiera], attesi)
+                    self.assertEqual("Tocca l’opzione" in dati["caption"], bool(attesi))
+                    self.assertTrue(all(len(riga[0]["callback_data"].encode()) <= 64 for riga in tastiera))
+                    self.assertTrue((self.coda / f"{foto.name}.inviata").is_file())
+
+    def test_pulsante_salva_la_scelta_prima_di_rimuovere_solo_il_messaggio_della_foto(self):
+        locale = self.prepara_pulsanti()
+        jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Codice set": "PRV-EN001"})
+        tastiera = bot.tastiera_foto("000001", jpeg.name)["tastiera"]
+        scelta = tastiera["inline_keyboard"][0][0]["callback_data"]
+        _, online = locale.leggi()
+        google = Mock()
+        google.leggi.return_value = bot.COLONNE, online
+
+        def scrivi(numero, aggiornamenti):
+            self.assertEqual(numero, 2)
+            for indice, valore in aggiornamenti.items():
+                online["000001"][indice - 1] = valore
+
+        google.completa.side_effect = scrivi
+        foto = {"chat": {"id": 123, "type": "private"}, "message_id": 81, "date": 100,
+                "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
+                "caption": "Carta da verificare\n\nID scansione · 000001", "reply_markup": tastiera}
+        azioni = [(456, scelta, foto), (123, scelta.replace("PRV-EN001", "PRV-EN002"), foto),
+                  (123, scelta, dict(foto, caption="ID scansione · 000002")), (123, scelta, foto)]
+        chiamate = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            chiamate.append((metodo, payload))
+            if metodo == "getUpdates":
+                if payload["offset"] > len(azioni):
+                    raise KeyboardInterrupt
+                return [{"update_id": i, "callback_query": {"id": str(i), "from": {"id": utente},
+                                                              "data": dato, "message": messaggio}}
+                        for i, (utente, dato, messaggio) in enumerate(azioni, 1)]
+            if metodo == "deleteMessage":
+                self.assertEqual(payload, {"chat_id": 123, "message_id": 81})
+                finale = dict(zip(bot.COLONNE, locale.leggi()[1]["000001"]))
+                self.assertFalse(bot.campi_mancanti(finale))
+                self.assertEqual(locale.leggi()[1], online)
+                self.assertTrue(jpeg.is_file())
+
+        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=101), \
+                patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google):
+            self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
+        google.completa.assert_called_once_with(2, {2: "Kuriboh", 4: "12345678"})
+        self.assertEqual([metodo for metodo, _ in chiamate].count("deleteMessage"), 1)
+        self.assertNotIn("sendMessage", [metodo for metodo, _ in chiamate])
+
+    def test_pulsante_conserva_la_foto_se_il_salvataggio_fallisce_e_gestisce_la_cancellazione(self):
+        locale = self.prepara_pulsanti()
+        jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Nome carta": "Kuriboh", "Passcode": "12345678"})
+        tastiera = bot.tastiera_foto("000001", jpeg.name)["tastiera"]
+        scelta = tastiera["inline_keyboard"][0][0]["callback_data"].partition(":")[2]
+        foto = {"message_id": 20, "date": 100, "photo": [{"file_id": "foto"}],
+                "from": {"id": 99, "is_bot": True}, "caption": "ID scansione · 000001", "reply_markup": tastiera}
+        google = Mock()
+        google.leggi.side_effect = [OSError("Sheets non disponibile"), (bot.COLONNE, {}), (bot.COLONNE, {}),
+                                    (bot.COLONNE, {})]
+        with patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), \
+                patch.object(bot, "api_telegram") as api, patch.object(bot, "time", return_value=101) as ora:
+            clicca = partial(bot.archivia_foto_con_pulsante, "99:token-finto", 123, foto, scelta)
+            self.assertIn("Salvataggio da riprovare", clicca())
+            api.assert_not_called()
+            self.assertEqual(locale.leggi()[1]["000001"][bot.COLONNE.index("Codice set")], "")
+            api.side_effect = [URLError("Telegram non disponibile"), True, True]
+            self.assertIn("Tocca di nuovo", clicca())
+            self.assertEqual(locale.leggi()[1]["000001"][bot.COLONNE.index("Codice set")], "PRV-EN001")
+            self.assertEqual(clicca(), "Carta archiviata.")
+            ora.return_value = 100 + bot.LIMITE_CANCELLAZIONE_TELEGRAM
+            self.assertIn("ha conservato il messaggio", clicca())
+            self.assertEqual(api.call_args.args[1], "editMessageCaption")
+            self.assertEqual(api.call_args.args[2]["reply_markup"], {"inline_keyboard": []})
+            self.assertEqual(locale.leggi()[1]["000001"][bot.COLONNE.index("File foto")], jpeg.name)
+            self.assertTrue(jpeg.is_file())
+            _, righe = locale.leggi()
+            righe["000001"][bot.COLONNE.index("File foto")] = jpeg.name.replace("100000", "100001")
+            locale.scrivi(righe)
+            self.assertIn("non corrisponde più", clicca())
+            self.assertEqual(api.call_count, 3)
+
     def test_rifiuto_di_una_foto_non_blocca_la_successiva(self):
         foto = self.dati / "foto" / "SCT01"
         foto.mkdir(parents=True)

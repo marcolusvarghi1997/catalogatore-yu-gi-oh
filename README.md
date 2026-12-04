@@ -117,6 +117,8 @@ La sequenza bianco–arancione–arancione–nero orienta la piattaforma. Se il 
 
 Per compilare i campi mancanti, rispondi alla foto in Telegram. Se manca un solo campo, scrivi direttamente il valore. Se ne mancano più di uno, usa una riga per ciascun campo che vuoi compilare.
 
+Se il catalogo offre da una a tre opzioni compatibili con i dati già presenti, la foto mostra un pulsante per ogni scelta. Controlla la stampa e tocca l’opzione corretta. Il bot salva i campi mancanti e rimuove il messaggio dalla chat. Per i messaggi oltre il limite di cancellazione di Telegram, aggiorna la didascalia a **Carta archiviata**. Il JPEG resta accessibile con `/fotocarta ID`.
+
 ```text
 nome: Mago Nero
 set: LOB-EN005

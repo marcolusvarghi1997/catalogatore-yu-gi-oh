@@ -3,6 +3,8 @@
 from collections import deque
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
+from functools import lru_cache
+from hashlib import blake2s
 from html import escape
 from io import BytesIO
 import json
@@ -22,6 +24,7 @@ import requests
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from acquisizione.fotocamera_android import fotografa
+from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from archivio.file_locali import DATI, scrivi_atomico
 from archivio.foto import (
@@ -32,6 +35,7 @@ from archivio.stato import (
     blocco_esclusivo, lavori_ocr, registra_evento, scrivi_json,
 )
 
+from catalogo.correzioni import opzioni_completamento
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
 from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
 from catalogo.schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, campi_mancanti
@@ -50,6 +54,7 @@ CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
 INTERVALLO_VALORI = 12 * 60 * 60
 INTERVALLO_NUOVE_CARTE = 60
 DURATA_AGGIORNAMENTI_TELEGRAM = 24 * 60 * 60
+LIMITE_CANCELLAZIONE_TELEGRAM = 48 * 60 * 60
 PARAMETRI_COMANDI = {
     "startscan": "Indica il codice della scatola e il totale.",
     "fotocarta": "Rispondi con l’ID scansione, per esempio 000123 o 123.",
@@ -156,7 +161,38 @@ def configurazione():
     return token, int(chat_id)
 
 
-def invia_foto(token, chat_id, nome, file, didascalia):
+@lru_cache(maxsize=1)
+def catalogo_pulsanti(file_cataloghi):
+    return Riconoscitore([percorso for percorso, _ in file_cataloghi])
+
+
+def opzioni_foto(riga):
+    file_cataloghi = tuple((percorso, percorso.stat().st_mtime_ns) for percorso in cataloghi_predefiniti())
+    return opzioni_completamento(catalogo_pulsanti(file_cataloghi), riga)
+
+
+def impronta_foto(nome):
+    return blake2s(nome.encode("utf-8"), digest_size=5).hexdigest()
+
+
+def tastiera_foto(identificativo, nome):
+    try:
+        _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
+        riga = dict(zip(COLONNE, righe.get(identificativo, ())))
+        mancanti = campi_mancanti(riga)
+        if riga.get("File foto") != nome or not 0 < len(mancanti) < len(CAMPI_RICONOSCIMENTO):
+            return {}
+        impronta = impronta_foto(nome)
+        tasti = [[{"text": limita_testo(" · ".join(dati[campo] for campo in mancanti), 80),
+                   "callback_data": f"archivia:{identificativo}:{passcode}:{codice}:{impronta}"}]
+                 for (passcode, codice), dati in sorted(opzioni_foto(riga).items())]
+        return {"tastiera": {"inline_keyboard": tasti}} if tasti else {}
+    except (OSError, ValueError, KeyError) as errore:
+        registra_problema("Opzioni di catalogazione temporaneamente non disponibili", errore)
+        return {}
+
+
+def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None):
     grande = file.seek(0, 2) > 10_000_000
     file.seek(0)
     if not grande:
@@ -167,18 +203,21 @@ def invia_foto(token, chat_id, nome, file, didascalia):
             pass
         file.seek(0)
     metodo, campo = ("sendDocument", "document") if grande else ("sendPhoto", "photo")
+    dati = {"chat_id": chat_id, "caption": didascalia, "parse_mode": "HTML"}
+    if tastiera:
+        dati["reply_markup"] = json.dumps(tastiera, ensure_ascii=False)
     return requests.post(
         f"https://api.telegram.org/bot{token}/{metodo}",
-        data={"chat_id": chat_id, "caption": didascalia, "parse_mode": "HTML"},
+        data=dati,
         files={campo: (nome, file, "image/jpeg")}, timeout=15,
     )
 
 
-def invia_anteprima_archiviata(token, chat_id, nome, file, didascalia):
+def invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni):
     with Image.open(file) as foto, BytesIO() as anteprima:
         ImageOps.exif_transpose(foto).convert("RGB").save(anteprima, format="JPEG", quality=90)
         anteprima.seek(0)
-        return invia_foto(token, chat_id, nome, anteprima, didascalia)
+        return invia_foto(token, chat_id, nome, anteprima, didascalia, **opzioni)
 
 
 def invia_foto_carta(token, chat_id, identificativo):
@@ -189,9 +228,11 @@ def invia_foto_carta(token, chat_id, identificativo):
         return messaggio("Foto carta", str(errore), "Usa /fotocarta seguito dall’ID scansione.")
     if foto is None:
         return messaggio("Foto carta", f"Nessun JPEG trovato per l’ID {identificativo}.")
-    didascalia = messaggio("Foto carta", f"ID scansione · {identificativo}", limite=1024)
+    opzioni = tastiera_foto(identificativo, foto.name)
+    didascalia = messaggio("Foto carta", f"ID scansione · {identificativo}",
+                           "Tocca l’opzione corretta per archiviare la carta." if opzioni else "", limite=1024)
     with foto.open("rb") as file:
-        risposta = invia_anteprima_archiviata(token, chat_id, foto.name, file, didascalia)
+        risposta = invia_anteprima_archiviata(token, chat_id, foto.name, file, didascalia, **opzioni)
     risposta.raise_for_status()
     if not risposta.json().get("ok"):
         raise OSError("Telegram ha rifiutato la foto.")
@@ -229,12 +270,14 @@ def inoltra_foto(token, chat_id):
         titolo = {"RETRO": "Carta capovolta", "ND": "Carta da verificare"}.get(esito, "Carta dopo lo sblocco IR")
         if esito == "ND" and not motivo:
             motivo = "Dati di riconoscimento incompleti."
+        opzioni = tastiera_foto(identificativo, nome) if esito == "ND" else {}
         didascalia = messaggio(titolo, f"Scatola · {scatola}\nID scansione · {identificativo}",
+                               "Tocca l’opzione corretta per archiviare la carta." if opzioni else "",
                                ISTRUZIONI_CORREZIONE if esito in {"ND", "RETRO"} else "",
-                               limita_testo(motivo, 760), limite=1024)
+                               motivo, limite=1024)
         try:
             with foto.open("rb") as file:
-                risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia)
+                risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni)
         except requests.RequestException:
             raise
         except OSError as errore:
@@ -476,6 +519,59 @@ def completa_foto(identificativo, testo):
     destinazione = "Salvato nel CSV e in Google Sheets." if online else "Salvato nel CSV. Usa /sincronizza per pubblicarlo."
     return messaggio("Carta aggiornata", f"ID scansione · {identificativo}",
                      "\n".join(f"{campo} · {valore}" for campo, valore in campi.items()), destinazione)
+
+
+def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
+    identificativo, _, resto = scelta.partition(":")
+    passcode, _, resto = resto.partition(":")
+    codice, _, impronta = resto.partition(":")
+    if (id_foto_risposta({"reply_to_message": foto}, token) != identificativo
+            or not re.fullmatch(r"[0-9]{8}", passcode) or not CODICE_GREZZO.fullmatch(codice)
+            or not re.fullmatch(r"[0-9a-f]{10}", impronta)
+            or not any(pulsante.get("callback_data") == f"archivia:{scelta}"
+                       for riga in foto.get("reply_markup", {}).get("inline_keyboard", ()) for pulsante in riga)):
+        return "Opzione non disponibile per questa foto."
+
+    def campi(riga):
+        if impronta_foto(riga.get("File foto", "")) != impronta:
+            raise ValueError("Questa foto non corrisponde più alla scansione nel catalogo.")
+        opzione = opzioni_foto(riga).get((passcode, codice))
+        if opzione is None:
+            raise ValueError("Questa opzione non è più compatibile con la carta. Controlla il catalogo.")
+        return {campo: opzione[campo] for campo in campi_mancanti(riga)}
+
+    try:
+        catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
+        catalogo.completa(identificativo, campi)
+    except ValueError as errore:
+        return str(errore)
+    except Exception as errore:
+        registra_problema("Catalogazione tramite pulsante interrotta", errore)
+        return "Salvataggio da riprovare. La foto è ancora in chat."
+
+    destinazione = {"chat_id": chat_id, "message_id": foto["message_id"]}
+    try:
+        if not foto.get("date") or time() - foto["date"] < LIMITE_CANCELLAZIONE_TELEGRAM:
+            try:
+                api_telegram(token, "deleteMessage", destinazione)
+                return "Carta archiviata."
+            except HTTPError as errore:
+                if errore.code != 400:
+                    raise
+                with errore:
+                    dettaglio = json.load(errore).get("description", "").lower()
+                if "message to delete not found" in dettaglio:
+                    return "Carta archiviata."
+                if "message can't be deleted" not in dettaglio:
+                    raise
+        api_telegram(token, "editMessageCaption", dict(
+            destinazione, caption=f"Carta archiviata\n\nID scansione · {identificativo}\nCodice set · {codice}",
+            reply_markup={"inline_keyboard": []},
+        ))
+        return "Carta archiviata. Telegram ha conservato il messaggio."
+    except (OSError, ValueError) as errore:
+        registra_problema("Rimozione della foto archiviata rinviata", errore)
+        return "Carta salvata. Tocca di nuovo per rimuovere la foto dalla chat."
 
 
 def testo_errore(riga):
@@ -1177,6 +1273,12 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             return
         azione, _, voce = callback.get("data", "").partition(":")
         id_messaggio = origine["message_id"]
+        if azione == "archivia":
+            esito = archivia_foto_con_pulsante(token, chat_id, origine, voce)
+            with suppress(OSError, ValueError):
+                api_telegram(token, "answerCallbackQuery", {"callback_query_id": callback["id"],
+                                                            "text": limita_testo(esito, 200)})
+            return
         try:
             api_telegram(token, "answerCallbackQuery", {"callback_query_id": callback["id"]})
         except (OSError, ValueError):
