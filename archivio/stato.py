@@ -11,6 +11,7 @@ from .file_locali import DATI, scrivi_atomico
 
 FILE_STATO = DATI / "stato_scanner.json"
 FILE_ERRORI = DATI / "errori_scanner.jsonl"
+FILE_LOG = DATI / "catalogatore.log"
 BLOCCO_SCANNER = DATI / "scanner.lock"
 BLOCCO_OCR = DATI / "ocr.lock"
 RICHIESTA_ARRESTO = DATI / "arresto_scanner.txt"
@@ -85,6 +86,15 @@ def scrivi_json(percorso, dati):
 def pubblica_stato(stato, percorso=FILE_STATO):
     dati = dict(stato, aggiornato=datetime.now().astimezone().isoformat(timespec="seconds"))
     scrivi_json(percorso, dati)
+
+
+def registra_evento(fase, messaggio, percorso=None):
+    percorso = FILE_LOG if percorso is None else percorso
+    data = datetime.now().astimezone().isoformat(timespec="seconds")
+    dettaglio = " ".join(str(messaggio).splitlines())
+    percorso.parent.mkdir(parents=True, exist_ok=True)
+    with percorso.open("a", encoding="utf-8") as file:
+        file.write(f"{data} [{fase}] {dettaglio}\n")
 
 
 def registra_errore(fase, messaggio, percorso=FILE_ERRORI):

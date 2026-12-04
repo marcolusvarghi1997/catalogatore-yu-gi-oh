@@ -57,6 +57,17 @@ class RetroTest(unittest.TestCase):
             angolo = foto.crop((570, 830, 840, 990))
         self.assertFalse(retro.is_retro_tcg(angolo))
 
+    def test_piattaforma_vuota_usa_il_riferimento_precedente_anche_se_ruotata(self):
+        foto = Image.new("RGB", (100, 100), "#dc3510")
+        foto.paste("#202020", (18, 30, 82, 45))
+        vecchio = self.riferimento.with_name("piattaforma-vuota.png")
+        foto.crop((18, 18, 82, 82)).resize((32, 32)).save(vecchio)
+        retro.riferimento_piattaforma.cache_clear()
+        self.addCleanup(retro.riferimento_piattaforma.cache_clear)
+        with patch.object(retro, "RIFERIMENTO_PIATTAFORMA", vecchio.with_name("piattaforma-vuota-android.png")):
+            self.assertTrue(retro.piattaforma_vuota(foto.rotate(90)))
+            self.assertFalse(retro.piattaforma_vuota(Image.new("RGB", foto.size, "white")))
+
     def test_riferimento_con_un_solo_descrittore_lascia_proseguire_l_ocr(self):
         riferimento = ([None], np.zeros((1, 128), dtype=np.float32), (100, 100))
         osservati = ([None] * 4, np.ones((4, 128), dtype=np.float32), (100, 100))

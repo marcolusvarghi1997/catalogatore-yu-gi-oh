@@ -59,7 +59,7 @@ class RiconoscimentoTest(TestCase):
 
         lettore.ocr = Mock(return_value=([(basso, "Kuriboh", .99), (alto, "12345678", .94)], None))
         lettura = lettore.leggi_fotogramma(foto, 60, orientata=True)
-        self.assertEqual((lettura["rotazione"], lettura["titoli"]), (0, [("12345678", .94)]))
+        self.assertEqual((lettura["rotazione"], lettura["titoli"]), (180, [("Kuriboh", .99)]))
         lettore.ocr.assert_called_once()
 
     def test_ocr_a_tasselli_conserva_pixel_e_coordinate_del_fotogramma(self):
@@ -78,6 +78,19 @@ class RiconoscimentoTest(TestCase):
         self.assertEqual(lettura["fondo"], [("01234567", .92)])
         self.assertAlmostEqual(lettura["coordinate"][0][2], (1536 + 1090) / 3200)
         self.assertIn((descrizione, .90), lettura["descrizione"])
+
+    def test_rilettura_ruota_i_pixel_se_il_contrasto_rivela_il_fronte_capovolto(self):
+        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore.leggi_fotogramma = Mock(side_effect=[{"rotazione": 180}, {"rotazione": 0}])
+        foto = Image.new("RGB", (100, 150), "black")
+        foto.paste("white", (0, 0, 100, 50))
+
+        lettura = lettore.rileggi_fotogramma(foto, 60, 0)
+
+        self.assertEqual(lettura["rotazione"], 180)
+        prima, seconda = [c.args[0] for c in lettore.leggi_fotogramma.call_args_list]
+        self.assertEqual(seconda.getpixel((0, 0)), prima.getpixel((99, 149)))
+        self.assertNotEqual(seconda.getpixel((0, 0)), prima.getpixel((0, 0)))
 
     def test_descrizione_bilingue_aiuta_a_identificare_senza_assegnare_la_stampa(self):
         inglese = ("When your opponent activates a monster effect,",
@@ -157,14 +170,12 @@ class RiconoscimentoTest(TestCase):
                          ("Kuriboh", "PROVA-EN001", "12345678"))
         self.assertEqual(dati["Confidenza passcode OCR"], .94)
 
-    def test_prefisso_stampa_utilizzato_solo_se_univoco_e_identita_confermata(self):
+    def test_stampa_simile_accetta_un_errore_ocr_senza_inventare_un_altra_stampa(self):
         lettore = Riconoscitore.__new__(Riconoscitore)
-        stampa = {"set_code": "MAGO-EN001"}
-        lettura = [("MAGO-LNGON", .80)]
-        self.assertEqual(lettore._stampa_probabile({"card_sets": [stampa]}, lettura, True), [stampa])
-        self.assertEqual(lettore._stampa_probabile({"card_sets": [stampa]}, lettura, False), [])
-        due_stampe = {"card_sets": [stampa, {"set_code": "MAGO-EN002"}]}
-        self.assertEqual(lettore._stampa_probabile(due_stampe, lettura, True), [])
+        stampa = {"set_code": "DUNE-EN038"}
+        carta = {"card_sets": [stampa]}
+        self.assertEqual(lettore._stampa_probabile(carta, [("DUNE-ENO38", .95)]), [stampa])
+        self.assertEqual(lettore._stampa_probabile(carta, [("DUNE-ENSP1", .99)]), [])
 
     def test_non_stima_una_stampa_se_il_codice_esatto_indica_un_altra_carta(self):
         lettore = Riconoscitore.__new__(Riconoscitore)

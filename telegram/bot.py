@@ -13,7 +13,7 @@ from secrets import token_hex
 from shutil import copyfile
 import sys
 from threading import Thread
-from time import monotonic, sleep, time
+from time import monotonic, sleep, time, time_ns
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -29,7 +29,7 @@ from archivio.foto import (
 )
 from archivio.stato import (
     BLOCCO_SCANNER, COUNT_FILE, FILE_ERRORI, FILE_STATO, PENDENTE, RICHIESTA_ARRESTO,
-    blocco_esclusivo, lavori_ocr, scrivi_json,
+    blocco_esclusivo, lavori_ocr, registra_evento, scrivi_json,
 )
 
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
@@ -46,6 +46,7 @@ from telegram.menu import CATEGORIE, COMANDI, categoria_comando, tastiera
 CURSORE = DATI / "telegram_cursore.json"
 CONFIG = DATI / "telegram.json"
 BLOCCO_BOT = DATI / "telegram.lock"
+CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
 INTERVALLO_VALORI = 12 * 60 * 60
 INTERVALLO_NUOVE_CARTE = 60
 DURATA_AGGIORNAMENTI_TELEGRAM = 24 * 60 * 60
@@ -61,6 +62,14 @@ ISTRUZIONI_CORREZIONE = (
     "Rispondi alla foto con il valore se manca un solo campo. Se ne mancano più di uno, "
     "usa una riga per campo, per esempio:\nnome: Mago Nero\nset: LOB-EN005\nid: 46986414"
 )
+MOTIVI_FINE = {
+    "totale_raggiunto": ("Scansione completata", "Totale previsto raggiunto."),
+    "timeout_carta": ("Scansione terminata per timeout",
+                      f"Nessun’altra carta rilevata entro {protocollo.TIMEOUT} s."),
+    "arresto_richiesto": ("Scansione fermata", "Arresto richiesto."),
+    "arresto_terminale": ("Scansione fermata", "Arresto da terminale."),
+    "errore": ("Scansione interrotta", "Errore durante la scansione."),
+}
 
 
 def leggi_json(percorso):
@@ -256,6 +265,8 @@ def formatta_stato(stato, riepilogo=False, componenti=""):
     fase = stato.get("fase")
     if riepilogo and fase is None:
         return messaggio(titolo, "Nessuna sessione di scansione registrata.")
+    _, causa = MOTIVI_FINE.get(stato.get("motivo_fine"), ("", ""))
+    fine = f"Motivo fine · {causa}" if causa else ""
     errore = ""
     if stato.get("ultimo_errore"):
         data_errore = ""
@@ -263,7 +274,7 @@ def formatta_stato(stato, riepilogo=False, componenti=""):
             data_errore = datetime.fromisoformat(stato["aggiornato"]).strftime(" · %d/%m/%Y %H:%M:%S")
         errore = f"Ultimo errore registrato{data_errore}\n{stato['ultimo_errore']}"
     if not riepilogo and fase in {None, "fermo", "errore"}:
-        return messaggio(titolo, "Nessuna scansione attiva.", componenti, errore)
+        return messaggio(titolo, "Nessuna scansione attiva.", fine, componenti, errore)
     if not riepilogo:
         aggiornato = datetime.fromisoformat(stato["aggiornato"])
         if datetime.now().astimezone() - aggiornato > timedelta(seconds=45):
@@ -288,7 +299,7 @@ def formatta_stato(stato, riepilogo=False, componenti=""):
             restanti = max(0, totale - carte)
             righe.append(f"Tempo rimanente stimato · {timedelta(seconds=round(restanti * secondi / carte_sessione))}")
     ultima = f"Ultima carta\n{stato['ultima_carta']}" if stato.get("ultima_carta") else ""
-    return messaggio(titolo, contesto, "\n".join(righe), ultima, componenti, errore)
+    return messaggio(titolo, contesto, "\n".join(righe), fine, ultima, componenti, errore)
 
 
 def stato_corrente(recupero=None):
@@ -549,6 +560,18 @@ def esegui_aggiornamento_prezzi(invio, preventivi):
         invio.send((preventivi, risultato, dettaglio))
 
 
+def accoda_fine_scansione(testo):
+    richiesta = CODA_FINE_SCANSIONI / f"{time_ns()}-{token_hex(4)}.json"
+    scrivi_json(richiesta, {"testo": testo})
+
+
+def inoltra_fine_scansioni(invia):
+    richiesta = min(CODA_FINE_SCANSIONI.glob("*.json"), default=None)
+    if richiesta is not None:
+        invia(leggi_json(richiesta)["testo"])
+        richiesta.unlink()
+
+
 def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
     from ciclo_scansione import avvia_scansione
     from telegram.calibrazione import seleziona_area
@@ -575,29 +598,37 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
                                   f"IR occupato. Lo scanner tenta di liberarlo, fino a {protocollo.RECUPERO_MAX} tentativi."))
 
     with invio:
+        precedente = None
+        errore = None
         try:
             precedente = leggi_json(FILE_STATO).get("sessione")
             avvia_scansione(scatola, totale=totale, arresto_richiesto=arresto.is_set,
                             pronto=pronto, avviso_recupero=recupero, seleziona_crop=ritaglio,
                             conserva_calibrazione=conserva)
+        except Exception as eccezione:
+            errore = str(eccezione)
+            registra_problema("Sessione avviata da Telegram terminata con errore", eccezione)
+        try:
             stato = leggi_json(FILE_STATO)
-            if stato.get("sessione") != precedente and stato.get("motivo_fine") == "totale_raggiunto":
-                invio.send(messaggio("Scansione completata",
-                                     f"Scatola · {scatola}\nCarte scaricate · {stato['carte']}/{totale}"))
-            elif stato.get("sessione") != precedente and stato.get("motivo_fine") == "timeout_carta":
-                invio.send(messaggio("Scansione terminata per timeout",
-                                     f"Scatola · {scatola}\nCarte scaricate · {stato['carte']}",
-                                     f"Nessun’altra carta rilevata entro {protocollo.TIMEOUT} s."))
-            elif arresto.is_set():
-                invio.send(messaggio("Scansione fermata", f"Scatola · {scatola}"))
-        except Exception as errore:
-            registra_problema("Sessione avviata da Telegram terminata con errore", errore)
-            if arresto.is_set():
-                invio.send(messaggio("Scansione fermata", f"Scatola · {scatola}"))
-            elif isinstance(errore, TimeoutError) or "TIMEOUT" in str(errore).upper():
-                invio.send(messaggio("Scansione terminata per timeout", f"Scatola · {scatola}"))
-            else:
-                invio.send(messaggio("Scansione interrotta", str(errore)))
+        except (OSError, ValueError):
+            stato = {}
+        if stato.get("sessione") == precedente or stato.get("scatola", scatola) != scatola:
+            stato = {}
+        motivo = stato.get("motivo_fine") or ("errore" if errore is not None else "arresto_richiesto")
+        titolo, causa = MOTIVI_FINE.get(motivo, MOTIVI_FINE["errore"])
+        fine = datetime.fromisoformat(stato["aggiornato"]) if stato.get("aggiornato") else datetime.now().astimezone()
+        riepilogo = [f"Scatola · {scatola}", f"Fine · {fine:%d/%m/%Y %H:%M:%S}"]
+        if "carte" in stato:
+            progresso = f"{stato['carte']}/{totale}" if totale else str(stato["carte"])
+            riepilogo.append(f"Carte scaricate · {progresso}")
+        if stato.get("coda_ocr"):
+            riepilogo.append(f"Carte in coda OCR alla fine · {stato['coda_ocr']}")
+        testo = messaggio(titolo, "\n".join(riepilogo), stato.get("ultimo_errore") or errore or causa)
+        try:
+            accoda_fine_scansione(testo)
+        except OSError as eccezione:
+            registra_problema("Salvataggio dell’avviso di fine scansione non riuscito", eccezione)
+            invio.send(testo)
 
 
 class ControlloScansione:
@@ -817,6 +848,14 @@ class ControlloScansione:
                 processo.join()
                 if processo.exitcode:
                     registra_problema("Processo di acquisizione terminato", processo.exitcode)
+                    testo = messaggio("Scansione interrotta", f"Scatola · {scatola}",
+                                     f"Il processo di acquisizione è terminato con codice {processo.exitcode}.")
+                    try:
+                        accoda_fine_scansione(testo)
+                    except OSError:
+                        self.avvisi.append(testo)
+                    with suppress(OSError):
+                        registra_evento("fine scansione", f"{scatola} · processo terminato ({processo.exitcode})")
                 processo.close()
 
 
@@ -1172,6 +1211,10 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         while True:
             verifica_ocr()
             scansione.verifica_aggiornamento()
+            try:
+                inoltra_fine_scansioni(invia)
+            except (OSError, ValueError, KeyError) as errore:
+                registra_problema("Avviso di fine scansione in attesa, riprovo", errore)
             try:
                 lavoro_catalogo = scansione.lavoro_catalogo
                 if not RESET_IN_CORSO.exists() and (lavoro_catalogo is None or not lavoro_catalogo.is_alive()):

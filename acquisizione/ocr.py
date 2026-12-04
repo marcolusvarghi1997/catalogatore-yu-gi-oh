@@ -18,7 +18,7 @@ from archivio.file_locali import DATI
 from .orientamento import ruota_foto
 
 CARATTERI_SIMILI = str.maketrans({"I": "1", "L": "1", "O": "0", "S": "5", "Z": "2", "B": "8"})
-CODICE_OCR = re.compile(r"\b[A-Z0-9]{2,9}-[A-Z]{0,3}[0-9OILSZB]{2,4}\b")
+CODICE_OCR = re.compile(r"\b[A-Z0-9]{2,9}-(?:[A-Z]{0,3}[0-9OILSZB]{2,4}|[A-Z]{2}SP[0-9]{1,2})\b")
 CODICE_GREZZO = re.compile(r"\b[A-Z0-9]{2,9}-[A-Z0-9]{2,7}\b")
 STATS_OCR = re.compile(r"\b(ATK|DEF)\s*[/.:]?\s*(\d{1,5}|[?∞])(?!\d)", re.IGNORECASE)
 EDIZIONI = {
@@ -99,6 +99,26 @@ class Riconoscitore:
                     chiave_set = chiave(stampa["set_code"])
                     self.stampe[chiave_set].append((identita, stampa))
 
+    def orientamento_ocr(self, righe):
+        titoli, fondi, stampe = {}, {}, {}
+        for testo, score, _, y in righe:
+            if score < .73:
+                continue
+            valore = chiave(testo)
+            if (y < .34 or y > .66) and len(valore) >= 3 and valore in self.nomi:
+                titoli[y > .5] = max(score, titoli.get(y > .5, 0))
+            if abs(y - .5) > .05 and (
+                    PASSCODE_OCR.search(testo.upper()) or "KAZUKITAKAHASHI" in valore or STATS_OCR.search(testo)):
+                fondi[y < .5] = max(score, fondi.get(y < .5, 0))
+            codice = re.sub(r"\s*[-–—]\s*", "-", testo.upper())
+            if abs(y - .5) > .08 and (valore in self.stampe or (
+                    score >= .85 and CODICE_OCR.fullmatch(codice) and any(c.isdigit() for c in codice))):
+                stampe[y < .5] = max(score, stampe.get(y < .5, 0))
+        diretto, inverso = (sum(segnale.get(lato, 0) * peso
+                               for segnale, peso in ((titoli, 2), (fondi, 1.5), (stampe, 1)))
+                            for lato in (False, True))
+        return inverso > diretto if abs(inverso - diretto) >= .65 else None
+
     def leggi_fotogramma(self, immagine, angolo, *, orientata=False):
         import numpy as np
 
@@ -126,38 +146,19 @@ class Riconoscitore:
                            for presente, _, px, py in uniche):
                     uniche.append(riga)
 
-            nome = codice = None
-            for testo, score, _, y in uniche:
-                if score < MINIMO_CODICE_SET:
-                    break
-                valore = chiave(testo)
-                if nome is None and len(valore) >= 3 and valore in self.nomi:
-                    nome = y
-                stampato = re.sub(r"\s*[-–—]\s*", "-", testo.upper())
-                if codice is None and (valore in self.stampe or PASSCODE_OCR.search(stampato)
-                                       or any(any(c.isdigit() for c in set_letto)
-                                              for set_letto in CODICE_OCR.findall(stampato))):
-                    codice = y
-
-            if orientata:
+            capovolta = self.orientamento_ocr(uniche)
+            if capovolta is None and orientata:
                 capovolta = False
-            elif nome is not None and codice is not None and abs(codice - nome) > .05:
-                capovolta = nome > codice
-            elif nome is not None and abs(nome - .5) > .08:
-                capovolta = nome > .5
-            elif codice is not None and abs(codice - .5) > .04:
-                capovolta = codice < .5
-            else:
-                capovolta = None
             if capovolta:
                 uniche = [(testo, score, 1 - x, 1 - y) for testo, score, x, y in uniche]
             rotazione = None if capovolta is None else (gradi + 180 * capovolta) % 360
             return {"angolo": angolo, "zona": "foto intera", "rotazione": rotazione,
                     "righe": [(testo, score) for testo, score, _, _ in uniche],
                     "titoli": [(testo, score) for testo, score, _, y in uniche if y < .42],
-                    "fondo": [(testo, score) for testo, score, _, y in uniche if y >= .64],
+                    "fondo": [(testo, score) for testo, score, _, y in uniche
+                              if y >= .64 or (y >= .58 and PASSCODE_OCR.search(testo.upper()))],
                     "descrizione": [(testo, score) for testo, score, _, y in uniche
-                                    if rotazione is None or y >= .58],
+                                    if rotazione is None or y >= .50],
                     "coordinate": [[testo, x, y] for testo, _, x, y in uniche]}
 
         gradi = 90 if not orientata and immagine.width > immagine.height else 0
@@ -168,6 +169,29 @@ class Riconoscitore:
             if altra["rotazione"] is not None or len(altra["righe"]) > len(lettura["righe"]):
                 return altra
         return lettura
+
+    def rileggi_fotogramma(self, immagine, angolo, rotazione):
+        import cv2
+        import numpy as np
+
+        gradi = rotazione if rotazione is not None else (90 if immagine.width > immagine.height else 0)
+        foto = ruota_foto(immagine, gradi)
+        scala = LATO_OCR / max(foto.size)
+        if scala < 1:
+            foto = foto.resize(tuple(round(lato * scala) for lato in foto.size), Image.Resampling.LANCZOS)
+        luminanza = np.asarray(foto.convert("L"))
+        contrasto = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(luminanza)
+        foto_contrastata = Image.fromarray(contrasto).convert("RGB")
+        lettura = self.leggi_fotogramma(foto_contrastata, angolo, orientata=rotazione is not None)
+        correzione = lettura["rotazione"]
+        if correzione:
+            # Il classificatore può orientare le righe senza decifrare correttamente i caratteri.
+            altra = self.leggi_fotogramma(ruota_foto(foto_contrastata, correzione), angolo, orientata=True)
+            if altra["rotazione"] == 0:
+                lettura = dict(altra, rotazione=correzione)
+        if lettura["rotazione"] is not None:
+            lettura["rotazione"] = (gradi + lettura["rotazione"]) % 360
+        return dict(lettura, zona="rilettura con contrasto locale")
 
     def riconosci(self, letture):
         righe = [riga for lettura in letture for riga in lettura["righe"]]
@@ -182,23 +206,30 @@ class Riconoscitore:
                 ensure_ascii=False, separators=(",", ":")),
         }
         try:
-            return self.abbina(righe, stampati, titoli, descrizioni=descrizioni) | traccia
+            return self.abbina(righe, stampati, titoli, descrizioni=descrizioni, fondo=fondo) | traccia
         except ValueError as errore:
             raise OCRDaVerificare(str(errore), letture, stampati | traccia) from errore
 
-    def abbina(self, righe, stampati, titoli, *, descrizioni=()):
+    def abbina(self, righe, stampati, titoli, *, descrizioni=(), fondo=()):
         codici, passcode, nomi = {}, {}, {}
         codice_stampato = chiave(stampati["Codice set OCR"])
         if codice_stampato in self.stampe:
             codici[codice_stampato] = stampati["Confidenza codice set OCR"]
         if stampati["Passcode OCR"] and (identita := int(stampati["Passcode OCR"])) in self.carte:
             passcode[identita] = stampati["Confidenza passcode OCR"]
+        for testo, confidenza in fondo:
+            if confidenza >= .80:
+                for codice in PASSCODE_OCR.findall(testo.upper()):
+                    identita = int(codice)
+                    if identita in self.carte:
+                        passcode[identita] = max(passcode.get(identita, 0), confidenza)
         for testo, confidenza in righe:
             if confidenza < 0.70:
                 continue
-            valore = chiave(testo)
-            if valore in self.stampe:
-                codici[valore] = max(codici.get(valore, 0), confidenza)
+            stampato = re.sub(r"\s*[-–—]\s*", "-", testo.upper())
+            for valore in {chiave(testo), *(chiave(codice) for codice in CODICE_GREZZO.findall(stampato))}:
+                if valore in self.stampe:
+                    codici[valore] = max(codici.get(valore, 0), confidenza)
         for testo, confidenza in titoli:
             valore = chiave(testo)
             if confidenza >= .70 and len(valore) >= 3 and valore in self.nomi:
@@ -241,8 +272,7 @@ class Riconoscitore:
         codice_scelto, _ = statistica_ocr(set_letti)
         stampe = [stampa for candidato, stampa in self.stampe.get(codice_scelto, ()) if candidato == identita]
         if not codici:
-            identita_forte = max(passcode.get(identita, 0), nomi.get(identita, 0)) >= .90
-            stampe = self._stampa_probabile(carta, righe, identita_forte)
+            stampe = self._stampa_probabile(carta, righe)
             if stampe:
                 fonte += " (stampa stimata)"
         dati_catalogo = self.dati_catalogo(identita, stampe)
@@ -251,8 +281,6 @@ class Riconoscitore:
         if not codice_letto[0]:
             codice_letto = evidenza(righe, lambda testo: bool(codice_set)
                                     and somiglianza_stampa(codice_set, testo) >= 0.88, minimo=MINIMO_CODICE_SET)
-        if not codice_letto[0] and codice_set:
-            codice_letto = evidenza(righe, lambda testo: stesso_prefisso(codice_set, testo), minimo=MINIMO_CODICE_SET)
         statistiche = defaultdict(list)
         for testo, score in righe:
             if score >= 0.75:
@@ -328,9 +356,9 @@ class Riconoscitore:
         identita, _ = statistica_ocr((carta, numero) for carta, (numero, _) in migliori.items())
         return (identita, migliori[identita][1]) if identita != "" else ("", "")
 
-    def _stampa_probabile(self, carta, righe, consenti_prefisso):
-        osservati = [(testo, confidenza) for testo, confidenza in righe
-                     if confidenza >= MINIMO_CODICE_SET and CODICE_OCR.fullmatch(testo.strip().upper())]
+    def _stampa_probabile(self, carta, righe):
+        osservati = [(codice, confidenza) for testo, confidenza in righe if confidenza >= MINIMO_CODICE_SET
+                     for codice in CODICE_GREZZO.findall(re.sub(r"\s*[-–—]\s*", "-", testo.upper()))]
         punteggi = {}
         for stampa in carta.get("card_sets", []):
             codice = chiave(stampa["set_code"])
@@ -339,13 +367,6 @@ class Riconoscitore:
         migliore, _ = statistica_ocr((codice, score) for codice, score in punteggi.items() if score)
         if migliore:
             return [stampa for stampa in carta["card_sets"] if chiave(stampa["set_code"]) == migliore]
-        if consenti_prefisso:
-            letti = [testo for testo, confidenza in righe
-                     if confidenza >= MINIMO_CODICE_SET and CODICE_GREZZO.fullmatch(testo.upper())]
-            candidate = [stampa for stampa in carta.get("card_sets", [])
-                         if any(stesso_prefisso(stampa["set_code"], testo) for testo in letti)]
-            if univoco(candidate, "set_code"):
-                return candidate
         return []
 
     def _nome_probabile(self, righe):
@@ -417,17 +438,11 @@ def statistica_ocr(letture):
 
 
 def somiglianza_stampa(codice, testo):
-    if not CODICE_OCR.fullmatch(testo.strip().upper()):
+    if not CODICE_GREZZO.fullmatch(testo.strip().upper()):
         return 0
     atteso = chiave(codice).translate(CARATTERI_SIMILI)
     letto = chiave(testo).translate(CARATTERI_SIMILI)
     return SequenceMatcher(None, atteso, letto).ratio() if len(atteso) == len(letto) else 0
-
-
-def stesso_prefisso(codice, testo):
-    prefisso, separatore, suffisso = testo.strip().upper().partition("-")
-    atteso, _, finale = codice.upper().partition("-")
-    return bool(separatore and prefisso == atteso and len(suffisso) == len(finale) and suffisso.isalnum())
 
 
 def univoco(stampe, campo):

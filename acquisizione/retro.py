@@ -15,7 +15,10 @@ RIFERIMENTO_PIATTAFORMA = RADICE / "risorse" / "piattaforma-vuota-android.png"
 
 @lru_cache(maxsize=1)
 def riferimento_piattaforma():
-    with Image.open(RIFERIMENTO_PIATTAFORMA) as immagine:
+    percorso = RIFERIMENTO_PIATTAFORMA
+    if not percorso.is_file():
+        percorso = percorso.with_name("piattaforma-vuota.png")
+    with Image.open(percorso) as immagine:
         return immagine.convert("RGB")
 
 
@@ -28,9 +31,9 @@ def piattaforma_vuota(ritaglio):
     centro = ritaglio.crop((int(larghezza * .18), int(altezza * .18),
                            int(larghezza * .82), int(altezza * .82)))
     miniatura = centro.resize((32, 32), Image.Resampling.BOX).convert("RGB")
-    scarto = ImageStat.Stat(ImageChops.difference(miniatura, riferimento))
     # shortcut: riferimento a 60° di questa piattaforma, aggiornarlo se cambia l'inquadratura.
-    return sum(scarto.mean) / 3 < 26
+    return any(sum(ImageStat.Stat(ImageChops.difference(miniatura.rotate(gradi), riferimento)).mean) / 3 < 34
+               for gradi in (0, 90, 180, 270))
 
 
 def punti_visivi(immagine):

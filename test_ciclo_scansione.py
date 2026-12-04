@@ -43,6 +43,19 @@ class ArrestoScansioneTest(unittest.TestCase):
             ciclo.Sessione("BOX7A", 1).lcd()
         registra.assert_called_once()
 
+    def test_fine_scansione_salva_motivo_e_scrive_un_log_con_i_secondi(self):
+        dati = Path(self.enterContext(TemporaryDirectory()))
+        sessione = ciclo.Sessione("BOX7A", None)
+        from archivio.stato import registra_evento
+
+        with patch.object(ciclo, "pubblica_stato") as pubblica, \
+                patch.object(ciclo, "registra_evento", wraps=lambda fase, testo: registra_evento(fase, testo, dati / "log")):
+            sessione.concludi("timeout_carta")
+            self.assertEqual(pubblica.call_args.args[0]["motivo_fine"], "timeout_carta")
+        testo = (dati / "log").read_text(encoding="utf-8")
+        self.assertRegex(testo, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} \[fine scansione\]")
+        self.assertIn("timeout_carta", testo)
+
     def test_se_un_controllo_di_avvio_fallisce_non_inizia_alcuna_carta(self):
         sessione = Mock()
         sessione.dati = {"scatola": "SCT01", "totale_previsto": None}

@@ -1,5 +1,6 @@
 """Conserva i fotogrammi in attesa e cataloga le carte nell’ordine di acquisizione."""
 
+from contextlib import suppress
 from datetime import datetime
 from io import BytesIO
 import json
@@ -13,16 +14,14 @@ from acquisizione.elaborazione import riconosci_carta
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from archivio.file_locali import riprova_permesso
 from archivio.foto import MOTIVO_FOTO_RECUPERO, salva_foto
-from archivio.stato import scrivi_json
+from archivio.stato import registra_evento, scrivi_json
 from catalogo.schema import da_verificare
 
 
 def foto_archivio(jpeg, area, rotazione_ocr):
     with Image.open(BytesIO(jpeg)) as originale:
         foto = ImageOps.exif_transpose(originale).convert("RGB")
-        rotazione = rotazione_riferimenti(foto)
-        if rotazione is None:
-            rotazione = rotazione_ocr
+        rotazione = rotazione_riferimenti(foto) if rotazione_ocr is None else rotazione_ocr
         if area is None and not rotazione:
             return jpeg
         if area is not None:
@@ -51,7 +50,8 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
                     with Image.open(BytesIO(archivio.read(nome))) as immagine:
                         fotogrammi[int(nome[:-4])] = ImageOps.exif_transpose(immagine).convert("RGB")
             dati, letture, motivo, retro = riconosci_carta(riconoscitore, fotogrammi, area_60)
-            fallback = next((lettura.get("rotazione") for lettura in letture if lettura["angolo"] == 60), None)
+            fallback = next((lettura["rotazione"] for lettura in reversed(letture)
+                             if lettura["angolo"] == 60 and lettura.get("rotazione") is not None), None)
             da_compilare = not retro and da_verificare(dati)
             codice = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
             dati.update({"ID scansione": pendente["id"], "Scatola": pendente["scatola"],
@@ -72,6 +72,9 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
         catalogo.registra(dati, consenti_esistente=ripresa)
         esito["catalogata"] = True
         scrivi_json(registro, esito)
+        with suppress(OSError):
+            registra_evento("OCR", f"{dati['Scatola']} · {dati['ID scansione']} · {esito['codice']} · "
+                            f"{dati.get('Nome carta', '')} · {esito['motivo']}".rstrip(" ·"))
     if esito["avvisa"] and foto_da_verificare is not None:
         foto_da_verificare(foto.name, esito["motivo"])
     riprova_permesso(percorso.unlink)

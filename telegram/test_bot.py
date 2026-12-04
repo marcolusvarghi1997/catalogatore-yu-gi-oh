@@ -53,6 +53,7 @@ class TestBot(TestCase):
         self.cursore = self.dati / "telegram_cursore.json"
         self.errori = self.dati / "errori.jsonl"
         self.enterContext(patch.multiple(bot, DATI=self.dati, CARTELLA_CODA_FOTO=self.coda,
+                                         CODA_FINE_SCANSIONI=self.dati / "fine_scansioni",
                                          CURSORE=self.cursore, FILE_ERRORI=self.errori,
                                          RESET_IN_CORSO=self.dati / "azzera_catalogo.json",
                                          FILE_STATO=self.dati / "stato.json", COUNT_FILE=self.dati / "conteggio.txt",
@@ -224,7 +225,10 @@ class TestBot(TestCase):
 
         with patch.object(bot, "FILE_STATO", stato), patch("ciclo_scansione.avvia_scansione", side_effect=simula):
             bot.esegui_acquisizione("BOX01", None, Event(), invio, ("99:token", 123, True))
-        avvio, recupero, fine = [chiamata.args[0] for chiamata in invio.send.call_args_list]
+        avvio, recupero = [chiamata.args[0] for chiamata in invio.send.call_args_list]
+        consegna = Mock()
+        bot.inoltra_fine_scansioni(consegna)
+        fine = consegna.call_args.args[0]
         self.assertIn("Recupero automatico avviato", avvio)
         self.assertIn("Recupero automatico riuscito", recupero)
         self.assertIn("Scansione terminata per timeout", fine)
@@ -936,13 +940,27 @@ class TestBot(TestCase):
     def test_avvisi_di_fine_scansione(self):
         stato = self.dati / "stato.json"
         for motivo, titolo in (("totale_raggiunto", "Scansione completata"),
-                               ("timeout_carta", "Scansione terminata per timeout")):
+                               ("timeout_carta", "Scansione terminata per timeout"),
+                               ("arresto_richiesto", "Scansione fermata"),
+                               ("errore", "Scansione interrotta")):
             with self.subTest(motivo=motivo), patch.object(bot, "FILE_STATO", stato):
                 invio = MagicMock()
 
                 def termina(*_args, **_kwargs):
-                    bot.scrivi_json(stato, {"sessione": motivo, "motivo_fine": motivo, "carte": 1})
+                    bot.scrivi_json(stato, {"sessione": motivo, "motivo_fine": motivo, "carte": 1, "coda_ocr": 2,
+                                           "aggiornato": "2026-12-04T03:22:36+01:00"})
 
                 with patch("ciclo_scansione.avvia_scansione", side_effect=termina):
                     bot.esegui_acquisizione("BOX7A", 1, Event(), invio, ("99:token", 123, True))
-                self.assertIn(titolo, invio.send.call_args.args[0])
+                invio.send.assert_not_called()
+                consegna = Mock(side_effect=[OSError("Telegram temporaneamente non disponibile"), None])
+                with self.assertRaises(OSError):
+                    bot.inoltra_fine_scansioni(consegna)
+                self.assertEqual(len(list(bot.CODA_FINE_SCANSIONI.glob("*.json"))), 1)
+                bot.inoltra_fine_scansioni(consegna)
+                bot.inoltra_fine_scansioni(consegna)
+                self.assertEqual(consegna.call_count, 2)
+                testo = consegna.call_args.args[0]
+                self.assertIn(titolo, testo)
+                self.assertIn("03:22:36", testo)
+                self.assertIn("Carte in coda OCR alla fine · 2", testo)

@@ -16,6 +16,7 @@ class ElaborazioneTest(TestCase):
         self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo, **opzioni: {
             "angolo": angolo, "zona": "foto intera", "descrizione": [("Testo della carta", .95)],
         }
+        self.riconoscitore.rileggi_fotogramma.return_value = {"angolo": 60, "zona": "contrasto"}
         self.dati = {"Nome carta": "Kuriboh", "Codice set": "PROVA-IT001", "Passcode": "01234567"}
         self.riconoscitore.riconosci.return_value = self.dati
         self.retro = self.enterContext(patch.object(elaborazione, "is_retro_tcg", return_value=False))
@@ -27,6 +28,7 @@ class ElaborazioneTest(TestCase):
         self.assertEqual([lettura["angolo"] for lettura in letture], [40, 60, 80])
         self.assertEqual([lettura["zona"] for lettura in letture], ["foto intera", "ritaglio fisso", "foto intera"])
         self.riconoscitore.riconosci.assert_called_once_with(letture)
+        self.riconoscitore.rileggi_fotogramma.assert_not_called()
         foto_ocr = [c.args[0] for c in self.riconoscitore.leggi_fotogramma.call_args_list]
         self.assertIs(foto_ocr[0], self.fotogrammi[40])
         self.assertIs(foto_ocr[2], self.fotogrammi[80])
@@ -72,10 +74,11 @@ class ElaborazioneTest(TestCase):
         dati, letture, motivo, retro = elaborazione.riconosci_carta(self.riconoscitore, self.fotogrammi, self.area)
 
         self.assertEqual(dati, incompleti)
-        self.assertEqual([lettura["angolo"] for lettura in letture], [40, 60, 80])
+        self.assertEqual([lettura["angolo"] for lettura in letture], [40, 60, 80, 60])
         self.assertEqual([c.args[0].size for c in self.riconoscitore.leggi_fotogramma.call_args_list],
                          [(200, 300), (100, 150), (200, 300)])
-        self.riconoscitore.riconosci.assert_called_once_with(letture)
+        self.riconoscitore.riconosci.assert_called_with(letture)
+        self.assertEqual(self.riconoscitore.rileggi_fotogramma.call_args.args[0].size, (100, 150))
         self.assertIn("Campi mancanti · Codice set", motivo)
         self.assertIn("Nome riconosciuto · Mago Nero", motivo)
         self.assertIn("Codice letto dalla fotocamera · PR0VA-IT001", motivo)
@@ -88,5 +91,11 @@ class ElaborazioneTest(TestCase):
         dati, letture, motivo, retro = elaborazione.riconosci_carta(self.riconoscitore, self.fotogrammi, None)
 
         self.assertEqual((dati, motivo, retro), (incompleti, "Campi mancanti · Nome carta, Codice set\nRiflesso", False))
-        self.assertEqual(len(letture), 3)
-        self.riconoscitore.riconosci.assert_called_once_with(letture)
+        self.assertEqual(len(letture), 4)
+        self.riconoscitore.riconosci.assert_called_with(letture)
+
+    def test_rilettura_recupera_una_stampa_mancante(self):
+        self.riconoscitore.riconosci.side_effect = [dict(self.dati, **{"Codice set": ""}), self.dati]
+        dati, letture, motivo, retro = elaborazione.riconosci_carta(self.riconoscitore, self.fotogrammi, self.area)
+        self.assertEqual((dati, motivo, retro), (self.dati, "", False))
+        self.assertEqual(len(letture), 4)

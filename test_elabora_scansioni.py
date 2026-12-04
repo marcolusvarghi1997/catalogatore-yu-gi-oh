@@ -27,6 +27,7 @@ def esegui_worker_di_prova(cartella, chiudi, svuota):
             patch.object(servizio, "Riconoscitore", return_value=riconoscitore), \
             patch.object(servizio, "registra_errore"), patch.object(elaborazione, "is_retro_tcg", return_value=False), \
             patch.object(locale, "RESET_IN_CORSO", cartella / "azzeramento.json"), \
+            patch.object(elabora, "registra_evento"), \
             patch.object(elabora, "salva_foto", partial(salva_foto, cartella=cartella / "foto")):
         servizio.esegui_ocr(chiudi, svuota)
 
@@ -39,9 +40,11 @@ class ElaboraScansioniTest(TestCase):
         self.csv = locale.CatalogoLocale(self.cartella / "catalogo.csv")
         self.enterContext(patch.object(locale, "RESET_IN_CORSO", self.cartella / "azzeramento.json"))
         self.enterContext(patch.object(elabora, "salva_foto", partial(salva_foto, cartella=self.foto)))
+        self.enterContext(patch.object(elabora, "registra_evento"))
         self.enterContext(patch.object(elaborazione, "is_retro_tcg", return_value=False))
         self.riconoscitore = Mock()
         self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo: {"angolo": angolo}
+        self.riconoscitore.rileggi_fotogramma.return_value = {"angolo": 60}
         self.riconoscitore.riconosci.side_effect = lambda letture: {
             "Nome carta": "Kuriboh", "Codice set": "PROVA-IT001", "Passcode": "01234567",
         }
@@ -145,7 +148,7 @@ class ElaboraScansioniTest(TestCase):
                 with Image.open(self.foto / "BOX01" / dati["File foto"]) as jpeg:
                     self.assertEqual(jpeg.size, dimensioni)
 
-    def test_il_riferimento_prevale_per_la_foto_archiviata_anche_col_ritaglio(self):
+    def test_l_ocr_corregge_un_fronte_capovolto_anche_con_riferimento_e_ritaglio(self):
         foto = Image.new("RGB", (800, 600), "gray")
         for alto, basso, colore in ((220, 267, "white"), (269, 313, "orange"),
                                     (315, 358, "orange"), (360, 400, "black")):
@@ -154,10 +157,11 @@ class ElaboraScansioniTest(TestCase):
         with BytesIO() as file:
             foto.save(file, "JPEG")
             jpeg = file.getvalue()
-        with Image.open(BytesIO(elabora.foto_archivio(jpeg, (.25, .25, .75, .75), 180))) as risultato:
-            self.assertEqual(risultato.size, (300, 400))
-            r, g, b = risultato.getpixel((120, 310))
-            self.assertGreater(b, max(r, g) + 100)
+        for rotazione, angolo_blu in ((None, (120, 310)), (270, (179, 89))):
+            with Image.open(BytesIO(elabora.foto_archivio(jpeg, (.25, .25, .75, .75), rotazione))) as risultato:
+                self.assertEqual(risultato.size, (300, 400))
+                r, g, b = risultato.getpixel(angolo_blu)
+                self.assertGreater(b, max(r, g) + 100)
 
     def test_riprova_la_segnalazione_senza_ripetere_ocr_o_catalogazione(self):
         lavoro = self.accoda()
@@ -170,7 +174,7 @@ class ElaboraScansioniTest(TestCase):
             self.assertTrue(lavoro.is_file())
             dati, _ = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, avvisa)
             registra.assert_called_once()
-        self.riconoscitore.riconosci.assert_called_once()
+        self.assertEqual(self.riconoscitore.riconosci.call_count, 2)
         self.assertEqual(avvisa.call_count, 2)
         self.assertEqual(dati["ID scansione"], "000001")
         self.assertFalse(lavoro.exists())

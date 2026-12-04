@@ -24,16 +24,31 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
         if rotazione is None:
             lettura = riconoscitore.leggi_fotogramma(foto, angolo)
         else:
-            lettura = dict(riconoscitore.leggi_fotogramma(foto, angolo, orientata=True), rotazione=rotazione)
+            lettura = riconoscitore.leggi_fotogramma(foto, angolo, orientata=True)
+            lettura["rotazione"] = (rotazione + (lettura.get("rotazione") or 0)) % 360
         if angolo == 60 and area_60 is not None:
             lettura = dict(lettura, zona="ritaglio fisso")
         letture.append(lettura)
 
-    motivo_ocr = ""
-    try:
-        dati = riconoscitore.riconosci(letture.copy())
-    except OCRDaVerificare as errore:
-        dati, motivo_ocr = errore.dati, str(errore)
+    def abbina():
+        try:
+            return riconoscitore.riconosci(letture.copy()), ""
+        except OCRDaVerificare as errore:
+            return errore.dati, str(errore)
+
+    dati, motivo_ocr = abbina()
+    if da_verificare(dati):
+        preferita = next((lettura for lettura in letture if lettura["angolo"] == 60), None)
+        if preferita is not None:
+            originale = fotogrammi[60]
+            if area_60 is not None:
+                originale = originale.crop(area_pixel(area_60, originale.size))
+            letture.append(riconoscitore.rileggi_fotogramma(originale, 60, preferita.get("rotazione")))
+            riletti, nuovo_motivo = abbina()
+            if len(campi_mancanti(riletti)) < len(campi_mancanti(dati)):
+                dati, motivo_ocr = riletti, nuovo_motivo
+            else:
+                dati = dict(dati, **{k: riletti[k] for k in ("Testo OCR", "Dettaglio OCR (JSON)") if k in riletti})
 
     if da_verificare(dati):
         dettagli = [f"Campi mancanti · {', '.join(campi_mancanti(dati))}"]

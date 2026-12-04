@@ -49,7 +49,7 @@ L’app imposta lo zoom 2× già durante la messa a fuoco e seleziona il JPEG pi
 3. Prepara `risorse/retro-tcg.jpg` fotografando il retro di una carta TCG, dritto e ben illuminato. Il riferimento usa un’immagine quadrata con la carta centrata tra il 15,5% e l’84,5% della larghezza e fasce bianche ai lati. Per calibrare il ritaglio e il controllo della piattaforma vuota, acquisisci un PNG con il telefono montato e la piattaforma a 60°. Imposta il ritaglio in `dati/area_android_60.json` come array `[sinistra, alto, destra, basso]` con coordinate da 0 a 1. Salva il 64% centrale del ritaglio della piattaforma vuota, ridimensionato a 32 × 32 pixel, in `risorse/piattaforma-vuota-android.png`.
 4. Esegui `.\.venv\Scripts\python.exe scanner.py --sincronizza` per inizializzare le intestazioni del foglio e il CSV. Avvia `Avvia catalogatore.cmd` e invia `/status` al bot dalla chat privata.
 
-Il terminale mostra il log. Per arrestare il programma usa `Ctrl+C`. Durante una scansione invia prima `/stopscan` e attendi la fine del ciclo.
+Il terminale mostra il log. Il file `dati/catalogatore.log` registra apertura e chiusura delle scansioni e gli esiti OCR con data, ora, secondi e fuso. Per arrestare il programma usa `Ctrl+C`. Durante una scansione invia prima `/stopscan` e attendi la fine del ciclo.
 
 ## Comandi Telegram
 
@@ -85,6 +85,8 @@ Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e t
 
 Il display Turing mostra in bianco le carte scaricate nella scatola e in turchese quelle con nome, codice set e codice univoco. Il contatore in turchese continua ad aggiornarsi mentre l’OCR smaltisce la coda e dopo le correzioni manuali. Una carta usata soltanto per calibrare viene scaricata e resta fuori dai conteggi della scatola.
 
+Al termine dello scarico, Telegram indica l’ora, il motivo, il numero di carte scaricate e l’eventuale coda OCR. Se l’invio fallisce, il bot conserva l’avviso su disco e riprova. Il motivo resta visibile in `/riepilogo`.
+
 Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Telegram segnala l’esito del recupero e invia il JPEG della prima carta dopo lo sblocco. `/recupera` avvia un nuovo ciclo con la piattaforma e, se necessario, fino a 30 tentativi con i motori. `/archiviapendente ID` richiede che l’ESP32 sia a riposo e l’IR libero.
 
 ## Webcam USB e diretta Telegram
@@ -107,9 +109,9 @@ Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la sche
 
 Per ogni carta lo scanner acquisisce la sequenza a 40°, 60° e 80°. Aspetta altri 0,5 secondi dopo il cambio di inclinazione. Durante l’alimentazione normale il motore DC usa un PWM fisso al 30%. Prima dello scarico salva i JPEG nella coda su disco `dati/ocr_pendente/`. Il processo OCR legge le carte già scaricate e registra i risultati nel CSV anche a scanner fermo. Il bot sincronizza Google Sheets in un processo separato. `/pendente` mostra quanti lavori restano.
 
-L’OCR legge nome, codice set e codice univoco a risoluzione nativa in aree sovrapposte. Per lo scatto a 60° usa il ritaglio fisso quando è configurato in `dati/area_android_60.json`. Il riconoscimento consulta i cataloghi YGOPRODeck `dati/cardinfo.json` e `dati/cardinfo-it.json` e confronta la descrizione con i testi italiani e inglesi per identificare la carta. Il codice della stampa richiede un riscontro dal codice set.
+L’OCR legge nome, codice set e codice univoco a risoluzione nativa in aree sovrapposte. Per lo scatto a 60° usa il ritaglio fisso quando è configurato in `dati/area_android_60.json`. Se mancano campi, rilegge lo scatto a 60° con contrasto locale. Il riconoscimento consulta i cataloghi YGOPRODeck `dati/cardinfo.json` e `dati/cardinfo-it.json` e confronta la descrizione con i testi italiani e inglesi per identificare la carta. Il codice della stampa richiede un riscontro dal codice set.
 
-Ogni scatto viene orientato con la sequenza bianco–arancione–arancione–nero in basso. Se il riferimento è coperto, il programma usa le posizioni rilevate dall’OCR nello stesso scatto. Quando mancano entrambi gli indizi mantiene l’orientamento dello scatto. In `dati/foto/` viene archiviato solo il JPEG a 60° con il ritaglio configurato. `/fotocarta ID` invia il JPEG archiviato. Il confronto visivo rileva il retro standard TCG e gli scatti a piattaforma vuota.
+La sequenza bianco–arancione–arancione–nero orienta la piattaforma. Se il fronte è inserito a testa in giù, il programma lo raddrizza usando la posizione del titolo, del codice e del testo a piè di carta. In `dati/foto/` viene archiviato solo il JPEG a 60° con il ritaglio configurato. `/fotocarta ID` invia il JPEG archiviato. Il confronto visivo rileva il retro standard TCG e gli scatti a piattaforma vuota.
 
 Per compilare i campi mancanti, rispondi alla foto in Telegram. Se manca un solo campo, scrivi direttamente il valore. Se ne mancano più di uno, usa una riga per ciascun campo che vuoi compilare.
 

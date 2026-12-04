@@ -15,7 +15,8 @@ from archivio.file_locali import riprova_permesso, scrivi_atomico
 from archivio.foto import LIMITE_SCANSIONI, salva_progressivo, valida_scatola
 from archivio.stato import (
     BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
-    blocco_esclusivo, lavori_pronti, metadati_lavoro, pubblica_stato, registra_errore, salva_lavoro, scrivi_json,
+    blocco_esclusivo, lavori_pronti, metadati_lavoro, pubblica_stato, registra_errore,
+    registra_evento, salva_lavoro, scrivi_json,
 )
 from catalogo.google_sheets import CatalogoGoogle
 from catalogo.locale import FILE_CATALOGO, CatalogoLocale
@@ -59,18 +60,20 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
             codice = valida_scatola(scatola() if callable(scatola) else scatola)
             sessione = Sessione(codice, totale)
             sessione.aggiorna(fase="avvio", ir_active=ir_active)
+            with suppress(OSError):
+                registra_evento("avvio scansione", f"{codice} · sessione {sessione.dati['sessione']}")
             porta = porta_esp32(port)
             esito = esegui(porta, sessione, catalogo=catalogo,
                            ir_active=ir_active, once=once, locale=locale, segnala=segnala,
                            arresto_richiesto=lambda: arresto_richiesto() or sessione.arresto_richiesto(),
                            pronto=pronto, avviso_recupero=avviso_recupero, seleziona_crop=seleziona_crop,
                            conserva_calibrazione=conserva_calibrazione)
-            sessione.aggiorna(fase="fermo")
+            sessione.concludi(sessione.dati.get("motivo_fine", "arresto_richiesto"))
             return esito
         except (KeyboardInterrupt, EOFError):
             if sessione:
                 with suppress(OSError):
-                    sessione.aggiorna(fase="fermo")
+                    sessione.concludi("arresto_terminale")
             raise
         except Exception as errore:
             fase = sessione.dati["fase"] if sessione else "avvio"
@@ -78,7 +81,7 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
             with suppress(OSError):
                 registra_errore(fase, messaggio)
                 if sessione:
-                    sessione.aggiorna(fase="errore", ultimo_errore=messaggio)
+                    sessione.concludi("errore", ultimo_errore=messaggio)
             raise
 
 
@@ -111,6 +114,14 @@ class Sessione:
             self.dati["secondi"] = ora - self.inizio
             pubblica_stato(self.dati)
             self.aggiornamento = ora
+
+    def concludi(self, motivo, **dati):
+        self.aggiorna(fase="errore" if motivo == "errore" else "fermo", motivo_fine=motivo, **dati)
+        with suppress(OSError):
+            registra_evento("fine scansione",
+                            f"{self.dati['scatola']} · sessione {self.dati['sessione']} · "
+                            f"{self.dati['carte']} scaricate · {self.dati.get('coda_ocr', 0)} in coda OCR · "
+                            f"{motivo} · {dati.get('ultimo_errore', '')}".rstrip(" ·"))
 
     def lcd(self):
         try:
