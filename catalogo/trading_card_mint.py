@@ -1,10 +1,13 @@
 """Prezzi a disponibilità immediata dalla Store API di Trading Card Mint."""
 
 from decimal import Decimal
+from html import unescape
 import re
 from urllib.parse import urlsplit
 
 import requests
+
+from .tcgplayer import chiave_set
 
 
 STORE = "https://www.tradingcardmint.com"
@@ -16,14 +19,14 @@ class TradingCardMint:
         self.sessione = sessione
         self.sospeso = False
 
-    def offerte_usd(self, codice):
+    def offerte_usd(self, codice, rarita=""):
         if self.sospeso:
             return None
         try:
             try:
-                return offerte_usd(self.sessione, codice)
+                return offerte_usd(self.sessione, codice, rarita)
             except (TimeoutError, ConnectionError, requests.Timeout, requests.ConnectionError):
-                return offerte_usd(self.sessione, codice)
+                return offerte_usd(self.sessione, codice, rarita)
         except (OSError, ValueError, KeyError) as errore:
             self.sospeso = True
             risposta = getattr(errore, "response", None)
@@ -32,7 +35,7 @@ class TradingCardMint:
             return None
 
 
-def offerte_usd(sessione, codice):
+def offerte_usd(sessione, codice, rarita=""):
     codice = codice.strip().upper()
     if not re.fullmatch(r"[A-Z0-9]+-[A-Z0-9]+", codice):
         return []
@@ -46,11 +49,18 @@ def offerte_usd(sessione, codice):
         raise ValueError("Trading Card Mint non ha restituito un elenco di prodotti.")
 
     offerte = []
+    rarita = chiave_set(rarita)
     for prodotto in prodotti:
         sku = str(prodotto.get("sku") or "").strip().upper()
         if ((sku != codice and not sku.startswith(codice + "-"))
                 or not prodotto.get("is_in_stock") or not prodotto.get("is_purchasable")):
             continue
+        if rarita:
+            nome = unescape(prodotto.get("name") or "")
+            parti = re.split(r"\s+[–—-]\s+", nome)
+            variante = parti[-1] if len(parti) > 1 else sku[len(codice):]
+            if chiave_set(variante) != rarita:
+                continue
         prezzi = prodotto.get("prices") or {}
         valore = str(prezzi.get("price", ""))
         link = prodotto.get("permalink", "")

@@ -9,7 +9,7 @@ from archivio.file_locali import DATI, scrivi_atomico
 from archivio.foto import leggi_progressivo
 from archivio.stato import blocco_esclusivo, scrivi_json
 
-from .schema import COLONNE, COLONNE_VALORE, leggi_catalogo, riga_da_dati, verifica_uguaglianza
+from .schema import COLONNE, COLONNE_VALORE, campi_mancanti, leggi_catalogo, riga_da_dati, verifica_uguaglianza
 
 
 RESET_IN_CORSO = DATI / "azzera_catalogo.json"
@@ -38,22 +38,38 @@ class CatalogoLocale:
                 raise OSError("Catalogo in sincronizzazione. Riprova tra poco.")
             yield
 
-    def stato_scatola(self, scatola, *, azzera=False):
+    def stato_scatola(self, scatola, *, azzera=False, pendenti=()):
         with self.transazione():
             _, righe = self.leggi()
-            ultimo_id = max((int(id_) for id_ in righe if len(id_) == 6), default=0)
+            pendenti = set(pendenti) - righe.keys()
+            ultimo_id = max((int(id_) for id_ in righe.keys() | pendenti if len(id_) == 6), default=0)
             progressivo = max(ultimo_id, leggi_progressivo())
-            indice = COLONNE.index("Scatola")
             azzeramenti = self._leggi_azzeramenti_scatole()
             if azzera:
                 azzeramenti[scatola] = progressivo
                 scrivi_json(self.azzeramenti_scatole, azzeramenti)
                 return 0, progressivo
             dopo = azzeramenti.get(scatola)
-            totale = sum(riga[indice].upper() == scatola
-                         and (dopo is None or (len(id_) == 6 and int(id_) > dopo))
-                         for id_, riga in righe.items())
-            return totale, progressivo
+            totale = sum(1 for _ in self._righe_scatola(righe, scatola, dopo))
+            return totale + sum(self._oltre_azzeramento(id_, dopo) for id_ in pendenti), progressivo
+
+    @staticmethod
+    def _oltre_azzeramento(identificativo, dopo):
+        return dopo is None or (len(identificativo) == 6 and int(identificativo) > dopo)
+
+    @staticmethod
+    def _righe_scatola(righe, scatola, dopo):
+        indice = COLONNE.index("Scatola")
+        for id_, riga in righe.items():
+            if riga[indice].strip().upper() == scatola and CatalogoLocale._oltre_azzeramento(id_, dopo):
+                yield riga
+
+    def complete_scatola(self, scatola):
+        with self.transazione():
+            _, righe = self.leggi()
+            dopo = self._leggi_azzeramenti_scatole().get(scatola)
+            return sum(not campi_mancanti(dict(zip(COLONNE, riga)))
+                       for riga in self._righe_scatola(righe, scatola, dopo))
 
     def _leggi_azzeramenti_scatole(self):
         try:

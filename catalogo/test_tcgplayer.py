@@ -12,8 +12,11 @@ class TCGPlayerTest(unittest.TestCase):
     def test_codice_esatto_minimo_tra_rarita_e_cache(self, _sleep):
         gruppi = [{"groupId": 10, "name": "Duelist Nexus", "abbreviation": "DUNE"}]
         prodotti = [
-            {"productId": id_, "extendedData": [{"name": "Number", "value": codice}]}
-            for id_, codice in [(1, "DUNE-EN058"), (2, "DUNE-EN058"), (3, "DUNE-IT058")]
+            {"productId": id_, "extendedData": [{"name": "Number", "value": codice},
+                                               {"name": "Rarity", "value": rarita}]}
+            for id_, codice, rarita in [
+                (1, "DUNE-EN058", "Ultra Rare"), (2, "DUNE-EN058", "Common"), (3, "DUNE-IT058", "Ultra Rare"),
+            ]
         ]
         prezzi = [
             {"productId": 1, "lowPrice": 1.50},
@@ -31,6 +34,8 @@ class TCGPlayerTest(unittest.TestCase):
             provider = TCGPlayer(sessione, Path(cartella))
             offerte = provider.offerte_usd("DUNE-EN058")
             self.assertEqual(min(offerte), (Decimal("0.10"), "https://www.tcgplayer.com/product/2"))
+            self.assertEqual(provider.offerte_usd("DUNE-EN058", rarita="Ultra Rare"),
+                             [(Decimal("1.50"), "https://www.tcgplayer.com/product/1")])
             self.assertEqual(sessione.get.call_count, 3)
             sessione.reset_mock()
             provider = TCGPlayer(sessione, Path(cartella))

@@ -111,6 +111,17 @@ class AzzeramentoScatolaTest(unittest.TestCase):
 
 
 class ManutenzioneTest(unittest.TestCase):
+    def test_contatori_scatola_deduplicano_zip_e_csv_e_rispettano_l_azzeramento(self):
+        dati = Path(self.enterContext(TemporaryDirectory()))
+        locale = CatalogoLocale(dati / "catalogo_locale.csv")
+        locale.registra({"ID scansione": 2, "Scatola": "BOX01", "Nome carta": "Kuriboh"})
+        locale.registra({"ID scansione": 3, "Scatola": "BOX01", "Nome carta": "Drago Bianco",
+                         "Codice set": "LOB-EN001", "Codice univoco carta": "89631139"})
+        manutenzione.scrivi_json(locale.azzeramenti_scatole, {"BOX01": 1})
+        with patch("catalogo.locale.leggi_progressivo", return_value=3):
+            self.assertEqual(locale.stato_scatola("BOX01", pendenti=("000001", "000003", "000004")), (3, 4))
+        self.assertEqual(locale.complete_scatola("BOX01"), 1)
+
     def test_reset_interrotto_blocca_la_risincronizzazione_e_si_puo_ripetere(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         marker = dati / "azzera_catalogo.json"
@@ -122,10 +133,18 @@ class ManutenzioneTest(unittest.TestCase):
         coda = dati / "telegram_foto"
         sospesa = dati / f"scansione_pendente.{identificativo}.json"
         calibrazione = dati / "area_android_60.json"
+        cursore = dati / "telegram_cursore.json"
+        stato = [dati / file.name for file in (
+            manutenzione.PROGRESSIVO_SCANSIONI, manutenzione.FILE_STATO, manutenzione.PENDENTE,
+            manutenzione.RICHIESTA_ARRESTO, manutenzione.FOTO_DOPO_RECUPERO,
+        )]
         foto.parent.mkdir(parents=True)
         coda.mkdir()
-        for file in (foto, coda / f"{foto.name}.da_inviare", coda / f"{foto.name}.inviata", sospesa, calibrazione):
+        for file in (foto, coda / f"{foto.name}.da_inviare", coda / f"{foto.name}.inviata",
+                     sospesa, calibrazione, cursore, *stato):
             file.touch()
+        conteggio = dati / manutenzione.COUNT_FILE.name
+        conteggio.write_text("7\n", encoding="utf-8")
         google = Mock(id_foglio="foglio-test")
         google.leggi.return_value = COLONNE, {identificativo: riga}
         google.azzera.side_effect = TimeoutError
@@ -151,7 +170,10 @@ class ManutenzioneTest(unittest.TestCase):
         self.assertFalse((dati / "foto").exists())
         self.assertFalse(coda.exists())
         self.assertFalse(sospesa.exists())
+        self.assertTrue(all(not file.exists() for file in stato))
+        self.assertEqual(conteggio.read_text(encoding="utf-8").strip(), "0")
         self.assertTrue(calibrazione.is_file())
+        self.assertTrue(cursore.is_file())
 
     def test_sceglie_prezzo_minimo_e_link_della_stessa_offerta(self):
         tcgplayer = Mock()
@@ -174,7 +196,9 @@ class ManutenzioneTest(unittest.TestCase):
         locale.registra({"ID scansione": secondo})
         _, iniziali = locale.leggi()
         google = Mock(id_foglio="foglio-test")
-        google.leggi.return_value = COLONNE, {secondo: iniziali[secondo], primo: iniziali[primo]}
+        online = {secondo: iniziali[secondo], primo: iniziali[primo]}
+        google.leggi.side_effect = lambda: (COLONNE, online.copy())
+        google.registra.side_effect = lambda _, riga: online.update({riga[0]: riga})
         catalogo = CatalogoSincronizzato(locale, google)
         ricerca, riprendi_ricerca = Event(), Event()
         pubblicazione, riprendi_pubblicazione = Event(), Event()
@@ -196,7 +220,7 @@ class ManutenzioneTest(unittest.TestCase):
                 patch.object(manutenzione, "cambio_usd", return_value=Decimal("1")), \
                 patch.object(manutenzione, "minimo_euro", side_effect=preventivo), \
                 patch.object(manutenzione, "quotazioni_euro", return_value={("LOB-EN001", ""): "0.15"}), \
-                manutenzione.blocco_esclusivo(scanner), ThreadPoolExecutor(max_workers=1) as esecutore:
+                manutenzione.blocco_esclusivo(scanner), ThreadPoolExecutor(max_workers=2) as esecutore:
             lavoro = esecutore.submit(manutenzione.aggiorna_valori)
             try:
                 self.assertTrue(ricerca.wait(3))
@@ -205,15 +229,16 @@ class ManutenzioneTest(unittest.TestCase):
                 self.assertTrue(pubblicazione.wait(3))
                 with self.assertRaisesRegex(OSError, "Pubblicazione prezzi in corso"):
                     manutenzione.reset_catalogo()
-                catalogo.registra({"ID scansione": "dddddddddddd"})
+                altra_scansione = esecutore.submit(catalogo.registra, {"ID scansione": "dddddddddddd"})
             finally:
                 riprendi_ricerca.set()
                 riprendi_pubblicazione.set()
             self.assertEqual(lavoro.result(timeout=3), (1, 1))
+            altra_scansione.result(timeout=3)
 
         google.scrivi_valori.assert_called_once_with({3: prezzo})
         _, righe = locale.leggi()
-        self.assertEqual(list(righe), [primo, secondo, "cccccccccccc", "dddddddddddd"])
+        self.assertEqual(list(righe), [secondo, primo, "cccccccccccc", "dddddddddddd"])
         self.assertEqual(righe[primo][CELLE_VALORE], list(prezzo))
         self.assertEqual(righe[secondo][CELLE_VALORE], ["", "", ""])
 
@@ -231,11 +256,16 @@ class ManutenzioneTest(unittest.TestCase):
         self.assertEqual(prezzo, ("", ""))
         self.assertEqual(manutenzione.minimo_euro(tcgplayer, mint, codice, nome_set, Decimal("1")), (None, None))
 
+        google = Mock()
+        google.leggi.return_value = locale.leggi()
         with patch.object(manutenzione, "FILE_CATALOGO", locale.percorso), \
+                patch.object(manutenzione.CatalogoGoogle, "da_ambiente", return_value=google), \
                 patch.object(manutenzione, "pubblica_valori", return_value=1) as pubblica:
             self.assertEqual(manutenzione.aggiorna_valori({(codice, nome_set): ("", "", "")}), (1, 1))
         pubblica.assert_called_once()
-        self.assertEqual(pubblica.call_args.args[1], {identificativo: (codice, ("", "", ""))})
+        proposta, valori = pubblica.call_args.args[1][identificativo]
+        self.assertEqual(proposta[:2], (codice, nome_set))
+        self.assertEqual(valori, ("", "", ""))
 
     def test_migra_e_aggiorna_cardmarket_anche_con_bce_irraggiungibile(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
@@ -249,7 +279,16 @@ class ManutenzioneTest(unittest.TestCase):
             scrittore.writeheader()
             scrittore.writerow(valori)
         google = Mock()
-        google.leggi.return_value = locale.leggi()
+        _, righe = locale.leggi()
+        google.leggi.return_value = COLONNE_PRECEDENTI, righe
+
+        def migra(intestazioni):
+            if intestazioni == COLONNE_PRECEDENTI:
+                google.leggi.return_value = COLONNE, righe
+                return True
+            return False
+
+        google.migra.side_effect = migra
         preventivi = {}
 
         with patch.multiple(manutenzione, FILE_CATALOGO=locale.percorso,
@@ -259,7 +298,7 @@ class ManutenzioneTest(unittest.TestCase):
                 patch.object(manutenzione, "quotazioni_euro", return_value={(codice, nome_set): "0.15"}):
             self.assertEqual(manutenzione.aggiorna_valori(preventivi), (1, 1))
 
-        google.aggiungi_cardmarket.assert_called_once_with()
+        google.migra.assert_called_once_with(COLONNE_PRECEDENTI)
         google.scrivi_valori.assert_called_once_with({2: (None, "0.15", None)})
         self.assertEqual(preventivi, {(codice, nome_set): (None, "0.15", None)})
         intestazioni, righe = locale.leggi()
@@ -326,3 +365,37 @@ class ManutenzioneTest(unittest.TestCase):
         _, righe = locale.leggi()
         self.assertEqual(list(righe), [nuovo])
         self.assertEqual(righe[nuovo][CELLE_VALORE], ["", "", ""])
+
+    def test_rarita_modificata_durante_la_pubblicazione_invalida_i_prezzi_in_entrambi_i_cataloghi(self):
+        dati = Path(self.enterContext(TemporaryDirectory()))
+        locale = CatalogoLocale(dati / "catalogo_locale.csv")
+        id_, codice, set_ = "000001", "LOB-EN001", "Legend of Blue Eyes White Dragon"
+        _, riga = locale.registra({"ID scansione": id_, "Codice set": codice, "Set": set_, "Rarità": "Rare"})
+        online = riga.copy()
+        google = Mock()
+        google.leggi.side_effect = lambda: (COLONNE, {id_: online.copy()})
+        vecchio = ("1", "2", "https://example.test/rare")
+        nuovo = ("3", "4", "https://example.test/ultra")
+        preventivi = {(codice, set_, "Rare"): vecchio, (codice, set_, "Ultra Rare"): nuovo}
+
+        def pubblica(aggiornamenti):
+            online[CELLE_VALORE] = aggiornamenti[2]
+            online[COLONNE.index("Rarità")] = "Ultra Rare"
+
+        def correggi(aggiornamenti, *, attesi):
+            self.assertEqual(online, attesi[id_])
+            for colonna, valore in aggiornamenti[2].items():
+                online[colonna - 1] = valore
+
+        google.scrivi_valori.side_effect = pubblica
+        google.scrivi_celle.side_effect = correggi
+        catalogo = Mock(stampe={}, nomi={}, carte={})
+        with patch.multiple(manutenzione, FILE_CATALOGO=locale.percorso, BLOCCO_PUBBLICAZIONE=dati / "prezzi.lock"), \
+                patch.object(manutenzione.CatalogoGoogle, "da_ambiente", return_value=google), \
+                patch("catalogo.sincronizzazione.carica_catalogo", return_value=catalogo):
+            self.assertEqual(manutenzione.aggiorna_valori(preventivi), (0, 1))
+            self.assertEqual(locale.leggi()[1][id_], online)
+            self.assertEqual(online[CELLE_VALORE], ["", "", ""])
+            self.assertEqual(manutenzione.aggiorna_valori(preventivi), (1, 1))
+        self.assertEqual(locale.leggi()[1][id_][CELLE_VALORE], list(nuovo))
+        self.assertEqual(online[CELLE_VALORE], list(nuovo))

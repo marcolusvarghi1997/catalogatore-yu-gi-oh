@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -18,45 +19,140 @@ class TestSincronizzazione(TestCase):
         self.id_scansione = "012345abcdef"
         self.riga = riga_catalogo([self.id_scansione, "Mago Nero"])
         self.locale.scrivi({self.id_scansione: self.riga})
+        fonte = cartella / "catalogo.json"
+        fonte.write_text(json.dumps({"data": [
+            {"id": 4674609, "name": "Mago Nero", "atk": 2500},
+            {"id": 89631139, "name": "Drago Bianco", "atk": 3000, "card_sets": [
+                {"set_code": "LOB-EN001", "set_name": "Set Uno", "set_rarity": "Ultra Rare", "set_rarity_code": "UR"},
+                {"set_code": "LOB-EN001", "set_name": "Set Uno", "set_rarity": "Rare", "set_rarity_code": "R"},
+            ]},
+        ]}), encoding="utf-8")
+        catalogo = Riconoscitore.__new__(Riconoscitore)
+        catalogo.carica_cataloghi([fonte])
+        self.enterContext(patch("catalogo.sincronizzazione.carica_catalogo", return_value=catalogo))
+
+    def modifica_google(self, riga, dopo_scrittura=None):
+        online = riga.copy()
+        self.google.leggi.side_effect = lambda: (COLONNE, {self.id_scansione: online.copy()})
+
+        def scrivi(aggiornamenti, *, attesi):
+            if online != attesi[self.id_scansione]:
+                return False
+            for colonna, valore in aggiornamenti[2].items():
+                online[colonna - 1] = valore
+            if dopo_scrittura:
+                dopo_scrittura(online)
+
+        self.google.scrivi_celle.side_effect = scrivi
+        return online
 
     def test_importa_campi_aggiunti_a_una_riga_gia_compilata_in_parte(self):
         aggiornata = self.riga.copy()
         aggiornata[COLONNE.index(CODICE_CARTA)] = "04674609"
-        self.google.leggi.return_value = COLONNE, {self.id_scansione: aggiornata}
+        online = self.modifica_google(aggiornata)
 
         self.assertEqual(self.catalogo.sincronizza(), 1)
-        self.assertEqual(self.locale.leggi()[1], {self.id_scansione: aggiornata})
+        self.assertEqual(self.locale.leggi()[1], {self.id_scansione: online})
+        self.assertEqual(online[COLONNE.index("ATK")], "2500")
+        self.assertTrue(all(online[COLONNE.index(campo)] == MANUALE for campo in CAMPI_OCR))
         self.google.scrivi.assert_not_called()
 
-    def test_segnala_le_modifiche_o_cancellazioni_di_valori_presenti(self):
-        for nome in ("Drago Bianco", ""):
-            with self.subTest(nome=nome):
-                aggiornata = self.riga.copy()
-                aggiornata[COLONNE.index("Nome carta")] = nome
-                self.google.leggi.return_value = COLONNE, {self.id_scansione: aggiornata}
+    def test_segnala_le_modifiche_fuori_dai_campi_correggibili(self):
+        self.riga[COLONNE.index("Scatola")] = "BOX01"
+        self.locale.scrivi({self.id_scansione: self.riga})
+        aggiornata = self.riga.copy()
+        aggiornata[COLONNE.index("Scatola")] = "BOX02"
+        self.modifica_google(aggiornata)
+        with self.assertRaisesRegex(ValueError, "Conflitto.*Scatola"):
+            self.catalogo.sincronizza()
 
-                with self.assertRaisesRegex(ValueError, "Conflitto.*Nome carta"):
-                    self.catalogo.sincronizza()
-                self.assertEqual(self.locale.leggi()[1], {self.id_scansione: self.riga})
-                self.google.scrivi.assert_not_called()
-
-    def test_sincronizzazione_conserva_prezzo_pubblicato_dopo_lo_snapshot(self):
-        prezzo = ["0.02", "0.14", "https://example.test/prezzo"]
-
-        def leggi_google():
-            con_prezzo = self.riga.copy()
-            con_prezzo[CELLE_VALORE] = prezzo
-            with self.locale.transazione():
-                self.locale.scrivi({self.id_scansione: con_prezzo})
-            riga = self.riga.copy()
-            riga[COLONNE.index(CODICE_CARTA)] = "04674609"
-            return COLONNE, {self.id_scansione: riga}
-
-        self.google.leggi.side_effect = leggi_google
+    def test_conserva_modifica_rarita_durante_la_scrittura_e_invalida_i_prezzi(self):
+        self.riga[CELLE_VALORE] = ["0.02", "0.14", "https://example.test/prezzo"]
+        self.locale.scrivi({self.id_scansione: self.riga})
+        aggiornata = self.riga.copy()
+        aggiornata[1:4] = ["Drago Bianco", "LOB-EN001", "89631139"]
+        indice = COLONNE.index("Rarità")
+        aggiornata[indice] = "Ultra Rare"
+        online = self.modifica_google(aggiornata, lambda riga: riga.__setitem__(indice, "Rare"))
         self.assertEqual(self.catalogo.sincronizza(), 1)
         riga, = self.locale.leggi()[1].values()
-        self.assertEqual(riga[CELLE_VALORE], prezzo)
-        self.assertEqual(riga[COLONNE.index(CODICE_CARTA)], "04674609")
+        self.assertEqual(riga, online)
+        self.assertEqual(riga[CELLE_VALORE], ["", "", ""])
+        self.assertEqual(riga[indice], "Rare")
+        self.assertEqual(riga[COLONNE.index("Codice rarità")], "R")
+        self.assertEqual(riga[COLONNE.index("Rarità possibili")], "Rare, Ultra Rare")
+        self.assertEqual(riga[COLONNE.index(CODICE_CARTA)], "89631139")
+        self.assertEqual(self.google.scrivi_celle.call_count, 2)
+
+    def test_ripristino_scansione_accetta_la_correzione_gia_persistita(self):
+        pendente = {"ID scansione": self.id_scansione, "Nome carta": "Mago Nero"}
+        aggiornata = self.riga.copy()
+        aggiornata[1] = "Drago Bianco"
+        self.modifica_google(aggiornata)
+        self.catalogo.sincronizza()
+        self.assertEqual(self.catalogo.sincronizza(pendente), 1)
+        self.assertEqual(self.locale.leggi()[1][self.id_scansione][1], "Drago Bianco")
+        self.google.scrivi.assert_not_called()
+
+    def test_cambio_set_corregge_le_altre_chiavi_e_riprende_dopo_errore_csv(self):
+        precedente = self.riga.copy()
+        precedente[2:6] = ["SDK-EN001", "04674609", "Common", "Common"]
+        precedente[COLONNE.index("Edizione")] = "Prima edizione"
+        precedente[CELLE_VALORE] = ["0.25", "0.35", "https://example.test/precedente"]
+        self.locale.scrivi({self.id_scansione: precedente})
+        aggiornata = precedente.copy()
+        aggiornata[2] = "LOB-EN001"
+        online = self.modifica_google(aggiornata)
+        with patch.object(self.locale, "scrivi", side_effect=PermissionError), self.assertRaises(PermissionError):
+            self.catalogo.sincronizza()
+        self.assertEqual(self.locale.leggi()[1][self.id_scansione], precedente)
+        self.assertEqual(online[1:6], ["Drago Bianco", "LOB-EN001", "89631139", "", "Rare, Ultra Rare"])
+        self.assertEqual(online[COLONNE.index("Edizione")], "")
+        self.assertEqual(online[CELLE_VALORE], ["", "", ""])
+        self.assertEqual(self.catalogo.sincronizza(), 1)
+        self.assertEqual(self.locale.leggi()[1][self.id_scansione], online)
+        self.google.scrivi_celle.assert_called_once()
+
+    def test_cambio_nome_svuota_una_stampa_incompatibile_senza_sostituzione_univoca(self):
+        precedente = self.riga.copy()
+        precedente[1:5] = ["Drago Bianco", "LOB-EN001", "89631139", "Ultra Rare"]
+        self.locale.scrivi({self.id_scansione: precedente})
+        aggiornata = precedente.copy()
+        aggiornata[1] = "Mago Nero"
+        self.modifica_google(aggiornata)
+        self.assertEqual(self.catalogo.sincronizza(), 1)
+        riga, = self.locale.leggi()[1].values()
+        self.assertEqual(riga[1:6], ["Mago Nero", "", "04674609", "", ""])
+        self.assertEqual(riga[COLONNE.index("ATK")], "2500")
+
+    def test_append_concorrente_conservato_e_pubblicato_al_giro_successivo(self):
+        nuovo = "000003"
+
+        def appendi():
+            self.locale.registra({"ID scansione": nuovo, "Nome carta": "Drago Bianco"})
+            return COLONNE, {self.id_scansione: self.riga}
+
+        self.google.leggi.side_effect = appendi
+        self.assertEqual(self.catalogo.sincronizza(), 1)
+        riga = self.locale.leggi()[1][nuovo]
+        self.google.scrivi.assert_not_called()
+        self.google.leggi.side_effect = None
+        self.google.leggi.return_value = COLONNE, {self.id_scansione: self.riga}
+        self.assertEqual(self.catalogo.sincronizza(), 2)
+        self.google.scrivi.assert_called_once_with(3, [riga])
+
+    def test_append_concorrente_segnala_id_occupato_da_un_altra_carta(self):
+        nuovo = "000003"
+
+        def appendi():
+            self.locale.registra({"ID scansione": nuovo, "Nome carta": "Drago Bianco"})
+            return COLONNE, {nuovo: riga_catalogo([nuovo, "Kuriboh"]), self.id_scansione: self.riga}
+
+        self.google.leggi.side_effect = appendi
+        with self.assertRaisesRegex(ValueError, "Conflitto.*Nome carta"):
+            self.catalogo.sincronizza()
+        self.assertEqual(self.locale.leggi()[1][nuovo][1], "Drago Bianco")
+        self.google.scrivi.assert_not_called()
 
     def test_riscrive_le_righe_legacy_con_le_intestazioni_riordinate(self):
         riga_legacy = [self.id_scansione, "2026-12-03", "SCT02", "Mago Nero", "LOB-EN001", "04674609"]
@@ -64,7 +160,8 @@ class TestSincronizzazione(TestCase):
         self.locale.scrivi({self.id_scansione: canonica})
         self.google.leggi.return_value = COLONNE_ORIGINALI, {self.id_scansione: canonica}
         self.assertEqual(self.catalogo.sincronizza(), 1)
-        self.google.scrivi.assert_called_once_with(1, [list(COLONNE), canonica])
+        self.google.migra.assert_called_once_with(COLONNE_ORIGINALI)
+        self.google.scrivi.assert_not_called()
         self.assertEqual(canonica[:4], [self.id_scansione, "Mago Nero", "LOB-EN001", "04674609"])
         self.assertEqual(canonica[COLONNE.index("Scatola")], "SCT02")
 
@@ -76,7 +173,7 @@ class TestSincronizzazione(TestCase):
             ";".join(COLONNE_PRECEDENTI) + "\n" + ";".join(riga_vecchia) + "\n", encoding="utf-8-sig",
         )
         self.assertEqual(self.catalogo.sincronizza(), 1)
-        self.google.aggiungi_cardmarket.assert_called_once_with()
+        self.google.migra.assert_called_once_with(COLONNE_PRECEDENTI)
         self.google.scrivi.assert_not_called()
         self.assertEqual(self.locale.leggi(), (COLONNE, {self.id_scansione: canonica}))
         self.assertEqual(canonica[CELLE_VALORE], ["1.25", "", "https://example.test/prezzo"])
@@ -110,3 +207,6 @@ class TestSincronizzazione(TestCase):
             self.catalogo.completa(id_, lambda _: {CODICE_CARTA: "04674609", "Codice set": "LOB-EN005"})
         self.google.completa.assert_not_called()
         self.assertEqual(self.locale.leggi()[1][id_], self.riga)
+from acquisizione.ocr import Riconoscitore
+
+from .correzioni import CAMPI_OCR, MANUALE

@@ -8,33 +8,35 @@ from zipfile import ZipFile
 
 from PIL import Image, ImageOps
 
+from acquisizione.area import area_pixel
 from acquisizione.elaborazione import riconosci_carta
-from archivio.file_locali import scrivi_atomico
+from acquisizione.ocr import ruota_foto
+from acquisizione.orientamento import rotazione_riferimenti
 from archivio.foto import MOTIVO_FOTO_RECUPERO, salva_foto
-from archivio.stato import CARTELLA_OCR, scrivi_json
+from archivio.stato import scrivi_json
 from catalogo.schema import da_verificare
-from catalogo.sincronizzazione import CatalogoSincronizzato
 
 
-def salva_lavoro(pendente, dati, fotogrammi):
-    percorso = pendente.with_name(CARTELLA_OCR) / f"{dati['id']}.zip"
+def foto_archivio(jpeg, area, rotazione_ocr):
+    with Image.open(BytesIO(jpeg)) as originale:
+        foto = ImageOps.exif_transpose(originale).convert("RGB")
+        rotazione = rotazione_riferimenti(foto)
+        if rotazione is None:
+            rotazione = rotazione_ocr if rotazione_ocr is not None else (90 if foto.width > foto.height else 0)
+        if area is None and not rotazione:
+            return jpeg
+        if area is not None:
+            foto = foto.crop(area_pixel(area, foto.size))
+        with BytesIO() as file:
+            ruota_foto(foto, rotazione or 0).save(file, format="JPEG", quality=95)
+            return file.getvalue()
 
-    def scrivi(file):
-        with ZipFile(file, "w") as archivio:
-            archivio.writestr("scansione.json", json.dumps(dati, ensure_ascii=False))
-            for angolo, jpeg in fotogrammi.items():
-                archivio.writestr(f"{angolo}.jpg", jpeg)
 
-    scrivi_atomico(percorso, scrivi)
-    return percorso
-
-
-def elabora_scansione(percorso, riconoscitore, foglio, area_60, foto_da_verificare):
+def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verificare, *, id_foglio=None):
     inizio = monotonic()
     registro = percorso.with_suffix(".json")
     with ZipFile(percorso) as archivio:
         pendente = json.loads(archivio.read("scansione.json"))
-        id_foglio = foglio.google.id_foglio if isinstance(foglio, CatalogoSincronizzato) else None
         if (pendente["destinazione"] == "locale") != (id_foglio is None) or pendente.get("id_foglio") != id_foglio:
             raise ValueError(f"La scansione {pendente['id']} in coda appartiene a un altro catalogo.")
         try:
@@ -48,7 +50,9 @@ def elabora_scansione(percorso, riconoscitore, foglio, area_60, foto_da_verifica
                 if nome.endswith(".jpg"):
                     with Image.open(BytesIO(archivio.read(nome))) as immagine:
                         fotogrammi[int(nome[:-4])] = ImageOps.exif_transpose(immagine).convert("RGB")
-            dati, _, motivo, retro = riconosci_carta(riconoscitore, fotogrammi, area_60)
+            dati, letture, motivo, retro = riconosci_carta(riconoscitore, fotogrammi, area_60)
+            rotazioni = {lettura.get("angolo"): lettura.get("rotazione") for lettura in letture}
+            fallback = next((rotazioni[a] for a in (60, 40, 80) if rotazioni.get(a) is not None), None)
             da_compilare = not retro and da_verificare(dati)
             codice = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
             dati.update({"ID scansione": pendente["id"], "Scatola": pendente["scatola"],
@@ -57,29 +61,20 @@ def elabora_scansione(percorso, riconoscitore, foglio, area_60, foto_da_verifica
             recupero = pendente.get("dopo_recupero", False)
             if recupero:
                 motivo = "\n".join(filter(None, (MOTIVO_FOTO_RECUPERO, motivo)))
-            esito = {"riga": dati, "codice": codice, "motivo": motivo, "avvisa": recupero or retro or da_compilare}
+            esito = {"riga": dati, "codice": codice, "motivo": motivo, "rotazione": fallback,
+                     "avvisa": recupero or retro or da_compilare}
             scrivi_json(registro, esito)
-        foto = salva_foto(archivio.read(f"{pendente['angolo_foto']}.jpg"), pendente["scatola"],
+        foto = salva_foto(foto_archivio(archivio.read("60.jpg"), area_60, esito.get("rotazione")), pendente["scatola"],
                          datetime.fromisoformat(pendente["data"]), esito["codice"], pendente["id"])
 
     dati = esito["riga"]
     dati["File foto"] = foto.name
     if not esito.get("catalogata"):
-        if ripresa and isinstance(foglio, CatalogoSincronizzato):
-            foglio.sincronizza(dati)
-        elif ripresa:
-            foglio.registra(dati, consenti_esistente=True)
-        else:
-            foglio.registra(dati)
+        catalogo.registra(dati, consenti_esistente=ripresa)
         esito["catalogata"] = True
         scrivi_json(registro, esito)
     if esito["avvisa"] and foto_da_verificare is not None:
         foto_da_verificare(foto.name, esito["motivo"])
     percorso.unlink()
     registro.unlink(missing_ok=True)
-    return dati, pendente["angolo_foto"]
-
-
-def elabora_coda(coda, risultati, riconoscitore, foglio, area_60, foto_da_verificare):
-    for lavoro in iter(coda.get, None):
-        risultati.put(elabora_scansione(lavoro, riconoscitore, foglio, area_60, foto_da_verificare))
+    return dati, 60

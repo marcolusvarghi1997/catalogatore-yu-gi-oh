@@ -4,7 +4,8 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from . import elaborazione
-from .ocr import OCRDaVerificare
+from .ocr import OCRDaVerificare, ruota_foto
+from .orientamento import rotazione_riferimenti
 
 
 class ElaborazioneTest(TestCase):
@@ -41,6 +42,24 @@ class ElaborazioneTest(TestCase):
         self.assertEqual(dati["Esito riconoscimento"], "Carta capovolta")
         self.riconoscitore.leggi_fotogramma.assert_not_called()
         self.riconoscitore.riconosci.assert_not_called()
+
+    def test_orienta_dai_quattro_riferimenti_prima_del_riconoscimento(self):
+        foto = Image.new("RGB", (800, 600))
+        for alto, basso, colore in ((220, 267, "white"), (269, 313, "orange"),
+                                    (315, 358, "orange"), (360, 400, "black")):
+            foto.paste(colore, (39, alto, 78, basso))
+
+        for gradi in (0, 90, 180, 270):
+            with self.subTest(gradi=gradi):
+                self.assertEqual(rotazione_riferimenti(ruota_foto(foto, gradi)), (90 - gradi) % 360)
+
+        _, letture, _, _ = elaborazione.riconosci_carta(self.riconoscitore, {60: foto}, self.area)
+        attesa = ruota_foto(foto.crop((200, 150, 600, 450)), 90)
+        self.assertEqual(self.retro.call_args.args[0], attesa)
+        self.assertEqual(self.riconoscitore.leggi_fotogramma.call_args.args, (attesa, 60))
+        self.assertEqual((letture[0]["rotazione"], letture[0]["zona"]), (90, "ritaglio fisso"))
+        foto.paste("black", (39, 315, 78, 358))
+        self.assertIsNone(rotazione_riferimenti(foto))
 
     def test_ocr_incompleto_mantiene_il_ritaglio_e_segnala_i_dati_da_verificare(self):
         incompleti = {"Nome carta": "Mago Nero", "Passcode": "01234567", "Codice set OCR": "PR0VA-IT001"}

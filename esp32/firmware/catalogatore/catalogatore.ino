@@ -15,7 +15,7 @@ constexpr uint8_t HALF_STEPS[] = {0b0001, 0b0011, 0b0010, 0b0110,
 constexpr uint32_t WATCHDOG_MS = 2000;
 constexpr uint32_t CLEAR_MS = 1000;
 constexpr uint32_t CLEAR_STABLE_MS = 250;
-constexpr int PROTOCOL_VERSION = 4;
+constexpr int PROTOCOL_VERSION = 5;
 constexpr int SECOND_PHOTO_DEG = 60;
 constexpr int FINAL_PHOTO_DEG = 80;
 
@@ -24,6 +24,7 @@ struct Settings {
     int duty, pwmHz, dcStartMs, stepUs, stepOverrunMs, dcOverrunMs, detectMs, polarity;
     int recoveryDuty, recoveryStepUs, recoveryMs, recoveryMax, recoveryPauseMs;
     int closedDeg, openDeg, servoMs, openMs, captureMs;
+    int boostDuty, boostMs;
 };
 Settings settings{};
 
@@ -35,6 +36,7 @@ const char *const PHASE_NAMES[] = {"IDLE", "HOMING", "DC_START", "FEED", "STEPPE
                                    "RETAKE_POSITION", "RETAKE_CAPTURE", "EJECT_OPEN", "EJECT_HOME", "WAIT_CLEAR"};
 Phase phase = IDLE;
 bool dcPwmReady = false;
+bool dcBoost = false;
 bool servoAttached = false;
 bool homed = false;
 bool manualRecovery = false;
@@ -46,6 +48,7 @@ uint8_t stepIndex = 0;
 uint32_t enteredAt = 0;
 uint32_t lastPing = 0;
 uint32_t lastStep = 0;
+uint32_t dcStartedAt = 0;
 uint32_t clearSince = 0;
 
 void enter(Phase next, uint32_t now) {
@@ -84,6 +87,7 @@ void stepWhenDue(uint32_t nowUs, uint32_t period) {
 }
 
 void stopDc() {
+    dcBoost = false;
     if (dcPwmReady && !ledcWrite(DC_PWM, 0)) {
         ledcDetach(DC_PWM);
         dcPwmReady = false;
@@ -116,6 +120,14 @@ void stopAll() {
 void fail(const char *reason) {
     stopAll();
     Serial.printf("ERR %s\n", reason);
+}
+
+bool setDcDuty(int duty) {
+    if (dcPwmReady && ledcWrite(DC_PWM, (duty * 4095 + 500) / 1000)) {
+        return true;
+    }
+    fail("DC_PWM");
+    return false;
 }
 
 bool setServo(int angle) {
@@ -187,12 +199,13 @@ void configure(const char *args) {
     Settings next{};
     char extra;
     if (sscanf(args, "%4d %5d %5d %7d %5d %5d %6d %1d %4d %7d %5d %3d %5d "
-                     "%3d %3d %5d %5d %6d %c",
+                     "%3d %3d %5d %5d %6d %4d %5d %c",
                &next.duty, &next.pwmHz, &next.dcStartMs, &next.stepUs,
                &next.stepOverrunMs, &next.dcOverrunMs, &next.detectMs, &next.polarity,
                &next.recoveryDuty, &next.recoveryStepUs, &next.recoveryMs,
                &next.recoveryMax, &next.recoveryPauseMs, &next.closedDeg,
-               &next.openDeg, &next.servoMs, &next.openMs, &next.captureMs, &extra) != 18 ||
+               &next.openDeg, &next.servoMs, &next.openMs, &next.captureMs,
+               &next.boostDuty, &next.boostMs, &extra) != 20 ||
         !inRange(next.duty, 0, 1000) || !inRange(next.pwmHz, 1, 10000) ||
         !inRange(next.dcStartMs, 0, 5000) || !inRange(next.stepUs, 1000, 1000000) ||
         !inRange(next.stepOverrunMs, 0, 30000) || !inRange(next.dcOverrunMs, 0, 30000) ||
@@ -202,6 +215,7 @@ void configure(const char *args) {
         !inRange(next.recoveryPauseMs, 0, 30000) || !inRange(next.closedDeg, 0, 270) ||
         !inRange(next.openDeg, FINAL_PHOTO_DEG + 1, 270) || next.closedDeg >= SECOND_PHOTO_DEG ||
         !inRange(next.servoMs, 0, 30000) ||
+        !inRange(next.boostDuty, next.duty, 1000) || !inRange(next.boostMs, 1, 5000) ||
         !inRange(next.openMs, 0, 30000) || !inRange(next.captureMs, 5000, 300000)) {
         Serial.println("ERR CONFIG");
         return;
@@ -350,6 +364,10 @@ void loop() {
     if (phase != IDLE && now - lastPing >= WATCHDOG_MS) {
         fail("LINK_TIMEOUT");
     }
+    if (dcBoost && now - dcStartedAt >= static_cast<uint32_t>(settings.boostMs)) {
+        dcBoost = false;
+        setDcDuty(settings.duty);
+    }
     switch (phase) {
         case IDLE:
             break;
@@ -363,15 +381,15 @@ void loop() {
         case DC_START:
             if (elapsed >= static_cast<uint32_t>(settings.dcStartMs)) {
                 const bool recovering = recoveryAttempt != 0;
-                const int duty = recovering ? settings.recoveryDuty : settings.duty;
                 digitalWrite(DC_IN1, HIGH);
-                if (!dcPwmReady || !ledcWrite(DC_PWM, (duty * 4095 + 500) / 1000)) {
-                    fail("DC_PWM");
+                if (!setDcDuty(recovering ? settings.recoveryDuty : settings.boostDuty)) {
                     break;
                 }
                 lastStep = nowUs - (recovering ? settings.recoveryStepUs : settings.stepUs);
                 enter(recovering ? RECOVERY_FEED : FEED, now);
                 if (!recovering) {
+                    dcBoost = true;
+                    dcStartedAt = now;
                     Serial.println("FEEDING");
                 }
             }

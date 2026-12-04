@@ -6,11 +6,13 @@ import json
 from pathlib import Path
 import sys
 
+from acquisizione.area import seleziona_locale
 from archivio.foto import accoda_foto, chiedi_scatola
 from archivio.stato import PENDENTE, lavori_ocr, registra_errore
 from ciclo_scansione import avvia_scansione, valida_parametri
 from esp32 import protocollo
 import operazioni_scanner as operazioni
+from servizio_ocr import ProcessoOCR
 
 
 def main(argv=None):
@@ -46,7 +48,7 @@ def main(argv=None):
             elif not lavori_ocr(PENDENTE):
                 print("Nessuna scansione pendente.")
             if in_coda := lavori_ocr(PENDENTE):
-                print(f"Carte in coda OCR: {len(in_coda)}. Riprendono al prossimo avvio della scansione.")
+                print(f"Carte in coda OCR: {len(in_coda)}. Il bot le elabora anche a scanner fermo.")
         elif args.verifica_foglio:
             operazioni.verifica_foglio()
         elif args.prova_foto:
@@ -58,10 +60,22 @@ def main(argv=None):
         else:
             ciclo_avviato = True
             polarita = protocollo.IR_ATTIVO if args.ir_active is None else args.ir_active
-            return avvia_scansione(args.scatola or chiedi_scatola, port=args.port,
-                                   catalogo=args.catalogo, ir_active=polarita,
-                                   once=args.once, totale=args.totale, locale=args.locale,
-                                   foto_da_verificare=accoda_foto)
+            scatola = args.scatola or chiedi_scatola()
+            while (scelta := input(f"Catalogare la prima carta di calibrazione nella scatola {scatola}? [s/n] ")
+                   .strip().casefold()) not in {"s", "n", "sì", "si", "no"}:
+                print("Rispondi sì oppure no.")
+            ocr = ProcessoOCR()
+            ocr.avvia()
+            try:
+                esito = avvia_scansione(scatola, port=args.port,
+                                        catalogo=args.catalogo, ir_active=polarita,
+                                        once=args.once, totale=args.totale, locale=args.locale,
+                                        seleziona_crop=seleziona_locale, conserva_calibrazione=scelta not in {"n", "no"})
+            finally:
+                ocr.termina(svuota=True)
+            if not args.locale:
+                operazioni.sincronizza_catalogo(foto_da_verificare=accoda_foto)
+            return esito
         return 0
     except (KeyboardInterrupt, EOFError):
         return 130

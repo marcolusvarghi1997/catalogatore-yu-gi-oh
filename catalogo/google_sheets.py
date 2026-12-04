@@ -7,13 +7,14 @@ from urllib.parse import quote
 from archivio.file_locali import DATI
 
 from .schema import (
-    COLONNA_CARDMARKET, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, NUMERO,
+    CODICE_CARTA, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, NUMERO,
     leggi_catalogo, riga_catalogo, testo_cella,
     verifica_uguaglianza,
 )
 
 
 SCHEDA = "'Carte'"
+ETICHETTA_STATISTICHE = "Scansioni"
 FILE_ID_FOGLIO = DATI / "foglio-id.txt"
 
 
@@ -52,6 +53,7 @@ class CatalogoGoogle:
         self.id_foglio = id_foglio
         self.base = f"https://sheets.googleapis.com/v4/spreadsheets/{quote(id_foglio, safe='')}"
         self.griglia = None
+        self.preambolo = 0
 
     @classmethod
     def da_ambiente(cls):
@@ -90,32 +92,60 @@ class CatalogoGoogle:
 
     def leggi(self):
         righe = self._valori(SCHEDA)
+        self.preambolo = int(bool(righe and righe[0] and righe[0][0] == ETICHETTA_STATISTICHE))
+        righe = righe[self.preambolo:]
         if not righe:
             return (), {}
         return tuple(righe[0]), leggi_catalogo(righe, "Google Sheets")
 
     def verifica_intestazioni(self):
-        leggi_catalogo(self._valori(f"{SCHEDA}!1:1"), "Google Sheets")
+        righe = self._valori(f"{SCHEDA}!1:2")
+        if righe and righe[0] and righe[0][0] == ETICHETTA_STATISTICHE:
+            righe = righe[1:]
+        leggi_catalogo(righe[:1], "Google Sheets")
 
-    def aggiungi_cardmarket(self):
-        self._carica_griglia()
+    def migra(self, intestazioni):
+        if intestazioni == COLONNE and self.preambolo:
+            return False
+        self._riserva(2)
         foglio = self.griglia["sheetId"]
-        indice = COLONNE.index(COLONNA_CARDMARKET)
-        risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": [
-            {"insertDimension": {
-                "range": {"sheetId": foglio, "dimension": "COLUMNS",
-                          "startIndex": indice, "endIndex": indice + 1},
-                "inheritFromBefore": True,
-            }},
+        ordine = [CODICE_CARTA if colonna == "Passcode" else colonna for colonna in intestazioni]
+        ordine.extend(colonna for colonna in COLONNE if colonna not in ordine)
+        richieste = []
+        for destinazione, colonna in enumerate(COLONNE):
+            origine = ordine.index(colonna, destinazione)
+            if origine == destinazione:
+                continue
+            richieste.append({"moveDimension": {
+                "source": {"sheetId": foglio, "dimension": "COLUMNS",
+                           "startIndex": origine, "endIndex": origine + 1},
+                "destinationIndex": destinazione,
+            }})
+            ordine.insert(destinazione, ordine.pop(origine))
+        if not self.preambolo and intestazioni:
+            richieste.append({"insertDimension": {
+                "range": {"sheetId": foglio, "dimension": "ROWS", "startIndex": 0, "endIndex": 1},
+            }})
+        statistiche = (
+            ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "Carte riconosciute",
+            '=COUNTIFS(A3:A,"<>",B3:B,"<>",C3:C,"<>",D3:D,"<>")',
+            "Valore totale (€)", "=SUM(G3:G)", "Totale Cardmarket (€)", "=SUM(H3:H)",
+        )
+        righe = [{"values": [{"userEnteredValue": {
+            "formulaValue" if valore.startswith("=") else "stringValue": valore,
+        }} for valore in riga]} for riga in (statistiche, COLONNE)]
+        richieste.extend([
             {"updateCells": {
-                "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": indice},
-                "rows": [{"values": [{"userEnteredValue": {"stringValue": COLONNA_CARDMARKET}}]}],
-                "fields": "userEnteredValue",
+                "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 0},
+                "rows": righe, "fields": "userEnteredValue",
             }},
             self._richiesta_larghezze(),
-        ]})
+        ])
+        risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": richieste})
         risposta.raise_for_status()
         self.griglia = None
+        self.preambolo = 1
+        return True
 
     def _carica_griglia(self):
         if self.griglia is None:
@@ -128,6 +158,7 @@ class CatalogoGoogle:
             self.griglia = risposta.json()["sheets"][0]["properties"]
 
     def _riserva(self, ultima_riga):
+        ultima_riga += self.preambolo
         self._carica_griglia()
         dimensioni = self.griglia["gridProperties"]
         modifiche = {}
@@ -148,9 +179,10 @@ class CatalogoGoogle:
             dimensioni.update(modifiche)
 
     def _intervallo(self, prima, ultima):
-        return f"{SCHEDA}!A{prima}:{colonna_a1(len(COLONNE))}{ultima}"
+        return f"{SCHEDA}!A{prima + self.preambolo}:{colonna_a1(len(COLONNE))}{ultima + self.preambolo}"
 
     def _mantieni_altezze(self, prima, ultima):
+        prima, ultima = prima + self.preambolo, ultima + self.preambolo
         risposta = self.sessione.get(
             self.base,
             params={"ranges": f"{SCHEDA}!A{prima}:A{ultima}",
@@ -222,32 +254,44 @@ class CatalogoGoogle:
             self._adatta_larghezze()
 
     def completa(self, numero, aggiornamenti):
-        self._riserva(numero)
-        self._mantieni_altezze(numero, numero)
-        dati = [{"range": f"{SCHEDA}!{colonna_a1(colonna)}{numero}", "values": [[valore]]}
-                for colonna, valore in aggiornamenti.items()]
+        self.scrivi_celle({numero: aggiornamenti})
+
+    def scrivi_celle(self, aggiornamenti, *, attesi=None):
+        self._riserva(max(aggiornamenti))
+        self._mantieni_altezze(min(aggiornamenti), max(aggiornamenti))
+        preambolo = self.preambolo
+        dati = [{"range": f"{SCHEDA}!{colonna_a1(colonna)}{numero + self.preambolo}",
+                 "values": [[valore_google(valore, COLONNE[colonna - 1])]]}
+                for numero, celle in aggiornamenti.items() for colonna, valore in celle.items()]
+        if attesi is not None:
+            intestazioni, correnti = self.leggi()
+            if (self.preambolo != preambolo or intestazioni != COLONNE
+                    or list(correnti.items()) != list(attesi.items())):
+                return False
         risposta = self.sessione.post(self.base + "/values:batchUpdate", timeout=15,
                                      json={"valueInputOption": "RAW", "data": dati})
         risposta.raise_for_status()
-        if risposta.json().get("totalUpdatedCells") != len(aggiornamenti):
+        if risposta.json().get("totalUpdatedCells") != len(dati):
             raise RuntimeError("Google Sheets non ha confermato tutti i campi inviati.")
         self._adatta_larghezze()
+        return True
 
     def azzera(self, ultima_riga):
         self._riserva(ultima_riga)
-        self._mantieni_altezze(1, ultima_riga)
-        rettangolo = {"sheetId": self.griglia["sheetId"], "startRowIndex": 0, "endRowIndex": ultima_riga,
+        if ultima_riga <= 1:
+            return
+        rettangolo = {"sheetId": self.griglia["sheetId"], "startRowIndex": 1 + self.preambolo,
+                      "endRowIndex": ultima_riga + self.preambolo,
                       "startColumnIndex": 0, "endColumnIndex": self.griglia["gridProperties"]["columnCount"]}
-        intestazioni = [{"userEnteredValue": {"stringValue": colonna}} for colonna in COLONNE]
         risposta = self.sessione.post(
             self.base + ":batchUpdate",
-            json={"requests": [{"updateCells": {"range": rettangolo, "rows": [{"values": intestazioni}],
+            json={"requests": [{"updateCells": {"range": rettangolo, "rows": [],
                                                "fields": "userEnteredValue"}},
                                self._richiesta_larghezze()]},
             timeout=15,
         )
         risposta.raise_for_status()
-        if self._valori(SCHEDA) != [list(COLONNE)]:
+        if self.leggi() != (COLONNE, {}):
             raise RuntimeError("Google Sheets non ha confermato l’azzeramento.")
 
     def elimina_righe(self, numeri):
@@ -259,7 +303,7 @@ class CatalogoGoogle:
         self._carica_griglia()
         intervalli = []
         for numero in reversed(numeri):
-            indice = numero - 1
+            indice = numero - 1 + self.preambolo
             if intervalli and indice + 1 == intervalli[-1]["startIndex"]:
                 intervalli[-1]["startIndex"] = indice
             else:
@@ -278,7 +322,7 @@ class CatalogoGoogle:
         self._mantieni_altezze(prima, ultima)
         inizio, fine = (colonna_a1(COLONNE.index(colonna) + 1)
                         for colonna in (COLONNE_VALORE[0], COLONNE_VALORE[-1]))
-        dati = [{"range": f"{SCHEDA}!{inizio}{numero}:{fine}{numero}",
+        dati = [{"range": f"{SCHEDA}!{inizio}{numero + self.preambolo}:{fine}{numero + self.preambolo}",
                  "values": [[None if valore is None else valore_google(valore, colonna)
                              for valore, colonna in zip(valori, COLONNE_VALORE, strict=True)]]}
                 for numero, valori in aggiornamenti.items()]

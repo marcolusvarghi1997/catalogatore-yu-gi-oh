@@ -34,14 +34,15 @@ def _feed(sessione, cache, percorso, campo):
 
 def quotazioni_euro(sessione, chiavi, *, catalogo=DATI / "cardinfo.json", cache=DATI / "prezzi_cardmarket"):
     carte = json.loads(catalogo.read_bytes())["data"]
-    codici, liste_set = defaultdict(set), defaultdict(set)
-    richiesti = {codice for codice, _ in chiavi}
+    codici, liste_set, rarita_catalogo = defaultdict(set), defaultdict(set), defaultdict(set)
+    richiesti = {chiave[0] for chiave in chiavi}
     for carta in carte:
         nome = chiave_set(carta["name"])
         for stampa in carta.get("card_sets", ()):
             codice = stampa["set_code"].strip().upper()
             gruppo = (stampa["set_name"], codice.split("-")[0])
             liste_set[gruppo].add(nome)
+            rarita_catalogo[gruppo, nome].add(chiave_set(stampa.get("set_rarity", "")))
             if codice in richiesti:
                 codici[codice].add((gruppo, nome))
 
@@ -55,7 +56,8 @@ def quotazioni_euro(sessione, chiavi, *, catalogo=DATI / "cardinfo.json", cache=
 
     abbinate = {}
     ids_per_carta = {}
-    for codice, nome_set in chiavi:
+    for chiave in chiavi:
+        codice, nome_set, *rarita = chiave
         candidati = codici[codice]
         if nome_set:
             candidati = {(gruppo, nome) for gruppo, nome in candidati
@@ -63,6 +65,8 @@ def quotazioni_euro(sessione, chiavi, *, catalogo=DATI / "cardinfo.json", cache=
         if len(candidati) != 1:
             continue
         gruppo, nome = next(iter(candidati))
+        if rarita and rarita[0] and rarita_catalogo[gruppo, nome] != {chiave_set(rarita[0])}:
+            continue
         if gruppo not in abbinate:
             nomi = liste_set[gruppo]
             comuni = Counter(espansione for carta in nomi for espansione in espansioni_per_nome[carta])
@@ -75,7 +79,10 @@ def quotazioni_euro(sessione, chiavi, *, catalogo=DATI / "cardinfo.json", cache=
             migliore, espansione = punteggi[0] if punteggi else (0, None)
             secondo = punteggi[1][0] if len(punteggi) > 1 else 0
             abbinate[gruppo] = espansione if migliore >= .8 and migliore - secondo >= .1 else None
-        ids_per_carta[codice, nome_set] = prodotti.get((abbinate[gruppo], nome), ())
+        riferimenti = prodotti.get((abbinate[gruppo], nome), ())
+        # Il feed non espone la rarità: serve una corrispondenza univoca tra stampa e prodotto.
+        if not (rarita and rarita[0]) or len(riferimenti) == 1:
+            ids_per_carta[chiave] = riferimenti
 
     ids = {id_ for riferimenti in ids_per_carta.values() for id_ in riferimenti}
     prezzi = {}
@@ -84,13 +91,15 @@ def quotazioni_euro(sessione, chiavi, *, catalogo=DATI / "cardinfo.json", cache=
             id_ = quotazione["idProduct"]
             if id_ not in ids:
                 continue
-            minimi = [Decimal(str(quotazione[campo])) for campo in ("low", "low-foil")
-                      if isinstance(quotazione.get(campo), (float, int))]
-            prezzi[id_] = min((prezzo for prezzo in minimi if prezzo.is_finite() and prezzo > 0),
-                              default=None)
+            for campo in ("low", "low-foil"):
+                if isinstance(quotazione.get(campo), (float, int)):
+                    prezzo = Decimal(str(quotazione[campo]))
+                    if prezzo.is_finite() and prezzo > 0:
+                        prezzi[id_, campo] = prezzo
     esito = {}
     for chiave in chiavi:
-        minimo = min((prezzi[id_] for id_ in ids_per_carta.get(chiave, ()) if prezzi.get(id_)),
-                     default=None)
+        campi = ("low",) if len(chiave) > 2 and chiave[2] else ("low", "low-foil")
+        minimo = min((prezzi[id_, campo] for id_ in ids_per_carta.get(chiave, ())
+                      for campo in campi if (id_, campo) in prezzi), default=None)
         esito[chiave] = testo_cella(minimo, COLONNA_CARDMARKET)
     return esito

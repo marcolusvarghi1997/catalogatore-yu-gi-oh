@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 import json
 from time import monotonic, sleep
+from zipfile import ZipFile
 
 from .file_locali import DATI, scrivi_atomico
 
@@ -11,6 +12,7 @@ from .file_locali import DATI, scrivi_atomico
 FILE_STATO = DATI / "stato_scanner.json"
 FILE_ERRORI = DATI / "errori_scanner.jsonl"
 BLOCCO_SCANNER = DATI / "scanner.lock"
+BLOCCO_OCR = DATI / "ocr.lock"
 RICHIESTA_ARRESTO = DATI / "arresto_scanner.txt"
 PENDENTE = DATI / "scansione_pendente.json"
 CARTELLA_OCR = "ocr_pendente"
@@ -20,6 +22,36 @@ FOTO_DOPO_RECUPERO = DATI / "foto_dopo_recupero_ir"
 
 def lavori_ocr(pendente):
     return sorted(pendente.with_name(CARTELLA_OCR).glob("*.zip"))
+
+
+def lavori_pronti(pendente):
+    # La lista precede la lettura del pendente: BEGIN scrive il pendente prima dello ZIP.
+    lavori = lavori_ocr(pendente)
+    if not lavori:
+        return []
+    try:
+        id_pendente = json.loads(pendente.read_bytes())["id"]
+    except FileNotFoundError:
+        id_pendente = None
+    return [lavoro for lavoro in lavori if lavoro.stem != id_pendente]
+
+
+def metadati_lavoro(lavoro):
+    with ZipFile(lavoro) as archivio:
+        return json.loads(archivio.read("scansione.json"))
+
+
+def salva_lavoro(pendente, dati, fotogrammi):
+    percorso = pendente.with_name(CARTELLA_OCR) / f"{dati['id']}.zip"
+
+    def scrivi(file):
+        with ZipFile(file, "w") as archivio:
+            archivio.writestr("scansione.json", json.dumps(dati, ensure_ascii=False))
+            for angolo, jpeg in fotogrammi.items():
+                archivio.writestr(f"{angolo}.jpg", jpeg)
+
+    scrivi_atomico(percorso, scrivi)
+    return percorso
 
 
 @contextmanager

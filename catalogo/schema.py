@@ -29,11 +29,16 @@ CAMPI_RICONOSCIMENTO = ("Nome carta", "Codice set", CODICE_CARTA)
 COLONNA_CARDMARKET = "Prezzo Cardmarket (€)"
 COLONNE_VALORE = ("Valore carta (€)", COLONNA_CARDMARKET, "Link riferimento valore")
 PRIME_COLONNE = ("ID scansione", "Nome carta", "Codice set", CODICE_CARTA)
-COLONNE = PRIME_COLONNE + COLONNE_VALORE + ("Esito riconoscimento",) + tuple(
+COLONNE_CON_CARDMARKET = PRIME_COLONNE + COLONNE_VALORE + ("Esito riconoscimento",) + tuple(
     colonna for colonna in COLONNE_LEGACY if colonna not in PRIME_COLONNE and colonna != "Passcode"
 )
+COLONNE_PRECEDENTI = tuple(colonna for colonna in COLONNE_CON_CARDMARKET if colonna != COLONNA_CARDMARKET)
+COLONNE_RARITA = ("Rarità", "Rarità possibili")
+COLONNE = PRIME_COLONNE + COLONNE_RARITA + tuple(
+    colonna for colonna in COLONNE_CON_CARDMARKET[len(PRIME_COLONNE):] if colonna not in COLONNE_RARITA
+)
+SCHEMI_CATALOGO = (COLONNE_ORIGINALI, COLONNE_LEGACY, COLONNE_PRECEDENTI, COLONNE_CON_CARDMARKET, COLONNE)
 CELLE_VALORE = slice(COLONNE.index(COLONNE_VALORE[0]), COLONNE.index(COLONNE_VALORE[-1]) + 1)
-COLONNE_PRECEDENTI = tuple(colonna for colonna in COLONNE if colonna != COLONNA_CARDMARKET)
 COLONNE_NUMERICHE = {
     "Livello / rango / link", "ATK", "DEF", "Scala Pendulum", "Confidenza OCR",
     "Durata (s)", "Confidenza nome OCR", "Confidenza codice set OCR", "Confidenza passcode OCR",
@@ -80,7 +85,7 @@ def riga_da_dati(dati):
 
 
 def leggi_catalogo(righe, origine):
-    if not righe or tuple(righe[0]) not in (COLONNE_ORIGINALI, COLONNE_LEGACY, COLONNE_PRECEDENTI, COLONNE):
+    if not righe or tuple(righe[0]) not in SCHEMI_CATALOGO:
         raise ValueError(f"Le intestazioni di {origine} non corrispondono al catalogatore.")
     catalogo = {}
     for numero, valori in enumerate(righe[1:], 2):

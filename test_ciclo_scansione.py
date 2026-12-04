@@ -1,20 +1,15 @@
 import json
 import unittest
-from functools import partial
 from io import BytesIO
 from pathlib import Path
-from queue import SimpleQueue
 from tempfile import TemporaryDirectory
-from threading import Event
 from unittest.mock import Mock, call, patch
 from zipfile import ZipFile
 
 from PIL import Image
 
 import ciclo_scansione as ciclo
-import elabora_scansioni as elaborazione
-from acquisizione import elaborazione as riconoscimento
-from archivio.stato import lavori_ocr
+from archivio.stato import lavori_ocr, lavori_pronti
 
 
 class ArrestoScansioneTest(unittest.TestCase):
@@ -22,7 +17,6 @@ class ArrestoScansioneTest(unittest.TestCase):
         dati = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(ciclo, "PENDENTE", dati / "pendente.json"))
         self.enterContext(patch.object(ciclo, "leggi_area", return_value=None))
-        self.enterContext(patch.object(ciclo, "cataloghi_predefiniti", return_value=["catalogo.json"]))
 
     def test_tentativi_ir_al_caricamento_segnalano_un_solo_avvio(self):
         avviso = Mock()
@@ -52,7 +46,7 @@ class ArrestoScansioneTest(unittest.TestCase):
     def test_se_un_controllo_di_avvio_fallisce_non_inizia_alcuna_carta(self):
         sessione = Mock()
         sessione.dati = {"scatola": "SCT01", "totale_previsto": None}
-        with patch.object(ciclo, "CatalogoLocale") as locale, patch.object(ciclo, "Riconoscitore"), \
+        with patch.object(ciclo, "CatalogoLocale") as locale, \
                 patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
                 patch.object(ciclo, "fotografa"), patch.object(ciclo, "CollegamentoWindows") as collegamento, \
                 patch.object(ciclo, "scansione") as scansione, patch.object(ciclo, "arresta") as arresta:
@@ -68,7 +62,7 @@ class ArrestoScansioneTest(unittest.TestCase):
     def test_arresto_dopo_una_carta(self):
         sessione = Mock()
         sessione.dati = {"scatola": "SCT01", "carte": 1, "totale_previsto": None}
-        with patch.object(ciclo, "CatalogoLocale") as locale, patch.object(ciclo, "Riconoscitore"), \
+        with patch.object(ciclo, "CatalogoLocale") as locale, \
                 patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
                 patch.object(ciclo, "fotografa") as fotografa, \
                 patch.object(ciclo, "CollegamentoWindows") as collegamento, \
@@ -86,17 +80,14 @@ class ArrestoScansioneTest(unittest.TestCase):
     def test_il_conteggio_della_scatola_riprende_e_si_ferma_al_totale(self):
         sessione = ciclo.Sessione("SCT01", 101)
 
-        def una_carta(_collegamento, _sessione, coda, _foglio, **_kwargs):
+        def una_carta(_collegamento, _sessione, _foglio, **_kwargs):
             self.assertEqual(sessione.dati["carte"], 100)
             self.assertEqual(sessione.prossimo_id(), "000201")
-            coda.put("lavoro")
             return True
 
-        riga = {"ID scansione": "000201", "Nome carta": "Kuriboh", "File foto": "foto.jpg"}
-        with patch.object(ciclo, "CatalogoLocale") as locale, patch.object(ciclo, "Riconoscitore"), \
+        with patch.object(ciclo, "CatalogoLocale") as locale, \
                 patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
                 patch.object(ciclo, "fotografa") as camera, patch.object(ciclo, "arresta"), \
-                patch.object(elaborazione, "elabora_scansione", return_value=(riga, 60)), \
                 patch.object(ciclo, "CollegamentoWindows") as collegamento, patch.object(ciclo, "pubblica_stato"), \
                 patch.object(ciclo.Sessione, "lcd") as lcd, patch.object(ciclo, "scansione", side_effect=una_carta) as scan:
             locale.return_value.stato_scatola.return_value = 100, 200
@@ -114,7 +105,7 @@ class ArrestoScansioneTest(unittest.TestCase):
     def test_once_si_ferma_dopo_la_prima_carta_o_segnala_attesa_scaduta(self):
         for acquisita, esito in ((True, 0), (False, 1)):
             with self.subTest(acquisita=acquisita), \
-                    patch.object(ciclo, "CatalogoLocale") as locale, patch.object(ciclo, "Riconoscitore"), \
+                    patch.object(ciclo, "CatalogoLocale") as locale, \
                     patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
                     patch.object(ciclo, "fotografa"), patch.object(ciclo, "CollegamentoWindows") as collegamento, \
                     patch.object(ciclo, "scansione", return_value=acquisita) as scansione, patch.object(ciclo, "arresta"):
@@ -151,6 +142,7 @@ class TentativiFotoTest(unittest.TestCase):
         self.enterContext(patch.object(ciclo, "pubblica_stato"))
         self.enterContext(patch.object(ciclo.Sessione, "lcd"))
         self.enterContext(patch.object(ciclo.protocollo, "PAUSA_FOTO", 0))
+        self.assestamento = self.enterContext(patch.object(ciclo, "attendi_assestamento"))
         self.conferma_ir = self.enterContext(patch.object(ciclo.protocollo, "conferma_ir_libero"))
         self.vuota = self.enterContext(patch.object(ciclo, "piattaforma_vuota", return_value=False))
         self.fotografa = self.enterContext(patch.object(ciclo, "fotografa"))
@@ -158,7 +150,6 @@ class TentativiFotoTest(unittest.TestCase):
         self.collegamento = Mock(recupero=False)
         self.collegamento.stato.return_value = ("IDLE", 1)
         self.foglio = Mock()
-        self.coda = SimpleQueue()
         self.scatti = dict(zip((40, 60, 80), map(self.foto, ("red", "blue", "green"))))
         self.fotografa.side_effect = self.scatti.values()
 
@@ -171,14 +162,14 @@ class TentativiFotoTest(unittest.TestCase):
         return immagine
 
     def scansione(self, area_60=(.25, .25, .75, .75)):
-        return ciclo.scansione(self.collegamento, self.sessione, self.coda, self.foglio,
+        return ciclo.scansione(self.collegamento, self.sessione, self.foglio,
                                ir_active=0, locale=True, segnala=Mock(), area_60=area_60)
 
-    def test_pausa_e_zip_originali_prima_dello_scarico_e_coda_solo_dopo_eject(self):
+    def test_assestamento_e_zip_originali_prima_dello_scarico_ocr_dopo_conferma(self):
         def invia(comando):
             if comando == "EJECT":
                 self.assertEqual(self.fotografa.call_count, 3)
-                self.assertTrue(self.coda.empty())
+                self.assertEqual(lavori_pronti(self.pendente), [])
                 self.collegamento.verifica_collegamento.assert_called()
                 lavoro, = lavori_ocr(self.pendente)
                 with ZipFile(lavoro) as archivio:
@@ -190,7 +181,7 @@ class TentativiFotoTest(unittest.TestCase):
 
         def attendi(evento, _durata):
             if evento == "DONE":
-                self.assertFalse(self.coda.empty())
+                self.assertEqual(lavori_pronti(self.pendente), [])
 
         self.collegamento.invia.side_effect = invia
         self.collegamento.attendi.side_effect = attendi
@@ -200,7 +191,8 @@ class TentativiFotoTest(unittest.TestCase):
             self.assertTrue(self.scansione())
         self.assertEqual(self.collegamento.invia.call_args_list,
                          [call("BEGIN"), call("RETAKE 60"), call("RETAKE 80"), call("EJECT")])
-        self.assertEqual(self.coda.get_nowait().name, "000001.zip")
+        self.assertEqual([l.name for l in lavori_pronti(self.pendente)], ["000001.zip"])
+        self.assertEqual(self.assestamento.call_args_list, [call(self.collegamento, .5)] * 2)
         self.vuota.assert_called_once_with(self.scatti[60].crop((25, 20, 75, 60)))
         self.conferma_ir.assert_called_once_with(self.collegamento, 0)
         self.foglio.registra.assert_not_called()
@@ -213,13 +205,52 @@ class TentativiFotoTest(unittest.TestCase):
         self.collegamento.invia.assert_called_with("EJECT")
         self.assertEqual(self.sessione.progressivo, 0)
         self.assertEqual(lavori_ocr(self.pendente), [])
-        self.assertTrue(self.coda.empty())
+        self.assertEqual(lavori_pronti(self.pendente), [])
         self.assertFalse(self.pendente.exists())
 
     def test_timeout_caricamento_non_lascia_una_carta_pendente(self):
         self.collegamento.attendi.side_effect = ciclo.protocollo.ErroreESP32("DETECT_TIMEOUT")
         self.assertFalse(self.scansione())
         self.fotografa.assert_not_called()
+        self.assertFalse(self.pendente.exists())
+
+    def test_prima_carta_calibra_a_60_e_viene_salvata_solo_se_scelto(self):
+        area = (.1, .2, .8, .9)
+        percorso = self.pendente.with_name("area_60.json")
+        for conserva in (False, True):
+            with self.subTest(conserva=conserva), patch.object(ciclo, "AREA_60", percorso):
+                self.collegamento.invia.reset_mock()
+                self.fotografa.side_effect = None
+                self.fotografa.return_value = self.scatti[60]
+
+                def seleziona(foto, precedente):
+                    self.collegamento.invia.assert_called_with("EJECT")
+                    self.assertIs(foto, self.scatti[60])
+                    self.assertIsNone(precedente)
+                    self.assertEqual(lavori_pronti(self.pendente), [])
+                    return area
+
+                self.assertEqual(ciclo.calibra_crop(
+                    self.collegamento, self.sessione, self.foglio, locale=True, ir_active=0,
+                    seleziona=seleziona, conserva=conserva, area_precedente=None, catalogo=None), area)
+                self.assertEqual(json.loads(percorso.read_bytes()), list(area))
+                self.assertEqual(self.sessione.dati["carte"], int(conserva))
+                self.assertFalse(self.pendente.exists())
+        lavoro, = lavori_pronti(self.pendente)
+        with ZipFile(lavoro) as archivio:
+            self.assertEqual(set(archivio.namelist()), {"scansione.json", "60.jpg"})
+            self.assertEqual(json.loads(archivio.read("scansione.json"))["area_60"], list(area))
+
+    def test_rifiuto_del_crop_sblocca_l_ocr_della_prima_carta_gia_scaricata(self):
+        self.fotografa.side_effect = None
+        self.fotografa.return_value = self.scatti[60]
+        precedente = (.2, .3, .7, .8)
+        with self.assertRaisesRegex(OSError, "annullata"):
+            ciclo.calibra_crop(self.collegamento, self.sessione, self.foglio, locale=True, ir_active=0,
+                               seleziona=Mock(side_effect=OSError("Calibrazione annullata.")),
+                               conserva=True, area_precedente=precedente, catalogo=None)
+        lavoro, = lavori_pronti(self.pendente)
+        self.assertEqual(ciclo.metadati_lavoro(lavoro)["area_60"], list(precedente))
         self.assertFalse(self.pendente.exists())
 
     def test_prima_carta_dopo_recupero_ir_marcata_una_sola_volta(self):
@@ -239,7 +270,7 @@ class TentativiFotoTest(unittest.TestCase):
         self.fotografa.side_effect = self.scatti.values()
         self.assertTrue(self.scansione())
         for recuperata in (False, True):
-            with ZipFile(self.coda.get_nowait()) as archivio:
+            with ZipFile(lavori_pronti(self.pendente)[int(recuperata)]) as archivio:
                 metadati = json.loads(archivio.read("scansione.json"))
                 self.assertEqual(metadati["dopo_recupero"], recuperata)
         self.assertFalse(self.foto_dopo_ir.exists())
@@ -270,51 +301,29 @@ class TentativiFotoTest(unittest.TestCase):
                 self.assertEqual(self.collegamento.invia.call_args_list, [call("BEGIN"), call("RETAKE 60")])
                 self.assertEqual(json.loads(self.pendente.read_bytes())["fase"], "carta sulla piattaforma")
                 self.assertEqual(lavori_ocr(self.pendente), [])
-                self.assertTrue(self.coda.empty())
+                self.assertEqual(lavori_pronti(self.pendente), [])
 
     def test_la_seconda_carta_viene_fotografata_mentre_la_prima_attende_ocr(self):
-        primo_ocr = Event()
-        seconda_fotografata = Event()
         secondo_batch = tuple(map(self.foto, ("yellow", "white", "black")))
         scatti = iter((self.scatti[40], *self.scatti.values(), *secondo_batch))
-        riconoscitore = Mock()
-        riconoscitore.riconosci.return_value = {"Nome carta": "Kuriboh", "Codice set": "LOB-EN001", "Passcode": "04000200"}
-
-        def leggi(_foto, angolo):
-            if not primo_ocr.is_set():
-                primo_ocr.set()
-                self.assertTrue(seconda_fotografata.wait(5))
-            return {"angolo": angolo}
-
         def fotografa(*_args):
             foto = next(scatti)
             if foto is secondo_batch[-1]:
-                self.assertTrue(primo_ocr.wait(5))
-                self.foglio.registra.assert_not_called()
-                seconda_fotografata.set()
+                self.assertEqual([l.stem for l in lavori_pronti(self.pendente)], ["000001"])
             return foto
 
-        riconoscitore.leggi_fotogramma.side_effect = leggi
         self.fotografa.side_effect = fotografa
         self.foglio.stato_scatola.return_value = (0, 0)
         self.sessione.dati["totale_previsto"] = 2
-        salva_foto = partial(elaborazione.salva_foto, cartella=self.cartella_foto)
         with patch.object(ciclo, "CatalogoLocale", return_value=self.foglio), \
-                patch.object(ciclo, "Riconoscitore", return_value=riconoscitore), \
                 patch.object(ciclo, "leggi_area", return_value=None), \
                 patch.object(ciclo, "CollegamentoWindows", return_value=self.collegamento), \
                 patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
-                patch.object(ciclo, "arresta"), patch.object(riconoscimento, "is_retro_tcg", return_value=False), \
-                patch.object(elaborazione, "salva_foto", side_effect=salva_foto):
+                patch.object(ciclo, "arresta"):
             self.assertEqual(ciclo.esegui("COM1", self.sessione, catalogo=["catalogo.json"],
                                          ir_active=0, once=False, locale=True, segnala=Mock(),
                                          arresto_richiesto=lambda: False), 0)
 
-        righe = [registrazione.args[0] for registrazione in self.foglio.registra.call_args_list]
-        self.assertEqual([riga["ID scansione"] for riga in righe], ["000001", "000002"])
-        for riga, foto in zip(righe, (self.scatti[60], secondo_batch[1])):
-            jpeg = self.cartella_foto / "SCT01" / riga["File foto"]
-            self.assertEqual(jpeg.read_bytes(), foto.info["jpeg_originale"])
-        self.assertEqual(riconoscitore.leggi_fotogramma.call_count, 6)
+        self.foglio.registra.assert_not_called()
         self.assertEqual(self.sessione.dati["carte"], 2)
-        self.assertEqual(lavori_ocr(self.pendente), [])
+        self.assertEqual([l.stem for l in lavori_pronti(self.pendente)], ["000001", "000002"])

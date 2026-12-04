@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 from urllib.error import HTTPError, URLError
 
 import requests
@@ -41,6 +41,11 @@ def ricerca_prezzi_lenta(avviata, riprendi, invio, preventivi):
         bot.esegui_aggiornamento_prezzi(invio, preventivi)
 
 
+def acquisizione_finta(_scatola, _totale, _arresto, invio, _calibrazione):
+    with invio:
+        invio.send(os.getpid())
+
+
 class TestBot(TestCase):
     def setUp(self):
         self.dati = Path(self.enterContext(TemporaryDirectory()))
@@ -49,7 +54,9 @@ class TestBot(TestCase):
         self.errori = self.dati / "errori.jsonl"
         self.enterContext(patch.multiple(bot, DATI=self.dati, CARTELLA_CODA_FOTO=self.coda,
                                          CURSORE=self.cursore, FILE_ERRORI=self.errori,
-                                         RESET_IN_CORSO=self.dati / "azzera_catalogo.json"))
+                                         RESET_IN_CORSO=self.dati / "azzera_catalogo.json",
+                                         FILE_STATO=self.dati / "stato.json", COUNT_FILE=self.dati / "conteggio.txt",
+                                         PENDENTE=self.dati / "pendente.json"))
         self.enterContext(patch("archivio.foto.CARTELLA_CODA_FOTO", self.coda))
         self.enterContext(patch("archivio.foto.PROGRESSIVO_SCANSIONI", self.dati / "progressivo.json"))
         self.enterContext(redirect_stderr(io.StringIO()))
@@ -200,7 +207,7 @@ class TestBot(TestCase):
                 patch.object(bot, "diagnostica_esp32") as seriale, patch.object(bot, "fotografa") as foto, \
                 bot.blocco_esclusivo(blocco):
             risposta = bot.stato_corrente()
-        self.assertIn("Carte elaborate · 6", risposta)
+        self.assertIn("Carte scaricate · 6", risposta)
         self.assertIn("IR · occupato", risposta)
         self.assertIn("Motore DC · in movimento comandato", risposta)
         seriale.assert_not_called()
@@ -208,7 +215,7 @@ class TestBot(TestCase):
 
     def test_avvisi_di_recupero_e_timeout_carta(self):
         stato = self.dati / "stato.json"
-        controllo = bot.ControlloScansione()
+        invio = MagicMock()
 
         def simula(_scatola, **opzioni):
             opzioni["avviso_recupero"](False)
@@ -216,12 +223,12 @@ class TestBot(TestCase):
             bot.scrivi_json(stato, {"sessione": "nuova", "carte": 2, "motivo_fine": "timeout_carta"})
 
         with patch.object(bot, "FILE_STATO", stato), patch("ciclo_scansione.avvia_scansione", side_effect=simula):
-            controllo.esegui("BOX01", None)
-        avvio, recupero, fine = controllo.avvisi
+            bot.esegui_acquisizione("BOX01", None, Event(), invio, ("99:token", 123, True))
+        avvio, recupero, fine = [chiamata.args[0] for chiamata in invio.send.call_args_list]
         self.assertIn("Recupero automatico avviato", avvio)
         self.assertIn("Recupero automatico riuscito", recupero)
         self.assertIn("Scansione terminata per timeout", fine)
-        self.assertIn("Carte elaborate · 2", fine)
+        self.assertIn("Carte scaricate · 2", fine)
 
     def test_recupera_manuale_avvia_un_nuovo_ciclo_e_riferisce_ir_ancora_bloccato(self):
         controllo = bot.ControlloScansione()
@@ -296,7 +303,9 @@ class TestBot(TestCase):
             aggiornamento(8, "120", data=99, **risposta),
             aggiornamento(9, "120", **risposta),
             aggiornamento(10, "120", **risposta),
-            aggiornamento(11, "/stopscan"),
+            aggiornamento(11, "no", reply_to_message={"message_id": 43}),
+            aggiornamento(12, "no", reply_to_message={"message_id": 43}),
+            aggiornamento(13, "/stopscan"),
         ]
         risposte = []
 
@@ -312,7 +321,7 @@ class TestBot(TestCase):
                 return rimasti
             risposte.append(payload["text"])
             if payload.get("reply_markup") == {"force_reply": True}:
-                return {"message_id": 42}
+                return {"message_id": 43 if "Prima carta" in payload["text"] else 42}
             if payload["text"] == "Avvio in corso":
                 raise OSError("Risposta Telegram persa")
 
@@ -325,15 +334,16 @@ class TestBot(TestCase):
             scansione.ferma.return_value = "Arresto richiesto"
             bot.ascolta("token-finto", 123)
 
-        scansione.avvia.assert_called_once_with("SCT02", 120)
+        scansione.avvia.assert_called_once_with("SCT02", 120, ("token-finto", 123, False))
         scansione.ferma.assert_called_once_with()
         self.assertIn("Serve un nuovo comando", risposte[0])
         self.assertIn("Scegli una categoria", risposte[1])
         self.assertIn("Scatola · SCT02", risposte[2])
         self.assertIn("Serve un nuovo comando", risposte[3])
         self.assertIn("Serve un nuovo comando", risposte[4])
-        self.assertEqual(risposte[5:], ["Avvio in corso", "Arresto richiesto"])
-        self.assertEqual(bot.leggi_json(self.cursore)["update"], 12)
+        self.assertIn("Prima carta", risposte[5])
+        self.assertEqual(risposte[6:], ["Avvio in corso", "Arresto richiesto"])
+        self.assertEqual(bot.leggi_json(self.cursore)["update"], 14)
 
     def test_catalogo_restituisce_il_link_configurato_a_ogni_richiesta_privata(self):
         richieste = iter([
@@ -511,6 +521,7 @@ class TestBot(TestCase):
     def test_start_scan_chiede_scatola_e_totale_e_permette_di_correggere_la_risposta(self):
         messaggi = [
             ("/startscan", None), ("SCT0 120", 31), ("SCT02 0", 32), ("box7a auto", 33),
+            ("forse", 34), ("sì", 35),
         ]
         risposte = []
 
@@ -522,7 +533,7 @@ class TestBot(TestCase):
                 ricevuto = {"chat": {"id": 123, "type": "private"}, "text": testo, "date": 100}
                 if id_richiesta is not None:
                     ricevuto["reply_to_message"] = {"message_id": id_richiesta}
-                return [{"update_id": 4 - len(messaggi), "message": ricevuto}]
+                return [{"update_id": 6 - len(messaggi), "message": ricevuto}]
             if metodo == "sendMessage":
                 risposte.append(payload)
                 return {"message_id": 30 + len(risposte)}
@@ -531,20 +542,17 @@ class TestBot(TestCase):
         with patch.object(bot, "ControlloScansione", return_value=controllo), \
                 patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
                 patch.multiple(bot, BLOCCO_SCANNER=self.dati / "scanner.lock", PENDENTE=self.dati / "pendente.json"), \
-                patch("ciclo_scansione.avvia_scansione") as avvia:
+                patch.object(controllo, "avvia", return_value=None) as avvia:
             self.assertEqual(bot.ascolta("token-finto", 123), 0)
 
         self.assertIn("SCT02 120", risposte[0]["text"])
         self.assertIn("Usa cinque lettere o cifre", risposte[1]["text"])
         self.assertIn("numero intero positivo", risposte[2]["text"])
-        for risposta in risposte[:3]:
+        for risposta in risposte:
             self.assertEqual(risposta["reply_markup"], {"force_reply": True})
         self.assertIn("Scatola · BOX7A", risposte[3]["text"])
-        self.assertIn("Carte previste · automatico", risposte[3]["text"])
-        avvia.assert_called_once()
-        self.assertEqual(avvia.call_args.args, ("BOX7A",))
-        self.assertIsNone(avvia.call_args.kwargs["totale"])
-        self.assertIs(avvia.call_args.kwargs["foto_da_verificare"], bot.accoda_foto)
+        self.assertIn("Prima carta", risposte[3]["text"])
+        avvia.assert_called_once_with("BOX7A", None, ("token-finto", 123, True))
 
     def test_comandi_con_parametro_accettano_le_risposte_alle_rispettive_richieste(self):
         comandi = [
@@ -552,7 +560,7 @@ class TestBot(TestCase):
             ("/archiviapendente", None), ("124", 33),
             ("/azzeracontatore", None), ("box7a", 34),
             ("/azzeracatalogo", None), ("/azzeraconferma", None), ("a0b1c2", 35),
-            ("/startscan BOX7A 130", None),
+            ("/startscan BOX7A 130", None), ("no", 36),
         ]
         moduli = []
 
@@ -580,12 +588,12 @@ class TestBot(TestCase):
                 patch.object(controllo, "avvia", return_value=None) as avvia:
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
 
-        self.assertEqual(len(moduli), 5)
+        self.assertEqual(len(moduli), 6)
         self.assertIn("da 1 a 100000", moduli[1])
         invia.assert_called_once_with("99:token-finto", 123, "000123")
         self.assertEqual(manutenzione.call_args_list, [call("archiviapendente", "000124"), call("azzeracatalogo")])
         azzera.assert_called_once_with("BOX7A")
-        avvia.assert_called_once_with("BOX7A", 130)
+        avvia.assert_called_once_with("BOX7A", 130, ("99:token-finto", 123, False))
 
     def test_azzera_contatore_riprende_da_zero_conservando_righe_e_altre_scatole(self):
         locale = bot.CatalogoLocale(self.dati / "catalogo.csv")
@@ -903,7 +911,7 @@ class TestBot(TestCase):
                     self.assertIn("Operazione avviata", controllo.avvia_manutenzione("aggiornavalori"))
                     self.assertTrue(ricerca_avviata.wait(5))
                 self.assertIn("Ricerca prezzi già in corso", controllo.avvia_manutenzione("aggiornavalori"))
-                self.assertIn("Controlli di avvio", controllo.avvia("BOX7A", 1))
+                self.assertIn("Controlli di avvio", controllo.avvia("BOX7A", 1, ("99:token", 123, True)))
                 self.assertTrue(scansione_avviata.wait(5))
                 self.assertTrue(controllo.lavoro_prezzi.is_alive())
         finally:
@@ -914,48 +922,22 @@ class TestBot(TestCase):
         self.assertNotEqual(controllo.preventivi["pid"], os.getpid())
         self.assertIn("Prezzi aggiornati · 1 su 1 righe", controllo.avvisi.popleft())
 
-    def test_avvio_con_display_scollegato(self):
+    def test_acquisizione_in_un_processo_separato_dal_bot_e_dal_display(self):
         controllo = bot.ControlloScansione()
-        sondato = Event()
-        thread_terminato = Event()
-        verifiche = []
-        run = counter.run
-
-        def display(**kwargs):
-            try:
-                run(**kwargs)
-            finally:
-                thread_terminato.set()
-
-        def avvia(*_args, pronto, **_kwargs):
-            pronto()
-            verifiche.append((sondato.wait(3), thread_terminato.is_set()))
-
-        def assente():
-            sondato.set()
-            return None
-
-        with patch.object(bot, "FILE_STATO", self.dati / "stato.json"), \
-                patch("ciclo_scansione.avvia_scansione", side_effect=avvia) as avvia_scansione, \
-                patch.object(counter, "BLOCCO_DISPLAY", self.dati / "display.lock"), \
-                patch.object(counter, "porta_display", side_effect=assente), \
-                patch.object(counter, "run", side_effect=display):
-            controllo.esegui("BOX7A", 1)
-            self.assertTrue(thread_terminato.wait(3))
-        avvia_scansione.assert_called_once()
-        self.assertEqual(verifiche, [(True, False)])
-        self.assertIn("Scansione avviata", controllo.avvisi.popleft())
+        with patch.object(bot, "esegui_acquisizione", acquisizione_finta):
+            controllo.esegui("BOX7A", 1, ("99:token", 123, True))
+        self.assertNotEqual(controllo.avvisi.popleft(), os.getpid())
 
     def test_avvisi_di_fine_scansione(self):
         stato = self.dati / "stato.json"
         for motivo, titolo in (("totale_raggiunto", "Scansione completata"),
                                ("timeout_carta", "Scansione terminata per timeout")):
             with self.subTest(motivo=motivo), patch.object(bot, "FILE_STATO", stato):
-                controllo = bot.ControlloScansione()
+                invio = MagicMock()
 
                 def termina(*_args, **_kwargs):
                     bot.scrivi_json(stato, {"sessione": motivo, "motivo_fine": motivo, "carte": 1})
 
                 with patch("ciclo_scansione.avvia_scansione", side_effect=termina):
-                    controllo.esegui("BOX7A", 1)
-                self.assertIn(titolo, controllo.avvisi.popleft())
+                    bot.esegui_acquisizione("BOX7A", 1, Event(), invio, ("99:token", 123, True))
+                self.assertIn(titolo, invio.send.call_args.args[0])

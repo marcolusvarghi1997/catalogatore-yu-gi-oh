@@ -1,7 +1,7 @@
 """Risponde ai comandi Telegram e inoltra foto da verificare ed errori del catalogatore."""
 
 from collections import deque
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
 from html import escape
 from io import BytesIO
@@ -12,7 +12,7 @@ import re
 from secrets import token_hex
 from shutil import copyfile
 import sys
-from threading import Event, Thread
+from threading import Thread
 from time import monotonic, sleep, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -27,15 +27,17 @@ from archivio.foto import (
     CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, accoda_foto, foto_scansione, normalizza_id_scansione, valida_scatola,
 )
 from archivio.stato import (
-    BLOCCO_SCANNER, FILE_ERRORI, FILE_STATO, PENDENTE, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr, scrivi_json,
+    BLOCCO_SCANNER, COUNT_FILE, FILE_ERRORI, FILE_STATO, PENDENTE, RICHIESTA_ARRESTO,
+    blocco_esclusivo, lavori_ocr, scrivi_json,
 )
 
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
 from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
 from catalogo.schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, campi_mancanti
-from catalogo.sincronizzazione import CatalogoSincronizzato
+from catalogo.sincronizzazione import CatalogoSincronizzato, esegui_sincronizzazione
 from esp32 import protocollo
 from esp32.windows import diagnostica_esp32, porta_esp32
+from servizio_ocr import ProcessoOCR
 from telegram.diretta import Diretta
 from telegram.menu import CATEGORIE, COMANDI, categoria_comando, tastiera
 
@@ -272,8 +274,12 @@ def formatta_stato(stato, riepilogo=False, componenti=""):
     etichetta = "Ultima fase" if riepilogo else "Fase"
     contesto = f"Scatola · {stato.get('scatola', '—')}\n{etichetta} · {fase}"
     progresso = f"{carte}/{totale}" if totale else str(carte)
-    righe = [f"Carte elaborate · {progresso}", f"Tempo trascorso · {timedelta(seconds=secondi)}"]
-    if in_coda := stato.get("coda_ocr"):
+    righe = [f"Carte scaricate · {progresso}", f"Tempo trascorso · {timedelta(seconds=secondi)}"]
+    if riepilogo and stato.get("scatola"):
+        in_coda = len(lavori_ocr(PENDENTE))
+    else:
+        in_coda = stato.get("coda_ocr")
+    if in_coda:
         righe.insert(1, f"Carte in coda OCR · {in_coda}")
     if carte_sessione and secondi:
         righe.append(f"Media · {secondi / carte_sessione:.1f} s/carta · {60 * carte_sessione / secondi:.1f} carte/min")
@@ -524,7 +530,7 @@ def risposta_comando(comando):
         if (successiva := dati.get("successiva")) and successiva.get("fase") != "nessuna carta":
             dettagli.append(f"Carta successiva · {successiva['fase']}. Controlla la piattaforma prima di ripartire.")
         if in_coda:
-            dettagli.append(f"Carte in coda OCR · {len(in_coda)}. Riprendono al prossimo avvio della scansione.")
+            dettagli.append(f"Carte in coda OCR · {len(in_coda)}. Il bot le elabora anche a scanner fermo.")
         return messaggio("Scansione pendente", "\n".join(dettagli) or "Dettagli della scansione non disponibili.")
     if comando == "errori":
         return errori_recenti()
@@ -544,6 +550,57 @@ def esegui_aggiornamento_prezzi(invio, preventivi):
         invio.send((preventivi, risultato, dettaglio))
 
 
+def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
+    from ciclo_scansione import avvia_scansione
+    from telegram.calibrazione import seleziona_area
+
+    token, chat_id, conserva = calibrazione
+
+    def ritaglio(foto, area_precedente):
+        def annuncia(url):
+            api_telegram(token, "sendMessage", {
+                "chat_id": chat_id, "text": "Seleziona il ritaglio a 60° per avviare la scansione.",
+                "reply_markup": {"inline_keyboard": [[{"text": "Apri calibrazione", "web_app": {"url": url}}]]},
+            })
+        return seleziona_area(foto, token, chat_id, annuncia, area_precedente=area_precedente,
+                              arresto_richiesto=arresto.is_set)
+
+    def pronto():
+        invio.send(messaggio("Scansione avviata", f"Scatola · {scatola}"))
+
+    def recupero(riuscito):
+        if riuscito:
+            invio.send(messaggio("Recupero automatico riuscito", "IR libero. La scansione continua."))
+        else:
+            invio.send(messaggio("Recupero automatico avviato",
+                                  f"IR occupato. Lo scanner tenta di liberarlo, fino a {protocollo.RECUPERO_MAX} tentativi."))
+
+    with invio:
+        try:
+            precedente = leggi_json(FILE_STATO).get("sessione")
+            avvia_scansione(scatola, totale=totale, arresto_richiesto=arresto.is_set,
+                            pronto=pronto, avviso_recupero=recupero, seleziona_crop=ritaglio,
+                            conserva_calibrazione=conserva)
+            stato = leggi_json(FILE_STATO)
+            if stato.get("sessione") != precedente and stato.get("motivo_fine") == "totale_raggiunto":
+                invio.send(messaggio("Scansione completata",
+                                     f"Scatola · {scatola}\nCarte scaricate · {stato['carte']}/{totale}"))
+            elif stato.get("sessione") != precedente and stato.get("motivo_fine") == "timeout_carta":
+                invio.send(messaggio("Scansione terminata per timeout",
+                                     f"Scatola · {scatola}\nCarte scaricate · {stato['carte']}",
+                                     f"Nessun’altra carta rilevata entro {protocollo.TIMEOUT} s."))
+            elif arresto.is_set():
+                invio.send(messaggio("Scansione fermata", f"Scatola · {scatola}"))
+        except Exception as errore:
+            registra_problema("Sessione avviata da Telegram terminata con errore", errore)
+            if arresto.is_set():
+                invio.send(messaggio("Scansione fermata", f"Scatola · {scatola}"))
+            elif isinstance(errore, TimeoutError) or "TIMEOUT" in str(errore).upper():
+                invio.send(messaggio("Scansione terminata per timeout", f"Scatola · {scatola}"))
+            else:
+                invio.send(messaggio("Scansione interrotta", str(errore)))
+
+
 class ControlloScansione:
     def __init__(self):
         self.lavoro = None
@@ -555,18 +612,18 @@ class ControlloScansione:
         self.prossimo_aggiornamento = ora + INTERVALLO_VALORI
         self.prossime_nuove_carte = ora + INTERVALLO_NUOVE_CARTE
         self.preventivi = {}
-        self.arresto = Event()
+        self.arresto = get_context("spawn").Event()
         self.avvisi = deque()
 
-    def avvia(self, scatola, totale):
+    def avvia(self, scatola, totale, calibrazione):
         with blocco_esclusivo(BLOCCO_SCANNER) as libero:
             if not libero or any(lavoro is not None and lavoro.is_alive()
-                                 for lavoro in (self.lavoro, self.lavoro_catalogo)):
+                                 for lavoro in (self.lavoro, self.lavoro_foto, self.lavoro_catalogo)):
                 return messaggio("Scanner occupato", "Controlla la sessione con /status.")
         if PENDENTE.exists():
             return messaggio("Avvio bloccato", "C’è una carta in sospeso. Usa /pendente.")
         self.arresto.clear()
-        self.lavoro = Thread(target=self.esegui, args=(scatola, totale))
+        self.lavoro = Thread(target=self.esegui, args=(scatola, totale, calibrazione))
         self.lavoro.start()
         conteggio = totale if totale is not None else "automatico"
         return messaggio("Controlli di avvio", f"Scatola · {scatola}\nCarte previste · {conteggio}")
@@ -593,7 +650,11 @@ class ControlloScansione:
             if leggi_json(PENDENTE).get("scatola") == scatola:
                 return messaggio("Scansione in sospeso", "Risolvi la scansione con /pendente prima di azzerare.")
             CatalogoLocale(FILE_CATALOGO).stato_scatola(scatola, azzera=True)
-        return messaggio("Contatore azzerato", f"Scatola · {scatola}\nCarte elaborate · 0")
+            stato = leggi_json(FILE_STATO)
+            if stato.get("scatola") == scatola:
+                scrivi_json(FILE_STATO, dict(stato, carte=0, carte_iniziali=0, secondi=0))
+                scrivi_atomico(COUNT_FILE, lambda file: file.write(b"0\n"))
+        return messaggio("Contatore azzerato", f"Scatola · {scatola}\nCarte scaricate · 0")
 
     def richiedi_foto(self, token, chat_id):
         if self.lavoro_foto is not None and self.lavoro_foto.is_alive():
@@ -680,7 +741,7 @@ class ControlloScansione:
                 with blocco_esclusivo(BLOCCO_SCANNER) as libero:
                     if not libero:
                         raise OSError("Scanner occupato. Riprova quando è libero.")
-                    if PENDENTE.exists() and (scatola is None or leggi_json(PENDENTE).get("scatola") in {None, scatola}):
+                    if PENDENTE.exists() and scatola is not None and leggi_json(PENDENTE).get("scatola") in {None, scatola}:
                         raise ValueError("C’è una carta in sospeso. Usa /pendente.")
                     from catalogo.manutenzione import reset_catalogo
 
@@ -740,50 +801,24 @@ class ControlloScansione:
             registra_problema("Invio della foto dello scanner non riuscito", errore)
             self.avvisi.append(messaggio("Foto non inviata", "Riprova tra poco con /foto."))
 
-    def esegui(self, scatola, totale):
-        from ciclo_scansione import avvia_scansione
-
-        arresto_display = Event()
-
-        def mostra_conteggio():
+    def esegui(self, scatola, totale, calibrazione):
+        contesto = get_context("spawn")
+        ricezione, invio = contesto.Pipe(duplex=False)
+        with ricezione, invio:
+            processo = contesto.Process(target=esegui_acquisizione,
+                                        args=(scatola, totale, self.arresto, invio, calibrazione))
+            processo.start()
+            invio.close()
             try:
-                from minimonitor.counter import run
-
-                run(stop=arresto_display)
-            except Exception as errore:
-                registra_problema("Display Turing non disponibile", errore)
-
-        def pronto():
-            Thread(target=mostra_conteggio, daemon=True).start()
-            self.avvisi.append(messaggio("Scansione avviata", f"Scatola · {scatola}"))
-
-        def avviso_recupero(riuscito):
-            if riuscito:
-                self.avvisi.append(messaggio("Recupero automatico riuscito", "IR libero. La scansione continua."))
-            else:
-                self.avvisi.append(messaggio("Recupero automatico avviato",
-                                             f"IR occupato. Lo scanner tenta di liberarlo, fino a {protocollo.RECUPERO_MAX} tentativi."))
-
-        try:
-            precedente = leggi_json(FILE_STATO).get("sessione")
-            avvia_scansione(scatola, totale=totale, arresto_richiesto=self.arresto.is_set,
-                            pronto=pronto, foto_da_verificare=accoda_foto, avviso_recupero=avviso_recupero)
-            stato = leggi_json(FILE_STATO)
-            if stato.get("sessione") != precedente and stato.get("motivo_fine") == "totale_raggiunto":
-                self.avvisi.append(messaggio("Scansione completata",
-                                             f"Scatola · {scatola}\nCarte elaborate · {stato['carte']}/{totale}"))
-            elif stato.get("sessione") != precedente and stato.get("motivo_fine") == "timeout_carta":
-                self.avvisi.append(messaggio("Scansione terminata per timeout",
-                                             f"Scatola · {scatola}\nCarte elaborate · {stato['carte']}",
-                                             f"Nessun’altra carta rilevata entro {protocollo.TIMEOUT} s."))
-            elif self.arresto.is_set():
-                self.avvisi.append(messaggio("Scansione fermata", f"Scatola · {scatola}"))
-        except Exception as errore:
-            registra_problema("Sessione avviata da Telegram terminata con errore", errore)
-            if isinstance(errore, TimeoutError) or "TIMEOUT" in str(errore).upper():
-                self.avvisi.append(messaggio("Scansione terminata per timeout", f"Scatola · {scatola}"))
-        finally:
-            arresto_display.set()
+                while True:
+                    self.avvisi.append(ricezione.recv())
+            except EOFError:
+                pass
+            finally:
+                processo.join()
+                if processo.exitcode:
+                    registra_problema("Processo di acquisizione terminato", processo.exitcode)
+                processo.close()
 
 
 def inoltra_errori(invia, cursore, conferma):
@@ -827,7 +862,24 @@ def main():
         return 2
     with blocco_esclusivo(BLOCCO_BOT) as acquisito:
         if acquisito:
-            return ascolta(*credenziali)
+            from minimonitor.counter import run
+
+            contesto = get_context("spawn")
+            stop_servizi = contesto.Event()
+            with ExitStack() as servizi:
+                ocr = ProcessoOCR()
+                ocr.avvia()
+                servizi.callback(ocr.termina)
+                try:
+                    for nome, funzione in (("display", run), ("sheets", esegui_sincronizzazione)):
+                        processo = contesto.Process(target=funzione, kwargs={"stop": stop_servizi},
+                                                    name=f"catalogatore-{nome}", daemon=True)
+                        processo.start()
+                        servizi.callback(processo.close)
+                        servizi.callback(processo.join)
+                    return ascolta(*credenziali, verifica_ocr=ocr.verifica)
+                finally:
+                    stop_servizi.set()
     return 0
 
 
@@ -898,7 +950,7 @@ def registra_problema(contesto, errore):
     print(f"{contesto} ({dettaglio}).", file=sys.stderr)
 
 
-def ascolta(token, chat_id):
+def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
     avvio = int(time())
     scansione = ControlloScansione()
     diretta = Diretta(token, chat_id)
@@ -948,6 +1000,13 @@ def ascolta(token, chat_id):
         inviato = invia(testo, chiedi_risposta=True)
         richiesta_parametri = inviato["message_id"], comando, scatola, monotonic() + 300
 
+    def chiedi_carta_calibrazione(scatola, totale):
+        nonlocal richiesta_parametri
+        testo = messaggio("Prima carta per calibrare il ritaglio", f"Scatola · {scatola}",
+                          "Rispondi sì per catalogarla nella scatola oppure no per usarla solo per calibrare.")
+        inviato = invia(testo, chiedi_risposta=True)
+        richiesta_parametri = inviato["message_id"], "salva_calibrazione", (scatola, totale), monotonic() + 300
+
     def chiedi_conferma_azzeramento(scatola=None):
         nonlocal richiesta_reset
         codice = token_hex(3)
@@ -987,7 +1046,8 @@ def ascolta(token, chat_id):
             chiedi_parametri(comando, scatola, str(errore))
             return None
         if comando == "startscan":
-            return scansione.avvia(scatola, totale)
+            chiedi_carta_calibrazione(scatola, totale)
+            return None
         if comando == "fotocarta":
             return invia_foto_carta(token, chat_id, argomento)
         if comando == "archiviapendente":
@@ -1013,11 +1073,22 @@ def ascolta(token, chat_id):
         menu = tastiera(categoria_comando(comando)) if modifica is not None else None
         try:
             if comando == "stopscan":
-                if richiesta_parametri and richiesta_parametri[1] == "startscan":
+                if richiesta_parametri and richiesta_parametri[1] in {"startscan", "salva_calibrazione"}:
                     richiesta_parametri = None
                 testo = scansione.ferma()
-            elif comando in comandi_diretti and modifica is None and not diretto_e_recente(ricevuto):
+            elif (comando in comandi_diretti or risposta) and modifica is None and not diretto_e_recente(ricevuto):
                 testo = messaggio("Serve un nuovo comando", f"Invia /{comando} direttamente nella chat.")
+            elif risposta and comando == "salva_calibrazione":
+                richiesta_parametri = None
+                scatola, totale = risposta[2]
+                scelta = argomento.strip().casefold()
+                if monotonic() >= risposta[3]:
+                    testo = messaggio("Richiesta scaduta", "Invia di nuovo /startscan.")
+                elif scelta not in {"si", "sì", "no"}:
+                    chiedi_carta_calibrazione(scatola, totale)
+                    testo = None
+                else:
+                    testo = scansione.avvia(scatola, totale, (token, chat_id, scelta != "no"))
             elif comando in PARAMETRI_COMANDI:
                 testo = gestisci_parametri(comando, argomento, risposta)
             elif comando == "foto":
@@ -1100,6 +1171,7 @@ def ascolta(token, chat_id):
                 sleep(5)
         print("Bot del catalogatore in ascolto.")
         while True:
+            verifica_ocr()
             scansione.verifica_aggiornamento()
             try:
                 lavoro_catalogo = scansione.lavoro_catalogo
@@ -1155,7 +1227,7 @@ def ascolta(token, chat_id):
                     elif richiesta or risposta:
                         comando, argomento = richiesta or (risposta[1], ricevuto["text"].strip())
                         print(f"Comando Telegram · /{comando}")
-                        if comando in comandi_diretti or comando == "stopscan":
+                        if comando in comandi_diretti or comando in {"stopscan", "salva_calibrazione"}:
                             # Una risposta persa non deve rieseguire un comando con effetti.
                             salva_cursore(update=offset, update_salvato_il=int(time()))
                         esegui_comando(comando, argomento, risposta, ricevuto)

@@ -6,8 +6,8 @@ from unittest.mock import Mock, call, patch, sentinel
 
 from google.auth.exceptions import DefaultCredentialsError
 
-from .google_sheets import CatalogoGoogle, id_foglio_configurato
-from .schema import COLONNA_CARDMARKET, COLONNE, riga_catalogo
+from .google_sheets import CatalogoGoogle, ETICHETTA_STATISTICHE, id_foglio_configurato
+from .schema import COLONNE, COLONNE_CON_CARDMARKET, riga_catalogo
 
 
 class TestScritturaGoogle(TestCase):
@@ -72,14 +72,13 @@ class TestScritturaGoogle(TestCase):
         sessione = Mock()
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
         catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
-        with patch.object(catalogo, "_mantieni_altezze") as altezze, \
-                patch.object(catalogo, "_valori", return_value=[list(COLONNE)]):
+        catalogo.preambolo = 1
+        with patch.object(catalogo, "_valori", return_value=[[ETICHETTA_STATISTICHE, 0], list(COLONNE)]):
             catalogo.azzera(5)
-        altezze.assert_called_once_with(1, 5)
         modifiche = sessione.post.call_args.kwargs["json"]["requests"][0]["updateCells"]
-        self.assertEqual(modifiche["range"]["endRowIndex"], 5)
+        self.assertEqual((modifiche["range"]["startRowIndex"], modifiche["range"]["endRowIndex"]), (2, 6))
         self.assertEqual(modifiche["fields"], "userEnteredValue")
-        self.assertEqual(len(modifiche["rows"]), 1)
+        self.assertEqual(modifiche["rows"], [])
 
     def test_elimina_righe_solo_negli_intervalli_indicati_dal_basso(self):
         sessione = Mock()
@@ -110,21 +109,25 @@ class TestScritturaGoogle(TestCase):
             catalogo.scrivi_valori({8: (None, "0.35", None)})
         altezze.assert_called_once_with(8, 8)
         self.assertEqual(sessione.post.call_args_list[0].kwargs["json"]["data"], [
-            {"range": "'Carte'!E8:G8", "values": [[None, 0.35, None]]},
+            {"range": "'Carte'!G8:I8", "values": [[None, 0.35, None]]},
         ])
 
-    def test_migrazione_inserisce_la_colonna_f_e_la_sua_intestazione_insieme(self):
+    def test_migrazione_sposta_le_colonne_e_inserisce_statistiche_con_formule(self):
         sessione = Mock()
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
-        catalogo.griglia = {"sheetId": 7}
-        catalogo.aggiungi_cardmarket()
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        self.assertTrue(catalogo.migra(COLONNE_CON_CARDMARKET))
         richieste = sessione.post.call_args.kwargs["json"]["requests"]
-        self.assertEqual(richieste[0]["insertDimension"]["range"],
-                         {"sheetId": 7, "dimension": "COLUMNS", "startIndex": 5, "endIndex": 6})
-        self.assertEqual(richieste[1]["updateCells"]["start"],
-                         {"sheetId": 7, "rowIndex": 0, "columnIndex": 5})
-        self.assertEqual(richieste[1]["updateCells"]["rows"],
-                         [{"values": [{"userEnteredValue": {"stringValue": COLONNA_CARDMARKET}}]}])
+        self.assertEqual(richieste[0]["moveDimension"]["destinationIndex"], 4)
+        self.assertEqual(richieste[1]["moveDimension"]["destinationIndex"], 5)
+        self.assertEqual(richieste[2]["insertDimension"]["range"],
+                         {"sheetId": 7, "dimension": "ROWS", "startIndex": 0, "endIndex": 1})
+        statistiche, intestazioni = richieste[3]["updateCells"]["rows"]
+        self.assertEqual([c["userEnteredValue"]["stringValue"] for c in intestazioni["values"]], list(COLONNE))
+        self.assertEqual(statistiche["values"][1]["userEnteredValue"], {"formulaValue": "=COUNTA(A3:A)"})
+        self.assertEqual(statistiche["values"][5]["userEnteredValue"], {"formulaValue": "=SUM(G3:G)"})
+        self.assertEqual(catalogo._intervallo(2, 2).split(":")[0], "'Carte'!A3")
+        self.assertFalse(catalogo.migra(COLONNE))
 
     def test_completamento_scrive_solo_i_campi_scelti_e_conserva_gli_zeri(self):
         sessione = Mock()
@@ -140,6 +143,18 @@ class TestScritturaGoogle(TestCase):
                 {"range": "'Carte'!D8", "values": [["04674609"]]},
             ],
         }))
+
+    def test_correzione_non_scrive_se_la_riga_cambia_prima_del_batch(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        id_ = "000001"
+        prima = riga_catalogo([id_, "Drago Bianco"])
+        modificata = riga_catalogo([id_, "Kuriboh"])
+        with patch.object(catalogo, "_mantieni_altezze"), \
+                patch.object(catalogo, "leggi", return_value=(COLONNE, {id_: modificata})):
+            self.assertFalse(catalogo.scrivi_celle({2: {2: "Mago Nero"}}, attesi={id_: prima}))
+        sessione.post.assert_not_called()
 
     def test_id_progressivo_numerico_letto_da_sheets_viene_normalizzato(self):
         sessione = Mock()

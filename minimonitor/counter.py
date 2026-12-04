@@ -1,4 +1,5 @@
 import argparse
+import json
 import sys
 from array import array
 from functools import lru_cache
@@ -13,7 +14,8 @@ from serial.tools.list_ports import comports
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from archivio.stato import COUNT_FILE, blocco_esclusivo
+from archivio.stato import COUNT_FILE, FILE_STATO, blocco_esclusivo
+from catalogo.locale import FILE_CATALOGO, CatalogoLocale
 from porte_usb import display_turing
 
 WIDTH, HEIGHT = 480, 320
@@ -22,6 +24,7 @@ BLOCCO_DISPLAY = COUNT_FILE.with_name("minimonitor.lock")
 BACKGROUND = (0, 0, 0)
 GAP = 8
 FLIP_STEPS = (-0.74, -0.43, -0.18, 0.0, 0.30, 0.63, 1.0)
+COLORI = (("#ffffff", "#ededea"), ("#78e4d7", "#52bbaf"))
 
 
 def parse_count(text):
@@ -42,11 +45,11 @@ def read_count(path, previous):
     return previous
 
 
-def layout(length):
+def layout(length, riga=0):
     width = min(100, (WIDTH - 36 - GAP * (length - 1)) // length)
-    height = 2 * round(width * 0.78)
+    height = min(128, 2 * round(width * 0.78))
     left = (WIDTH - length * (width + GAP) + GAP) // 2
-    return left, (HEIGHT - height) // 2, width, height
+    return left, riga * (HEIGHT // 2) + (HEIGHT // 2 - height) // 2, width, height
 
 
 @lru_cache(maxsize=12)
@@ -59,13 +62,14 @@ def digit_font(height):
 
 
 @lru_cache(maxsize=12)
-def tile_face(width, height):
+def tile_face(width, height, riga):
     tile = Image.new("RGB", (width, height), BACKGROUND)
     draw = ImageDraw.Draw(tile)
     radius = max(3, width // 18)
     middle = height // 2
-    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius, fill="#ffffff", outline="#d9d9d6")
-    draw.rounded_rectangle((1, middle - radius, width - 2, height - 2), radius, fill="#ededea")
+    sopra, sotto = COLORI[riga]
+    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius, fill=sopra, outline=sotto)
+    draw.rounded_rectangle((1, middle - radius, width - 2, height - 2), radius, fill=sotto)
     return tile
 
 
@@ -81,10 +85,10 @@ def digit_ink(digit, width, height):
     return ink
 
 
-def digit_tile(ink):
+def digit_tile(ink, riga):
     width, height = ink.size
     middle = height // 2
-    tile = tile_face(width, height).copy()
+    tile = tile_face(width, height, riga).copy()
     tile.paste((0, 0, 0), (0, 0, width, height), ink)
     draw = ImageDraw.Draw(tile)
     draw.line((0, middle - 1, width - 1, middle - 1), fill="#333333")
@@ -114,32 +118,35 @@ def flip_tile(old, new, step):
     return ink
 
 
-def render(count):
-    digits = f"{count:0{MIN_DIGITS}d}"
-    left, top, width, height = layout(len(digits))
+def render(count, complete=0):
     image = Image.new("RGB", (WIDTH, HEIGHT), BACKGROUND)
-    for index, digit in enumerate(digits):
-        image.paste(digit_tile(digit_ink(digit, width, height)), (left + index * (width + GAP), top))
+    for riga, valore in enumerate((count, complete)):
+        digits = f"{valore:0{MIN_DIGITS}d}"
+        left, top, width, height = layout(len(digits), riga)
+        for index, digit in enumerate(digits):
+            image.paste(digit_tile(digit_ink(digit, width, height), riga), (left + index * (width + GAP), top))
     return image
 
 
-def flip_frames(previous, count):
+def flip_frames(previous, count, riga):
     old, new = f"{previous:0{MIN_DIGITS}d}", f"{count:0{MIN_DIGITS}d}"
     if len(old) != len(new):
-        yield 0, 0, render(count)
+        top = riga * (HEIGHT // 2)
+        image = render(count, count)
+        yield 0, top, image.crop((0, top, WIDTH, top + HEIGHT // 2))
         return
-    left, top, width, height = layout(len(new))
+    left, top, width, height = layout(len(new), riga)
     pitch = width + GAP
     changed = [index for index in reversed(range(len(new))) if old[index] != new[index]]
     if not changed:
         return
-    shown = {index: digit_tile(digit_ink(old[index], width, height)) for index in changed}
+    shown = {index: digit_tile(digit_ink(old[index], width, height), riga) for index in changed}
     for step in FLIP_STEPS:
         # Le cifre del riporto arrivano insieme all'ultimo fotogramma del flip.
         for index in (changed if step == 1.0 else changed[:1]):
             old_ink = digit_ink(old[index], width, height)
             new_ink = digit_ink(new[index], width, height)
-            tile = digit_tile(flip_tile(old_ink, new_ink, step))
+            tile = digit_tile(flip_tile(old_ink, new_ink, step), riga)
             dirty = ImageChops.difference(shown[index], tile).getbbox()
             if dirty:
                 yield left + index * pitch + dirty[0], top + dirty[1], tile.crop(dirty)
@@ -178,10 +185,31 @@ def send_bitmap(port, x, y, image):
 
 def show_count(port, count, previous=None):
     if previous is None:
-        send_bitmap(port, 0, 0, render(count))
+        send_bitmap(port, 0, 0, render(*count))
         return
-    for x, y, image in flip_frames(previous, count):
-        send_bitmap(port, x, y, image)
+    for riga, (prima, valore) in enumerate(zip(previous, count)):
+        for x, y, image in flip_frames(prima, valore, riga):
+            send_bitmap(port, x, y, image)
+
+
+def modifica(path):
+    try:
+        return path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def leggi_complete(stato, catalogo, precedente):
+    try:
+        scatola = json.loads(stato.read_bytes()).get("scatola")
+        chiave = scatola, modifica(catalogo.percorso), modifica(catalogo.azzeramenti_scatole)
+        if chiave != precedente[0]:
+            return chiave, catalogo.complete_scatola(scatola) if scatola else 0
+    except FileNotFoundError:
+        return None, 0
+    except (OSError, ValueError):
+        pass
+    return precedente
 
 
 def porta_display():
@@ -191,6 +219,8 @@ def porta_display():
 def run(count_file=COUNT_FILE, value=None, porta=None, *, stop=None):
     stop = stop if stop is not None else Event()
     count = 0 if value is None else value
+    complete = None, 0
+    catalogo = CatalogoLocale(FILE_CATALOGO)
     last_error = None
     while not stop.is_set():
         try:
@@ -211,9 +241,12 @@ def run(count_file=COUNT_FILE, value=None, porta=None, *, stop=None):
                         port.in_waiting
                         if value is None:
                             count = read_count(count_file, count)
-                        if count != shown:
-                            show_count(port, count, shown)
-                            shown = count
+                            if count_file == COUNT_FILE:
+                                complete = leggi_complete(FILE_STATO, catalogo, complete)
+                        valori = count, complete[1]
+                        if valori != shown:
+                            show_count(port, valori, shown)
+                            shown = valori
                         if value is not None or ultimo:
                             port.flush()
                             return
@@ -239,7 +272,8 @@ def main():
         value = parse_count(args.value) if args.value is not None else None
         if args.preview:
             count = read_count(args.count_file, 0) if value is None else value
-            render(count).save(args.preview)
+            completo = leggi_complete(FILE_STATO, CatalogoLocale(FILE_CATALOGO), (None, 0))[1]
+            render(count, completo if value is None and args.count_file == COUNT_FILE else 0).save(args.preview)
         else:
             run(args.count_file, value, args.port)
     except (ValueError, OSError) as error:

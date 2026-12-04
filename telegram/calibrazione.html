@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calibrazione crop</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  body { margin: 0 auto; padding: 18px; max-width: 760px; font: 16px system-ui, sans-serif;
+         color: var(--tg-theme-text-color, #eef2f5); background: var(--tg-theme-bg-color, #18212a); }
+  p { margin: 0 0 14px; }
+  #campo { position: relative; width: fit-content; margin: auto; line-height: 0; touch-action: none; user-select: none; }
+  img { max-width: 100%; max-height: 66dvh; display: block; }
+  #selezione { position: absolute; pointer-events: none; box-sizing: border-box;
+               border: 2px solid #fff; outline: 1px solid #173048; background: #368f9c30; }
+  button { width: 100%; margin-top: 14px; padding: 12px; border: 0; border-radius: 8px; font: inherit;
+           color: var(--tg-theme-button-text-color, #fff); background: var(--tg-theme-button-color, #237c89); }
+  button:disabled { opacity: .5; }
+  #stato { margin-top: 12px; }
+</style>
+<p>Trascina un rettangolo intorno a tutta la carta.</p>
+<div id="campo" tabindex="0" aria-label="Ritaglio. Usa le frecce per spostare e Maiusc più freccia per ridimensionare.">
+  <img id="foto" alt="Scatto della piattaforma a 60 gradi" draggable="false">
+  <div id="selezione" hidden></div>
+</div>
+<button id="salva" disabled>Salva ritaglio</button>
+<p id="stato" role="status"></p>
+<script>
+  const tg = window.Telegram?.WebApp;
+  const campo = document.getElementById('campo');
+  const foto = document.getElementById('foto');
+  const selezione = document.getElementById('selezione');
+  const salva = document.getElementById('salva');
+  const stato = document.getElementById('stato');
+  const intestazioni = {'X-Telegram-Init-Data': tg?.initData || ''};
+  let inizio, area, caricata = false;
+
+  const limita = n => Math.max(0, Math.min(1, n));
+  function punto(evento) {
+    const r = campo.getBoundingClientRect();
+    return [limita((evento.clientX - r.left) / r.width), limita((evento.clientY - r.top) / r.height)];
+  }
+  function mostra([x1, y1, x2, y2]) {
+    area = [x1, y1, x2, y2];
+    Object.assign(selezione.style, {left: x1 * 100 + '%', top: y1 * 100 + '%',
+      width: (x2 - x1) * 100 + '%', height: (y2 - y1) * 100 + '%'});
+    selezione.hidden = false;
+    salva.disabled = x2 - x1 < .08 || y2 - y1 < .08;
+  }
+  function trascina(evento) {
+    if (!inizio) return;
+    const [x, y] = punto(evento);
+    mostra([Math.min(x, inizio[0]), Math.min(y, inizio[1]), Math.max(x, inizio[0]), Math.max(y, inizio[1])]);
+  }
+  campo.addEventListener('pointerdown', evento => {
+    if (!caricata || !evento.isPrimary || evento.button !== 0) return;
+    campo.setPointerCapture(evento.pointerId);
+    inizio = punto(evento);
+    trascina(evento);
+  });
+  campo.addEventListener('pointermove', trascina);
+  campo.addEventListener('pointerup', evento => { trascina(evento); inizio = null; });
+  campo.addEventListener('pointercancel', () => { inizio = null; });
+  campo.addEventListener('keydown', evento => {
+    const delta = {ArrowUp: [0, -.01], ArrowDown: [0, .01], ArrowLeft: [-.01, 0], ArrowRight: [.01, 0]}[evento.key];
+    if (!caricata || !delta) return;
+    evento.preventDefault();
+    const [x1, y1, x2, y2] = area || [.25, .25, .75, .75];
+    const [dx, dy] = delta;
+    const x = Math.max(-x1, Math.min(1 - x2, dx)), y = Math.max(-y1, Math.min(1 - y2, dy));
+    mostra(evento.shiftKey ? [x1, y1, Math.min(1, Math.max(x1 + .081, x2 + dx)),
+      Math.min(1, Math.max(y1 + .081, y2 + dy))] : [x1 + x, y1 + y, x2 + x, y2 + y]);
+  });
+  salva.addEventListener('click', async () => {
+    salva.disabled = true;
+    try {
+      const risposta = await fetch('/area', {method: 'POST', headers: {...intestazioni, 'Content-Type': 'application/json'},
+        body: JSON.stringify(area)});
+      if (!risposta.ok) throw new Error();
+      stato.textContent = 'Ritaglio acquisito.';
+      tg?.close();
+    } catch { stato.textContent = 'Salvataggio non riuscito. Riprova o riapri la calibrazione dal bot.'; salva.disabled = false; }
+  });
+  (async () => {
+    try {
+      tg?.ready();
+      tg?.expand();
+      const risposta = await fetch('/foto', {headers: intestazioni});
+      if (!risposta.ok) throw new Error();
+      const url = URL.createObjectURL(await risposta.blob());
+      foto.src = url;
+      try {
+        await foto.decode();
+        caricata = true;
+        const precedente = JSON.parse(risposta.headers.get('X-Area'));
+        if (precedente) mostra(precedente);
+      } finally { URL.revokeObjectURL(url); }
+    } catch { stato.textContent = 'Apri la calibrazione dalla chat Telegram autorizzata.'; }
+  })();
+</script>
+</html>

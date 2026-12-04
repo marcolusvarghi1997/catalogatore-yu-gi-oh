@@ -9,13 +9,18 @@ from xml.etree import ElementTree
 
 import requests
 
-from archivio.foto import CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, valida_scatola
-from archivio.stato import CARTELLA_OCR, PENDENTE, blocco_esclusivo, lavori_ocr, scrivi_json
+from archivio.file_locali import scrivi_atomico
+from archivio.foto import CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, PROGRESSIVO_SCANSIONI, valida_scatola
+from archivio.stato import (
+    BLOCCO_OCR, CARTELLA_OCR, COUNT_FILE, FILE_STATO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
+    blocco_esclusivo, lavori_ocr, scrivi_json,
+)
 
 from .cardmarket import quotazioni_euro
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, leggi_azzeramento
-from .schema import CELLE_VALORE, COLONNE, COLONNE_PRECEDENTI, COLONNE_VALORE, testo_cella
+from .schema import CELLE_VALORE, COLONNE, COLONNE_VALORE, testo_cella
+from .sincronizzazione import CatalogoSincronizzato, I_EDITABILI, I_FONTE, MANUALE
 from .tcgplayer import TCGPlayer
 from .trading_card_mint import TradingCardMint
 
@@ -25,17 +30,33 @@ BLOCCO_PUBBLICAZIONE = FILE_CATALOGO.with_name("prezzi.lock")
 I_CODICE = COLONNE.index("Codice set")
 I_SET = COLONNE.index("Set")
 I_SCATOLA = COLONNE.index("Scatola")
+I_RARITA = COLONNE.index("Rarità")
+I_RARITA_POSSIBILI = COLONNE.index("Rarità possibili")
 
 
 def reset_catalogo(scatola=None):
     if scatola is not None:
         scatola = valida_scatola(scatola)
-    with blocco_esclusivo(BLOCCO_PUBBLICAZIONE) as libero:
-        if not libero:
-            raise OSError("Pubblicazione prezzi in corso. Riprova l’azzeramento tra poco.")
-        locale = CatalogoLocale(FILE_CATALOGO)
-        with locale.allineamento():
-            return _reset_catalogo(locale, scatola)
+    with blocco_esclusivo(FILE_CATALOGO.with_name(BLOCCO_OCR.name)) as ocr_libero:
+        if not ocr_libero:
+            raise OSError("Elaborazione OCR in corso. Riprova l’azzeramento tra poco.")
+        with blocco_esclusivo(BLOCCO_PUBBLICAZIONE) as prezzi_liberi:
+            if not prezzi_liberi:
+                raise OSError("Pubblicazione prezzi in corso. Riprova l’azzeramento tra poco.")
+            locale = CatalogoLocale(FILE_CATALOGO)
+            with locale.allineamento():
+                return _reset_catalogo(locale, scatola)
+
+
+def reset_catalogo_google():
+    """Svuota le righe della scheda Carte, conservando statistiche e intestazioni."""
+    locale = CatalogoLocale(FILE_CATALOGO)
+    with locale.allineamento():
+        google = CatalogoGoogle.da_ambiente()
+        intestazioni, online = google.leggi()
+        google.migra(intestazioni)
+        google.azzera(len(online) + 1)
+        return len(online)
 
 
 def _reset_catalogo(locale, scatola):
@@ -55,7 +76,7 @@ def _reset_catalogo(locale, scatola):
     google = CatalogoGoogle.da_ambiente()
     if azzeramento is not None and azzeramento["id_foglio"] != google.id_foglio:
         raise ValueError("L’azzeramento in sospeso appartiene a un altro foglio.")
-    _, online = google.leggi()
+    intestazioni, online = google.leggi()
     locali = {}
     if scatola is not None or azzeramento is None:
         _, locali = locale.leggi(durante_azzeramento=True)
@@ -71,6 +92,7 @@ def _reset_catalogo(locale, scatola):
         scrivi_json(RESET_IN_CORSO, azzeramento)
 
     if scatola is None:
+        google.migra(intestazioni)
         google.azzera(len(online) + 1)
     elif da_sheets:
         google.elimina_righe([numero for numero, id_ in enumerate(online, 2) if id_ in da_sheets])
@@ -82,6 +104,9 @@ def _reset_catalogo(locale, scatola):
         if scatola is None:
             locale.scrivi({})
             locale.azzeramenti_scatole.unlink(missing_ok=True)
+            for file in (PROGRESSIVO_SCANSIONI, FILE_STATO, RICHIESTA_ARRESTO, PENDENTE, FOTO_DOPO_RECUPERO):
+                (dati / file.name).unlink(missing_ok=True)
+            scrivi_atomico(dati / COUNT_FILE.name, lambda file: file.write(b"0\n"))
         else:
             if da_csv:
                 locale.scrivi({id_: riga for id_, riga in locali.items() if id_ not in da_csv})
@@ -121,13 +146,13 @@ def cambio_usd(sessione):
     raise ValueError("La BCE non ha restituito un cambio USD/EUR valido.")
 
 
-def minimo_euro(tcgplayer, mint, codice, nome_set, cambio):
+def minimo_euro(tcgplayer, mint, codice, nome_set, cambio, rarita=""):
     try:
-        offerte_tcg = tcgplayer.offerte_usd(codice, nome_set)
+        offerte_tcg = tcgplayer.offerte_usd(codice, nome_set, rarita)
     except (OSError, ValueError, KeyError) as errore:
         print(f"TCGplayer · {codice} · {type(errore).__name__}")
         offerte_tcg = None
-    offerte_mint = mint.offerte_usd(codice)
+    offerte_mint = mint.offerte_usd(codice, rarita)
     offerte = (offerte_tcg or []) + (offerte_mint or [])
     if not offerte:
         return (None, None) if offerte_tcg is None or offerte_mint is None else ("", "")
@@ -141,12 +166,34 @@ def _prezzi_diversi(riga, valori):
                for nuovo, attuale in zip(valori, riga[CELLE_VALORE]))
 
 
+def _chiave_stampa(riga):
+    rarita = riga[I_RARITA].strip()
+    chiave = (riga[I_CODICE].strip().upper(), riga[I_SET])
+    return (*chiave, rarita) if rarita else chiave
+
+
+def _edizione(riga):
+    return (*_chiave_stampa(riga), *(riga[indice] for indice in I_EDITABILI))
+
+
+def _valutabile(riga):
+    if not riga[I_CODICE].strip():
+        return False
+    if riga[I_FONTE] == MANUALE and not riga[I_SET]:
+        return False
+    rarita = riga[I_RARITA].strip().casefold()
+    opzioni = riga[I_RARITA_POSSIBILI]
+    return not rarita or not opzioni or rarita in {opzione.strip().casefold() for opzione in opzioni.split(",")}
+
+
 def aggiorna_valori(preventivi=None):
     locale = CatalogoLocale(FILE_CATALOGO)
+    google = CatalogoGoogle.da_ambiente()
+    CatalogoSincronizzato(locale, google).sincronizza()
     with locale.transazione():
-        intestazioni, righe = locale.leggi()
-    da_valutare = {identificativo: (riga[I_CODICE].strip().upper(), riga[I_SET])
-                   for identificativo, riga in righe.items() if riga[I_CODICE].strip()}
+        _, righe = locale.leggi()
+    da_valutare = {identificativo: _chiave_stampa(riga)
+                   for identificativo, riga in righe.items() if _valutabile(riga)}
     preventivi = {} if preventivi is None else preventivi
     for chiave, valori in preventivi.items():
         if len(valori) == 2:
@@ -174,14 +221,14 @@ def aggiorna_valori(preventivi=None):
             for chiave in mancanti:
                 valore, cm, link = preventivi.get(chiave, da_cercare)
                 if valore is None and cambio is not None:
-                    valore, link = minimo_euro(tcgplayer, mint, *chiave, cambio)
+                    valore, link = minimo_euro(tcgplayer, mint, *chiave[:2], cambio, *chiave[2:])
                 preventivi[chiave] = valore, cardmarket.get(chiave, cm), link
     proposte = {}
     for identificativo, chiave in da_valutare.items():
         prezzo = preventivi.get(chiave)
         if prezzo is not None and _prezzi_diversi(righe[identificativo], prezzo):
-            proposte[identificativo] = (chiave[0], prezzo)
-    if not proposte and intestazioni != COLONNE_PRECEDENTI:
+            proposte[identificativo] = (_edizione(righe[identificativo]), prezzo)
+    if not proposte:
         return 0, len(da_valutare)
     return pubblica_valori(locale, proposte), len(da_valutare)
 
@@ -191,36 +238,44 @@ def pubblica_valori(locale, proposte):
         if not libero or RESET_IN_CORSO.exists():
             raise OSError("Catalogo in manutenzione. Riprova l’aggiornamento prezzi tra poco.")
         google = CatalogoGoogle.da_ambiente()
+        with locale.allineamento():
+            return _pubblica_valori(locale, google, proposte)
+
+
+def _pubblica_valori(locale, google, proposte):
+    catalogo = CatalogoSincronizzato(locale, google)
+    intestazioni, online = google.leggi()
+    if intestazioni != COLONNE:
+        return 0
+    _, righe = locale.leggi()
+    if any(id_ in online and _edizione(riga) != _edizione(online[id_]) for id_, riga in righe.items()):
+        catalogo._sincronizza(None)
         intestazioni, online = google.leggi()
-        if intestazioni == COLONNE_PRECEDENTI:
-            with locale.allineamento():
-                intestazioni, online = google.leggi()
-                if intestazioni == COLONNE_PRECEDENTI:
-                    google.aggiungi_cardmarket()
-                    intestazioni = COLONNE
-        # Con le intestazioni correnti scansione e sincronizzazione aggiungono soltanto righe.
-        if intestazioni != COLONNE:
+    aggiornamenti = {}
+    confermate = {}
+    for numero, (identificativo, riga) in enumerate(online.items(), 2):
+        proposta = proposte.get(identificativo)
+        if proposta and proposta[0] == _edizione(riga):
+            confermate[identificativo] = proposta
+            if _prezzi_diversi(riga, proposta[1]):
+                aggiornamenti[numero] = proposta[1]
+    if aggiornamenti:
+        google.scrivi_valori(aggiornamenti)
+        _, conferma = google.leggi()
+        if [(id_, _edizione(riga)) for id_, riga in conferma.items()] != [
+            (id_, _edizione(riga)) for id_, riga in online.items()
+        ]:
+            catalogo._sincronizza(None)
             return 0
-        aggiornamenti = {}
-        confermate = {}
-        for numero, (identificativo, riga) in enumerate(online.items(), 2):
-            proposta = proposte.get(identificativo)
-            if proposta and proposta[0] == riga[I_CODICE].strip().upper():
-                confermate[identificativo] = proposta
-                if _prezzi_diversi(riga, proposta[1]):
-                    aggiornamenti[numero] = proposta[1]
-        if aggiornamenti:
-            google.scrivi_valori(aggiornamenti)
-        with locale.transazione():
-            intestazioni_locali, correnti = locale.leggi()
-            modificate = 0
-            for identificativo, (codice, prezzo) in confermate.items():
-                riga = correnti.get(identificativo)
-                if (riga and riga[I_CODICE].strip().upper() == codice
-                        and _prezzi_diversi(riga, prezzo)):
-                    riga[CELLE_VALORE] = [attuale if nuovo is None else nuovo
-                                         for nuovo, attuale in zip(prezzo, riga[CELLE_VALORE], strict=True)]
-                    modificate += 1
-            if modificate or intestazioni_locali == COLONNE_PRECEDENTI:
-                locale.scrivi(correnti)
-        return modificate
+    with locale.transazione():
+        _, correnti = locale.leggi()
+        modificate = 0
+        for identificativo, (edizione, prezzo) in confermate.items():
+            riga = correnti.get(identificativo)
+            if riga and _edizione(riga) == edizione and _prezzi_diversi(riga, prezzo):
+                riga[CELLE_VALORE] = [attuale if nuovo is None else nuovo
+                                     for nuovo, attuale in zip(prezzo, riga[CELLE_VALORE], strict=True)]
+                modificate += 1
+        if modificate:
+            locale.scrivi(correnti)
+    return modificate

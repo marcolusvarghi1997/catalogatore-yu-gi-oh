@@ -13,7 +13,7 @@ class TestCardmarket(TestCase):
         catalogo = dati / "cardinfo.json"
         catalogo.write_text(json.dumps({"data": [
             {"name": "Drago", "card_sets": [
-                {"set_code": "SET1-EN001", "set_name": "Set Uno"},
+                {"set_code": "SET1-EN001", "set_name": "Set Uno", "set_rarity": "Rare"},
                 {"set_code": "SET2-EN003", "set_name": "Set Due"},
             ]},
             {"name": "Mago", "card_sets": [{"set_code": "SET1-EN002", "set_name": "Set Uno"}]},
@@ -40,6 +40,14 @@ class TestCardmarket(TestCase):
         for _ in range(2):
             self.assertEqual(quotazioni_euro(sessione, chiavi, catalogo=catalogo, cache=dati), attesi)
         self.assertEqual(sessione.get.call_count, 2)
+
+        con_rarita = [("SET1-EN001", "Set Uno", "Rare"), ("SET1-EN001", "Set Uno", "Ultra Rare")]
+        self.assertEqual(quotazioni_euro(sessione, con_rarita, catalogo=catalogo, cache=dati),
+                         dict.fromkeys(con_rarita, ""))
+        solo_prodotto = {**prodotti, "products": [p for p in prodotti["products"] if p["idProduct"] != 102]}
+        (dati / "products_singles_3.json").write_text(json.dumps(solo_prodotto), encoding="utf-8")
+        self.assertEqual(quotazioni_euro(sessione, con_rarita, catalogo=catalogo, cache=dati),
+                         dict(zip(con_rarita, ("1.1", ""))))
 
         prodotti["products"].append({"idExpansion": 2, "idProduct": 202, "name": "Mago"})
         (dati / "products_singles_3.json").write_text(json.dumps(prodotti), encoding="utf-8")

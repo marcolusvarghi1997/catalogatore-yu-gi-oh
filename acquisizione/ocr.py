@@ -59,6 +59,19 @@ def ruota_foto(immagine, gradi):
 
 class Riconoscitore:
     def __init__(self, percorsi):
+        self.carica_cataloghi(percorsi)
+        directml = str(Path(sys.prefix) / "directml")
+        abilita_gpu = os.environ.get("CATALOGATORE_OCR", "").lower() != "cpu"
+        if abilita_gpu and Path(directml).is_dir() and directml not in sys.path:
+            sys.path.insert(0, directml)
+        from onnxruntime import get_available_providers
+        from rapidocr_onnxruntime import RapidOCR
+
+        usa_dml = abilita_gpu and "DmlExecutionProvider" in get_available_providers()
+        self.ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, max_side_len=LATO_OCR,
+                            det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml)
+
+    def carica_cataloghi(self, percorsi):
         self.carte = {}
         self.italiano = {}
         self.inglese = {}
@@ -84,16 +97,6 @@ class Riconoscitore:
                 for stampa in carta.get("card_sets", []):
                     chiave_set = chiave(stampa["set_code"])
                     self.stampe[chiave_set].append((identita, stampa))
-        directml = str(Path(sys.prefix) / "directml")
-        abilita_gpu = os.environ.get("CATALOGATORE_OCR", "").lower() != "cpu"
-        if abilita_gpu and Path(directml).is_dir() and directml not in sys.path:
-            sys.path.insert(0, directml)
-        from onnxruntime import get_available_providers
-        from rapidocr_onnxruntime import RapidOCR
-
-        usa_dml = abilita_gpu and "DmlExecutionProvider" in get_available_providers()
-        self.ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, max_side_len=LATO_OCR,
-                            det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml)
 
     def leggi_fotogramma(self, immagine, angolo):
         import numpy as np
@@ -239,8 +242,8 @@ class Riconoscitore:
             stampe = self._stampa_probabile(carta, righe, identita_forte)
             if stampe:
                 fonte += " (stampa stimata)"
-        codice_set = univoco(stampe, "set_code")
-        lingua = re.search(r"-([A-Z]{2})[A-Z]?[0-9]+$", codice_set)
+        dati_catalogo = self.dati_catalogo(identita, stampe)
+        codice_set = dati_catalogo["Codice set"]
         codice_letto = evidenza(righe, lambda testo: bool(codice_set) and chiave(testo) == chiave(codice_set))
         if not codice_letto[0]:
             codice_letto = evidenza(righe, lambda testo: bool(codice_set)
@@ -254,15 +257,29 @@ class Riconoscitore:
                     statistiche[campo.upper()].append((valore, score))
         atk, fiducia_atk = statistica_ocr(statistiche["ATK"])
         difesa, fiducia_difesa = statistica_ocr(statistiche["DEF"])
+        return {
+            **stampati, **dati_catalogo,
+            "Passcode": dati_catalogo["Passcode"] or stampati["Passcode"],
+            "Fonte riconoscimento": fonte, "Confidenza OCR": round(confidenza, 3),
+            "Nome OCR": nome_letto[0], "Confidenza nome OCR": nome_letto[1],
+            "Codice set OCR": codice_letto[0] or stampati["Codice set OCR"],
+            "Confidenza codice set OCR": codice_letto[1] or stampati["Confidenza codice set OCR"],
+            "ATK OCR": atk, "Confidenza ATK OCR": fiducia_atk,
+            "DEF OCR": difesa, "Confidenza DEF OCR": fiducia_difesa,
+        }
+
+    def dati_catalogo(self, identita, stampe):
+        carta = self.carte[identita]
+        codice_set = univoco(stampe, "set_code")
+        lingua = re.search(r"-([A-Z]{2})[A-Z]?[0-9]+$", codice_set)
         italiano = self.italiano.get(identita, {})
         inglese = self.inglese.get(identita, {})
         tipo_rango = carta.get("frameType", "").startswith("xyz")
         immagini = carta.get("card_images") or [{}]
         banlist = carta.get("banlist_info") or {}
         return {
-            **stampati,
             "Nome carta": carta["name"], "Codice set": codice_set,
-            "Passcode": f"{identita:08d}" if identita < 100_000_000 else stampati["Passcode"],
+            "Passcode": f"{identita:08d}" if identita < 100_000_000 else "",
             "Lingua": lingua[1] if lingua else "", "Rarità": univoco(stampe, "set_rarity"),
             "Set": univoco(stampe, "set_name"), "Tipo": carta.get("type", ""),
             "Sottotipo": carta.get("humanReadableCardType", ""), "Attributo": carta.get("attribute", ""),
@@ -270,12 +287,6 @@ class Riconoscitore:
             "Livello / rango / link": carta.get("level", carta.get("linkval", "")),
             "ATK": carta.get("atk", ""), "DEF": carta.get("def", ""), "Scala Pendulum": carta.get("scale", ""),
             "Frecce Link": ", ".join(carta.get("linkmarkers", [])), "Testo carta": carta.get("desc", ""),
-            "Fonte riconoscimento": fonte, "Confidenza OCR": round(confidenza, 3),
-            "Nome OCR": nome_letto[0], "Confidenza nome OCR": nome_letto[1],
-            "Codice set OCR": codice_letto[0] or stampati["Codice set OCR"],
-            "Confidenza codice set OCR": codice_letto[1] or stampati["Confidenza codice set OCR"],
-            "ATK OCR": atk, "Confidenza ATK OCR": fiducia_atk,
-            "DEF OCR": difesa, "Confidenza DEF OCR": fiducia_difesa,
             "ID YGOPRODeck": identita, "Nome catalogo IT": italiano.get("name", ""),
             "Nome catalogo EN": inglese.get("name") or carta.get("name_en", ""),
             "Testo catalogo IT": italiano.get("desc", ""), "Testo catalogo EN": inglese.get("desc", ""),

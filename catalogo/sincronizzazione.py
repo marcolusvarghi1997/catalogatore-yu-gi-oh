@@ -1,8 +1,35 @@
 """Allineamento del CSV locale con Google Sheets per ID scansione."""
 
+from archivio.stato import registra_errore
+
+from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi
+from .google_sheets import CatalogoGoogle
+from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
 from .schema import (
-    CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_PRECEDENTI, COLONNE_VALORE, riga_da_dati, verifica_uguaglianza,
+    CODICE_CARTA, COLONNE, COLONNE_VALORE, riga_da_dati, verifica_uguaglianza,
 )
+
+CORREGGIBILI = (*CAMPI_EDITABILI, *CAMPI_DERIVATI, *CAMPI_OCR, *COLONNE_VALORE, "Edizione")
+I_EDITABILI = tuple(COLONNE.index(campo) for campo in CAMPI_EDITABILI)
+I_FONTE = COLONNE.index("Fonte riconoscimento")
+
+
+def esegui_sincronizzazione(stop):
+    catalogo = None
+    ultimo_errore = None
+    while not stop.is_set():
+        if not RESET_IN_CORSO.exists():
+            try:
+                if catalogo is None:
+                    catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
+                catalogo.sincronizza()
+                ultimo_errore = None
+            except Exception as errore:
+                messaggio = f"{type(errore).__name__}: {errore}"
+                if messaggio != ultimo_errore:
+                    registra_errore("sincronizzazione Google Sheets", messaggio)
+                    ultimo_errore = messaggio
+        stop.wait(20)
 
 
 class CatalogoSincronizzato:
@@ -14,42 +41,75 @@ class CatalogoSincronizzato:
         with self.locale.allineamento():
             return self._sincronizza(pendente)
 
-    def _sincronizza(self, pendente):
+    def _sincronizza(self, pendente, tentativi=3):
         with self.locale.transazione():
             _, locali = self.locale.leggi()
         intestazioni_google, online = self.google.leggi()
-        unione = online.copy()
-        da_sincronizzare = list(locali.values())
-        if pendente is not None:
-            da_sincronizzare.append(riga_da_dati(pendente))
-        for riga in da_sincronizzare:
-            if riga[0] not in unione:
-                unione[riga[0]] = riga
-            else:
-                verifica_uguaglianza(riga, unione[riga[0]], consenti_completamento=True, ignora=COLONNE_VALORE)
-        if intestazioni_google == COLONNE_PRECEDENTI:
-            self.google.aggiungi_cardmarket()
-            intestazioni_google = COLONNE
-        if intestazioni_google != COLONNE:
-            self.google.scrivi(1, [list(COLONNE), *unione.values()])
-            mancanti = []
-        else:
-            mancanti = list(unione.values())[len(online):]
-        for inizio in range(0, len(mancanti), 100):
-            self.google.scrivi(len(online) + inizio + 2, mancanti[inizio:inizio + 100])
+        if self.google.migra(intestazioni_google) is True:
+            intestazioni_google, online = self.google.leggi()
+            if intestazioni_google != COLONNE:
+                raise RuntimeError("Google Sheets non ha confermato le intestazioni del catalogo.")
+        finali = self._unisci(locali, online, pendente)
+        if finali is None:
+            if tentativi > 1:
+                return self._sincronizza(pendente, tentativi - 1)
+            raise ValueError("Google Sheets è cambiato durante la sincronizzazione. Riprova.")
+        totale = len(finali)
         with self.locale.transazione():
             intestazioni_locali, correnti = self.locale.leggi()
-            if correnti.keys() != locali.keys():
+            if any(riga != correnti.get(identificativo) for identificativo, riga in locali.items()):
                 raise ValueError("Il CSV è cambiato durante la sincronizzazione. Riprova.")
-            # L'aggiornamento prezzi può aver modificato il CSV dopo la lettura di Sheets.
             for identificativo, riga in correnti.items():
-                if riga[CELLE_VALORE] != locali[identificativo][CELLE_VALORE]:
-                    aggiornata = unione[identificativo].copy()
-                    aggiornata[CELLE_VALORE] = riga[CELLE_VALORE]
-                    unione[identificativo] = aggiornata
-            if intestazioni_locali != COLONNE or list(correnti.items()) != list(unione.items()):
-                self.locale.scrivi(unione)
-        return len(unione)
+                if identificativo in locali:
+                    continue
+                if identificativo in finali:
+                    verifica_uguaglianza(riga, finali[identificativo], consenti_completamento=True,
+                                         ignora=COLONNE_VALORE)
+                else:
+                    finali[identificativo] = riga
+            if intestazioni_locali != COLONNE or list(correnti.items()) != list(finali.items()):
+                self.locale.scrivi(finali)
+        return totale
+
+    def _unisci(self, locali, online, pendente):
+        unione = online.copy()
+        riga_pendente = riga_da_dati(pendente) if pendente is not None else None
+        if riga_pendente is not None and riga_pendente[0] in locali:
+            presente = locali[riga_pendente[0]]
+            verifica_uguaglianza(riga_pendente, presente, consenti_completamento=True,
+                                 ignora=CORREGGIBILI if presente[I_FONTE] == MANUALE else COLONNE_VALORE)
+        da_sincronizzare = locali.copy()
+        if pendente is not None:
+            da_sincronizzare.setdefault(riga_pendente[0], riga_pendente)
+        correzioni = {}
+        catalogo = None
+        for numero, (identificativo, riga_online) in enumerate(online.items(), 2):
+            precedente = da_sincronizzare.get(identificativo)
+            if precedente is None:
+                continue
+            cambiata = any(precedente[indice] != riga_online[indice] for indice in I_EDITABILI)
+            manuale = riga_online[I_FONTE] == MANUALE
+            verifica_uguaglianza(precedente, riga_online, consenti_completamento=True,
+                                 ignora=CORREGGIBILI if cambiata or manuale else COLONNE_VALORE)
+            if cambiata:
+                if catalogo is None:
+                    catalogo = carica_catalogo()
+                aggiornata = correggi(catalogo, precedente, riga_online)
+                celle = {indice: nuovo for indice, (vecchio, nuovo) in
+                         enumerate(zip(riga_online, aggiornata, strict=True), 1) if vecchio != nuovo}
+                if celle:
+                    correzioni[numero] = celle
+                unione[identificativo] = aggiornata
+        if correzioni:
+            if self.google.scrivi_celle(correzioni, attesi=online) is False:
+                return None
+            if list(self.google.leggi()[1].items()) != list(unione.items()):
+                return None
+        mancanti = [riga for id_, riga in da_sincronizzare.items() if id_ not in online]
+        for inizio in range(0, len(mancanti), 100):
+            self.google.scrivi(len(online) + inizio + 2, mancanti[inizio:inizio + 100])
+        unione.update((riga[0], riga) for riga in mancanti)
+        return unione
 
     def completa(self, identificativo, campi_da_aggiungere):
         with self.locale.allineamento():
@@ -79,5 +139,6 @@ class CatalogoSincronizzato:
         return campi, identificativo in online
 
     def registra(self, dati):
-        numero, riga = self.locale.registra(dati)
-        self.google.registra(numero, riga)
+        with self.locale.allineamento():
+            numero, riga = self.locale.registra(dati)
+            self.google.registra(numero, riga)

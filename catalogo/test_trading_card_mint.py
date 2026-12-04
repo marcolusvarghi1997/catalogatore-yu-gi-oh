@@ -12,9 +12,10 @@ class TradingCardMintTest(unittest.TestCase):
         sessione = Mock()
         codice = "DUNE-EN058"
 
-        def prodotto(sku, centesimi, slug, disponibile=True):
+        def prodotto(sku, centesimi, slug, disponibile=True, nome=""):
             return {
                 "sku": sku, "is_in_stock": disponibile, "is_purchasable": True,
+                "name": nome,
                 "permalink": f"https://www.tradingcardmint.com/product/{slug}/",
                 "prices": {"currency_code": "USD", "currency_minor_unit": 2, "price": centesimi},
             }
@@ -25,10 +26,14 @@ class TradingCardMintTest(unittest.TestCase):
             prodotto(codice + "1", "3", "altro-codice"),
             prodotto("DUNE-IT058", "2", "altra-lingua"),
             prodotto(codice + "-RARE", "1", "esaurito", disponibile=False),
+            prodotto(codice + "-CEN-COMMON", "10", "emergency-common-2",
+                     nome="DUNE-EN058 EMERGENCY! &ndash; COMMON"),
         ]
         offerte = offerte_usd(sessione, codice.lower())
-        self.assertEqual([prezzo for prezzo, _ in offerte], [Decimal("0.24"), Decimal("0.10")])
+        self.assertEqual([prezzo for prezzo, _ in offerte], [Decimal("0.24"), Decimal("0.10"), Decimal("0.10")])
         self.assertEqual(offerte[1][1], "https://www.tradingcardmint.com/product/emergency-common/")
+        self.assertEqual(offerte_usd(sessione, codice, "Common"), offerte[1:])
+        self.assertEqual(offerte_usd(sessione, codice, "Ultra Rare"), [])
         self.assertEqual(sessione.get.call_args.args, (PRODOTTI,))
         self.assertEqual(sessione.get.call_args.kwargs["params"]["search"], codice)
 

@@ -47,12 +47,13 @@ class TCGPlayer:
             self.dati[percorso] = locale["results"]
         return self.dati[percorso]
 
-    def offerte_usd(self, codice, nome_set=""):
+    def offerte_usd(self, codice, nome_set="", rarita=""):
         codice = codice.strip().upper()
         if not re.fullmatch(r"[A-Z0-9]+-[A-Z0-9]+", codice):
             return []
         prefisso = codice.split("-", 1)[0]
         nome = chiave_set(nome_set)
+        rarita = chiave_set(rarita)
         offerte = []
         for gruppo in self._dati_feed("groups"):
             abbinato = (str(gruppo.get("abbreviation")).upper() == prefisso
@@ -64,6 +65,8 @@ class TCGPlayer:
                 prodotto["productId"] for prodotto in self._dati_feed(f"{id_gruppo}/products")
                 if any(campo.get("name") == "Number" and str(campo.get("value")).strip().upper() == codice
                        for campo in prodotto.get("extendedData") or [])
+                and (not rarita or any(campo.get("name") == "Rarity" and chiave_set(str(campo.get("value"))) == rarita
+                                      for campo in prodotto.get("extendedData") or []))
             }
             if not prodotti:
                 continue

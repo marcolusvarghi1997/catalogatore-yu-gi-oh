@@ -2,13 +2,15 @@ from time import monotonic, sleep
 
 import serial
 BAUD = 115200
-VERSIONE_PROTOCOLLO = "4"
+VERSIONE_PROTOCOLLO = "5"
 INTERVALLO_PING = 0.4
 ID_USB = (0x1A86, 0x7523)
 
 # Impostazioni inviate all'ESP32 a ogni avvio della scansione o del recupero manuale.
 # Funzionamento normale (tempi in secondi)
-VELOCITA_DC = 0.3        # PWM DC da 0.0 a 1.0
+VELOCITA_DC_AVVIO = 0.65  # PWM DC da 0.0 a 1.0
+DURATA_DC_AVVIO = 0.25
+VELOCITA_DC = 0.15        # PWM dopo lo spunto
 FREQUENZA_PWM = 100       # Hz
 PAUSA_AVVIO_DC = 0.05
 DELAY_STEPPER = 0.002     # Intervallo tra passi
@@ -28,6 +30,7 @@ RECUPERO_PAUSA = 0.1      # Pausa a motori fermi tra tentativi
 ANGOLO_MIN = 40           # Piattaforma chiusa
 ANGOLO_MAX = 120          # Piattaforma aperta
 ANGOLI_SCATTO = (ANGOLO_MIN, 60, 80)
+PAUSA_TRA_FOTO = 0.5
 TEMPO_SERVO = 0.8         # Tempo per raggiungere la posizione
 TEMPO_APERTURA = 1.0      # Permanenza a piattaforma aperta
 PAUSA_FOTO = 0.5          # Attesa dopo la foto, prima di scaricare
@@ -121,7 +124,8 @@ class Collegamento:
             if riga == evento:
                 return
             if riga == "FEEDING":
-                print(f"Motore DC al {VELOCITA_DC:.1%} e stepper avviati.")
+                print(f"Motore DC al {VELOCITA_DC_AVVIO:.0%} per {DURATA_DC_AVVIO:g} s, "
+                      f"poi al {VELOCITA_DC:.0%}. Stepper avviato.")
             elif riga == "DETECTED":
                 print(f"Carta rilevata. Stepper ancora attivo per {RITARDO_STEPPER:g} s.")
             elif riga == "STEPPER_STOPPED":
@@ -146,6 +150,7 @@ def configura_esp32(collegamento, polarita):
         ANGOLO_MIN, ANGOLO_MAX, round(TEMPO_SERVO * 1000),
         round(TEMPO_APERTURA * 1000),
         round((TIMEOUT_ACQUISIZIONE_E_SALVATAGGIO + PAUSA_FOTO + 5) * 1000),
+        round(VELOCITA_DC_AVVIO * 1000), round(DURATA_DC_AVVIO * 1000),
     )
     collegamento.invia("CONFIG " + " ".join(map(str, parametri)))
     collegamento.attendi("CONFIGURED", 2)

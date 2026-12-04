@@ -37,3 +37,60 @@ def area_pixel(area, dimensioni):
     larghezza, altezza = dimensioni
     return (floor(sinistra * larghezza), floor(alto * altezza),
             ceil(destra * larghezza), ceil(basso * altezza))
+
+
+def seleziona_locale(foto, precedente):
+    """Selezione su Windows per le scansioni avviate da terminale."""
+    import tkinter as tk
+
+    from PIL import ImageTk
+
+    finestra = tk.Tk()
+    finestra.title("Ritaglio della carta a 60°")
+    anteprima = foto.copy()
+    anteprima.thumbnail((int(finestra.winfo_screenwidth() * .85), int(finestra.winfo_screenheight() * .75)))
+    immagine = ImageTk.PhotoImage(anteprima)
+    larghezza, altezza = anteprima.size
+    campo = tk.Canvas(finestra, width=larghezza, height=altezza, highlightthickness=0)
+    campo.pack()
+    campo.create_image(0, 0, image=immagine, anchor="nw")
+    rettangolo = campo.create_rectangle(0, 0, 0, 0, outline="white", width=3)
+    inizio = risultato = None
+
+    def coord(evento):
+        return min(larghezza, max(0, evento.x)), min(altezza, max(0, evento.y))
+
+    def comincia(evento):
+        nonlocal inizio
+        inizio = coord(evento)
+        muovi(evento)
+
+    def muovi(evento):
+        if inizio is not None:
+            x, y = coord(evento)
+            xi, yi = inizio
+            campo.coords(rettangolo, min(x, xi), min(y, yi), max(x, xi), max(y, yi))
+
+    def conferma():
+        nonlocal risultato
+        x1, y1, x2, y2 = campo.coords(rettangolo)
+        try:
+            risultato = valida_area((x1 / larghezza, y1 / altezza, x2 / larghezza, y2 / altezza))
+        except ValueError as errore:
+            stato.config(text=str(errore))
+            return
+        finestra.destroy()
+
+    if precedente:
+        campo.coords(rettangolo, *area_pixel(precedente, anteprima.size))
+    campo.bind("<Button-1>", comincia)
+    campo.bind("<B1-Motion>", muovi)
+    campo.bind("<ButtonRelease-1>", muovi)
+    stato = tk.Label(finestra, text="Trascina un rettangolo intorno a tutta la carta.")
+    stato.pack()
+    tk.Button(finestra, text="Salva ritaglio", command=conferma).pack()
+    finestra.bind("<Escape>", lambda _: finestra.destroy())
+    finestra.mainloop()
+    if risultato is None:
+        raise OSError("Calibrazione annullata.")
+    return risultato

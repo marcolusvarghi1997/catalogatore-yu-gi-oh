@@ -8,6 +8,10 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, call, patch
 
+from PIL import ImageChops
+
+from archivio.stato import scrivi_json
+from catalogo.locale import CatalogoLocale
 from minimonitor import counter
 
 
@@ -53,9 +57,38 @@ class MinimonitorTest(unittest.TestCase):
         self.assertEqual([tentativo.args[0] for tentativo in apri.call_args_list], ["COM3", "COM6"])
         self.assertEqual(inizializza.call_args_list, [call(prima), call(seconda)])
         self.assertEqual(mostra.call_args_list, [
-            call(prima, 31, None), call(prima, 32, 31), call(seconda, 33, None), call(seconda, 34, 33),
+            call(prima, (31, 0), None), call(prima, (32, 0), (31, 0)),
+            call(seconda, (33, 0), None), call(seconda, (34, 0), (33, 0)),
         ])
         seconda.__exit__.assert_called_once()
+
+    def test_i_due_contatori_hanno_colori_diversi_e_si_aggiornano_indipendentemente(self):
+        precedente = counter.render(99999, 270)
+        atteso = counter.render(100000, 271)
+        self.assertNotEqual(precedente.getpixel((40, 25)), precedente.getpixel((40, 185)))
+        for riga, valori in enumerate(((99999, 100000), (270, 271))):
+            for x, y, parte in counter.flip_frames(*valori, riga):
+                precedente.paste(parte, (x, y))
+        self.assertIsNone(ImageChops.difference(precedente, atteso).getbbox())
+
+    def test_completamento_del_csv_aggiorna_solo_il_conteggio_della_scatola_attiva(self):
+        dati = Path(self.enterContext(TemporaryDirectory()))
+        stato = dati / "stato.json"
+        catalogo = CatalogoLocale(dati / "catalogo.csv")
+        scrivi_json(stato, {"scatola": "BOX01"})
+        completa = {"Nome carta": "Kuriboh", "Codice set": "LOB-EN001", "Codice univoco carta": "01234567"}
+        catalogo.registra({"ID scansione": "000001", "Scatola": "BOX01", "Nome carta": "Kuriboh"})
+        catalogo.registra({"ID scansione": "000002", "Scatola": "BOX02", **completa})
+        prima = counter.leggi_complete(stato, catalogo, (None, 0))
+        self.assertEqual(prima[1], 0)
+        with catalogo.transazione():
+            _, righe = catalogo.leggi()
+            catalogo.scrivi({id_: riga for id_, riga in righe.items() if id_ != "000001"})
+        catalogo.registra({"ID scansione": "000001", "Scatola": "BOX01", **completa})
+        dopo = counter.leggi_complete(stato, catalogo, prima)
+        self.assertEqual(dopo[1], 1)
+        scrivi_json(catalogo.azzeramenti_scatole, {"BOX01": 1})
+        self.assertEqual(counter.leggi_complete(stato, catalogo, dopo)[1], 0)
 
 
 if __name__ == "__main__":

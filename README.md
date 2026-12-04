@@ -79,7 +79,11 @@ Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Inser
 
 Per cancellare una scatola, ferma prima la scansione. Se la cancellazione si interrompe, ripeti `/azzerascatola` con lo stesso codice scatola e conferma con il nuovo codice ricevuto.
 
-Il codice scatola comprende cinque lettere o cifre. Le lettere vengono convertite in maiuscolo. Prima di alimentare la prima carta il bot verifica l’ESP32, la fotocamera Android via USB e Google Sheets. Il display Turing è facoltativo e può collegarsi durante la scansione. Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. A fine scarico la piattaforma resta chiusa, il motore accelera finché l’IR è stabilmente libero e la scansione riparte. Telegram segnala l’avvio e l’esito del recupero e invia il JPEG della prima carta dopo lo sblocco. `/recupera` avvia un nuovo ciclo con la piattaforma e, se necessario, fino a 30 tentativi con i motori. Se c’è una carta in sospeso, controlla la posizione fisica della carta. Usa `/sincronizza` se il salvataggio online si è interrotto. `/archiviapendente ID` richiede che l’ESP32 sia a riposo e l’IR libero. Per una scansione offline, ripete il salvataggio nel CSV se la riga manca.
+Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e totale, rispondi **sì** per catalogare anche la prima carta oppure **no** per usarla solo per calibrare. Il bot fotografa a 60°, scarica la carta e invia **Apri calibrazione**. Trascina il rettangolo intorno all’intera carta e salva entro cinque minuti. L’editor propone il ritaglio precedente, se disponibile. Le scansioni successive partono dopo la conferma. La Mini App usa `cloudflared` e verifica i dati firmati della chat autorizzata per accedere allo scatto. Da terminale si apre l’editor locale Windows.
+
+Il display Turing mostra in bianco le carte scaricate nella scatola e in turchese quelle con nome, codice set e codice univoco. Il contatore in turchese continua ad aggiornarsi mentre l’OCR smaltisce la coda e dopo le correzioni manuali. Una carta usata soltanto per calibrare viene scaricata e resta fuori dai conteggi della scatola.
+
+Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Telegram segnala l’esito del recupero e invia il JPEG della prima carta dopo lo sblocco. `/recupera` avvia un nuovo ciclo con la piattaforma e, se necessario, fino a 30 tentativi con i motori. `/archiviapendente ID` richiede che l’ESP32 sia a riposo e l’IR libero.
 
 ## Webcam USB e diretta Telegram
 
@@ -97,13 +101,13 @@ Il video in diretta è ruotato di 180° per compensare il montaggio capovolto de
 
 ## Catalogo e acquisizione
 
-Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza i dati nella scheda Carte. Le prime colonne sono **ID scansione**, **Nome carta**, **Codice set** e **Codice univoco carta**. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. Le scansioni già archiviate restano accessibili con il loro ID originale. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
+Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la scheda Carte. Le statistiche sopra le intestazioni si aggiornano a partire dalle righe del catalogo. Dopo ogni inserimento Google Sheets adatta le colonne al contenuto. Le prime colonne sono **ID scansione**, **Nome carta**, **Codice set**, **Codice univoco carta**, **Rarità** e **Rarità possibili**. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
 
-Per ogni carta lo scanner acquisisce la sequenza a 40°, 60° e 80° senza attendere l’OCR tra gli scatti. Android aspetta nuovi fotogrammi e usa i segnali di messa a fuoco ed esposizione prima di scattare. Prima dello scarico, lo scanner conserva i tre JPEG nella coda su disco `dati/ocr_pendente/`. Un solo worker riconosce le carte e salva le righe in CSV e Google Sheets nell’ordine di scansione, mentre lo scanner fotografa le carte successive. Dopo un guasto, le carte in coda riprendono al prossimo avvio della scansione con il catalogo corrispondente. `/pendente` mostra quante ne restano.
+Per ogni carta lo scanner acquisisce la sequenza a 40°, 60° e 80°. Aspetta altri 0,5 secondi dopo il cambio di inclinazione. Il motore DC parte al 65% per 0,25 secondi, poi prosegue al 15% durante l’alimentazione normale. Prima dello scarico salva i JPEG nella coda su disco `dati/ocr_pendente/`. Il processo OCR legge le carte già scaricate e registra i risultati nel CSV anche a scanner fermo. Il bot sincronizza Google Sheets in un processo separato. `/pendente` mostra quanti lavori restano.
 
 L’OCR legge nome, codice set e codice univoco a risoluzione nativa in aree sovrapposte. Per lo scatto a 60° usa il ritaglio fisso quando è configurato in `dati/area_android_60.json`. Il riconoscimento consulta i cataloghi YGOPRODeck `dati/cardinfo.json` e `dati/cardinfo-it.json` e confronta la descrizione con i testi italiani e inglesi per identificare la carta. Il codice della stampa richiede un riscontro dal codice set.
 
-In `dati/foto/` viene archiviato il JPEG originale dello scatto a 60°, senza ricodifica. Il confronto visivo rileva il retro standard TCG e, dopo la calibrazione, gli scatti a piattaforma vuota. Per le carte capovolte e i riconoscimenti incompleti, Telegram genera un’anteprima JPEG in memoria e la invia come allegato se supera i limiti delle foto.
+In `dati/foto/` viene archiviato solo lo scatto a 60°, ritagliato e orientato con la sequenza bianco–arancione–arancione–nero. Quando i riferimenti non bastano, il programma usa l’orientamento ricavato dall’OCR anche dagli altri scatti. Il confronto visivo rileva il retro standard TCG e gli scatti a piattaforma vuota. `/fotocarta ID` invia il JPEG archiviato.
 
 Per compilare i campi mancanti, rispondi alla foto in Telegram. Se manca un solo campo, scrivi direttamente il valore. Se ne mancano più di uno, usa una riga per ciascun campo che vuoi compilare.
 
@@ -117,15 +121,15 @@ id: 46986414
 
 In caso di interruzione, `/pendente` mostra lo stato della carta sospesa e l’eventuale JPEG di recupero in `dati/`.
 
-Il bot aggiorna i prezzi in un processo separato che può lavorare durante la scansione. Controlla le nuove righe circa ogni minuto e rinnova le quotazioni ogni 12 ore. Aggiorna le righe presenti in entrambi gli archivi, abbinate per ID scansione e codice set. **Valore carta (€)** mostra il minimo tra le offerte trovate per quel codice set, senza filtro per rarità, e **Link riferimento valore** apre l’offerta usata. Le fonti sono [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) e [Trading Card Mint](https://www.tradingcardmint.com/). La conversione usa il [cambio della BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html).
+Se correggi il nome, il codice set o il codice univoco direttamente in Google Sheets, il bot ricalcola i campi collegati, contrassegna i dati OCR come **Modifica manuale** e riallinea il CSV. Usa **Rarità possibili** per scegliere una variante nella colonna **Rarità**. Il bot controlla il foglio ogni 20 secondi e rinnova le quotazioni ogni 12 ore. Un cambio di rarità aggiorna la ricerca per tutte le fonti. **Valore carta (€)** è il minimo delle offerte confrontabili per la stampa. [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) · [Trading Card Mint](https://www.tradingcardmint.com/) · [Cambio BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html)
 
-**Prezzo Cardmarket (€)** si trova accanto al valore già presente. Usa il minimo del listino giornaliero Cardmarket per la carta nel set abbinato, senza filtro per lingua, condizione o rarità. Se il codice stampa manca o il set ha più abbinamenti plausibili, la cella resta vuota. I prezzi si riferiscono alla singola carta, spedizione esclusa. [Listino Cardmarket](https://www.cardmarket.com/en/Magic/Data/Price-Guide)
+**Prezzo Cardmarket (€)** usa il minimo giornaliero per la stampa. La cella resta vuota quando Cardmarket non permette di distinguere la rarità selezionata. I prezzi si riferiscono alla singola carta, spedizione esclusa. [Listino Cardmarket](https://www.cardmarket.com/en/Magic/Data/Price-Guide)
 
 ## Diagnostica
 
 - `scanner.py --dispositivi` elenca le porte senza aprirle. L’adattatore ESP32 CH340 `1A86:7523` viene individuato automaticamente se è l’unico rilevato.
 - `scanner.py --stato-esp32`, `scanner.py --prova-foto dati/prova.png` e `scanner.py --verifica-foglio` verificano separatamente seriale, Android USB e accesso Google Sheets.
-- Lo sketch usa il protocollo 4. Il programma e il firmware controllano che il sensore IR sia libero prima di incrementare il contatore. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
+- Lo sketch usa il protocollo 5. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
 
 ## Test
 

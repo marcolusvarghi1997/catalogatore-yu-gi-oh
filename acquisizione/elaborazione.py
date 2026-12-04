@@ -3,15 +3,19 @@
 from catalogo.schema import campi_mancanti, da_verificare
 
 from .area import area_pixel
-from .ocr import OCRDaVerificare
+from .ocr import OCRDaVerificare, ruota_foto
+from .orientamento import rotazione_riferimenti
 from .retro import is_retro_tcg
 
 
 def riconosci_carta(riconoscitore, fotogrammi, area_60):
     foto_ocr = fotogrammi.copy()
-    if area_60 is not None:
+    rotazione = None
+    if 60 in fotogrammi:
         originale = fotogrammi[60]
-        foto_ocr[60] = originale.crop(area_pixel(area_60, originale.size))
+        rotazione = rotazione_riferimenti(originale)
+        ritaglio = originale.crop(area_pixel(area_60, originale.size)) if area_60 is not None else originale
+        foto_ocr[60] = ruota_foto(ritaglio, rotazione)
 
     if any(is_retro_tcg(foto) for foto in foto_ocr.values()):
         return {"Esito riconoscimento": "Carta capovolta",
@@ -20,8 +24,11 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
     letture = []
     for angolo, foto in foto_ocr.items():
         lettura = riconoscitore.leggi_fotogramma(foto, angolo)
-        if angolo == 60 and area_60 is not None:
-            lettura = dict(lettura, zona="ritaglio fisso")
+        if angolo == 60:
+            if area_60 is not None:
+                lettura = dict(lettura, zona="ritaglio fisso")
+            if rotazione is not None:
+                lettura = dict(lettura, rotazione=(rotazione + (lettura.get("rotazione") or 0)) % 360)
         letture.append(lettura)
 
     motivo_ocr = ""
