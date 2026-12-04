@@ -30,6 +30,7 @@ EDIZIONI = {
 PASSCODE_OCR = re.compile(r"(?<![A-Z0-9])[0-9]{8}(?=$|[^A-Z0-9]|1(?:ST|A|O)?(?:EDITION|EDIZIONE))")
 DISTACCO_MINIMO = .10
 MINIMO_CODICE_SET = .72
+MINIMO_TITOLO_FOTO = .95
 LATO_OCR = 2048
 
 
@@ -193,6 +194,20 @@ class Riconoscitore:
             lettura["rotazione"] = (gradi + lettura["rotazione"]) % 360
         return dict(lettura, zona="rilettura con contrasto locale")
 
+    def nomi_foto(self, letture, minimo=.85):
+        nomi = set()
+        for lettura in letture:
+            if lettura.get("angolo") != 60:
+                continue
+            titoli = lettura.get("titoli")
+            if titoli is None:
+                in_alto = {testo for testo, _, y in lettura.get("coordinate", ()) if y < .42}
+                titoli = [(testo, score) for testo, score in lettura.get("righe", ()) if testo in in_alto]
+            for testo, score in titoli:
+                if score >= minimo:
+                    nomi.update(self.nomi.get(chiave(testo), ()))
+        return nomi & self.carte.keys()
+
     def riconosci(self, letture):
         righe = [riga for lettura in letture for riga in lettura["righe"]]
         titoli = [riga for lettura in letture for riga in lettura["titoli"]]
@@ -206,11 +221,14 @@ class Riconoscitore:
                 ensure_ascii=False, separators=(",", ":")),
         }
         try:
-            return self.abbina(righe, stampati, titoli, descrizioni=descrizioni, fondo=fondo) | traccia
+            return self.abbina(righe, stampati, titoli, descrizioni=descrizioni, fondo=fondo,
+                               nomi_foto=self.nomi_foto(letture, minimo=MINIMO_TITOLO_FOTO)) | traccia
         except ValueError as errore:
+            if stampati["Passcode"] and int(stampati["Passcode"]) in self.carte:
+                stampati["Passcode"] = ""
             raise OCRDaVerificare(str(errore), letture, stampati | traccia) from errore
 
-    def abbina(self, righe, stampati, titoli, *, descrizioni=(), fondo=()):
+    def abbina(self, righe, stampati, titoli, *, descrizioni=(), fondo=(), nomi_foto=()):
         codici, passcode, nomi = {}, {}, {}
         codice_stampato = chiave(stampati["Codice set OCR"])
         if codice_stampato in self.stampe:
@@ -241,6 +259,9 @@ class Riconoscitore:
             for identita, _ in self.stampe[codice]:
                 fiducia_set[identita] = max(score, fiducia_set.get(identita, 0))
         candidati = set(fiducia_set) | set(passcode) | set(nomi)
+        if nomi_foto:
+            # Il titolo dello scatto archiviato esclude le carte intraviste negli altri angoli.
+            candidati.intersection_update(nomi_foto)
         carta_dal_testo, fiducia_testo = self._descrizione_probabile(descrizioni)
         nome_letto = ("", "")
         if candidati:
@@ -302,7 +323,7 @@ class Riconoscitore:
         difesa, fiducia_difesa = statistica_ocr(statistiche["DEF"])
         return {
             **stampati, **dati_catalogo,
-            "Passcode": dati_catalogo["Passcode"] or stampati["Passcode"],
+            "Passcode": dati_catalogo["Passcode"],
             "Fonte riconoscimento": fonte, "Confidenza OCR": round(confidenza, 3),
             "Nome OCR": nome_letto[0], "Confidenza nome OCR": nome_letto[1],
             "Codice set OCR": codice_letto[0] or stampati["Codice set OCR"],

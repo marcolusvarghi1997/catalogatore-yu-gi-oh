@@ -111,13 +111,13 @@ Per ogni carta lo scanner acquisisce la sequenza a 40°, 60° e 80°. Aspetta al
 
 L’OCR legge nome, codice set e codice univoco a risoluzione nativa in aree sovrapposte. Per lo scatto a 60° usa il ritaglio fisso quando è configurato in `dati/area_android_60.json`. Se mancano campi, rilegge lo scatto a 60° con contrasto locale. Il riconoscimento consulta i cataloghi YGOPRODeck `dati/cardinfo.json` e `dati/cardinfo-it.json` e confronta la descrizione con i testi italiani e inglesi per identificare la carta.
 
-Se nome e codice univoco sono già noti e nei cataloghi caricati c’è un solo codice set, l’OCR lo completa quando legge un frammento compatibile del codice. Il frammento deve includere il prefisso e almeno due cifre nella parte successiva. Senza un riscontro sufficiente, il codice resta vuoto e Telegram mostra il set suggerito nella foto da verificare.
+Se nome e codice univoco sono già noti e nei cataloghi caricati c’è un solo codice set, l’OCR lo completa quando legge un frammento compatibile del codice. Il frammento deve includere il prefisso e almeno due cifre nella parte successiva. Senza un riscontro sufficiente, il codice resta vuoto e la stampa compare tra le opzioni della foto da verificare.
 
 La sequenza bianco–arancione–arancione–nero orienta la piattaforma. Se il fronte è inserito a testa in giù, il programma lo raddrizza usando la posizione del titolo, del codice e del testo a piè di carta. In `dati/foto/` viene archiviato solo il JPEG a 60° con il ritaglio configurato. `/fotocarta ID` invia il JPEG archiviato. Il confronto visivo rileva il retro standard TCG e gli scatti a piattaforma vuota.
 
-Per compilare i campi mancanti, rispondi alla foto in Telegram. Se manca un solo campo, scrivi direttamente il valore. Se ne mancano più di uno, usa una riga per ciascun campo che vuoi compilare.
+Sotto ogni foto da verificare trovi tutte le opzioni compatibili con i dati riconosciuti. Usa **Avanti** e **Indietro** per sfogliarle. Tocca una scelta per salvare i dati oppure **📥 Archivia con dato mancante** per lasciare la riga com’è. In entrambi i casi il bot rimuove il messaggio dalla chat e il JPEG resta accessibile con `/fotocarta ID`. Dopo 48 ore Telegram consente al bot solo di aggiornare la didascalia a **Carta archiviata**.
 
-Se il catalogo offre da una a tre opzioni compatibili con i dati già presenti, la foto mostra un pulsante per ogni scelta. Controlla la stampa e tocca l’opzione corretta. Il bot salva i campi mancanti e rimuove il messaggio dalla chat. Per i messaggi oltre il limite di cancellazione di Telegram, aggiorna la didascalia a **Carta archiviata**. Il JPEG resta accessibile con `/fotocarta ID`.
+Puoi anche rispondere alla foto in Telegram per compilare i campi a mano. Se manca un solo campo, scrivi direttamente il valore. Per più campi, usa `nome:`, `set:` e `id:` su righe separate. Gli errori di sincronizzazione vengono rimossi dalla chat dopo il successivo allineamento riuscito, entro il limite di cancellazione di Telegram. Restano consultabili nel registro locale.
 
 ```text
 nome: Mago Nero

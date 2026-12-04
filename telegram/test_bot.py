@@ -58,6 +58,7 @@ class TestBot(TestCase):
                                          RESET_IN_CORSO=self.dati / "azzera_catalogo.json",
                                          FILE_STATO=self.dati / "stato.json", COUNT_FILE=self.dati / "conteggio.txt",
                                          PENDENTE=self.dati / "pendente.json"))
+        self.enterContext(patch.object(bot, "FILE_CATALOGO", self.dati / "catalogo.csv"))
         self.enterContext(patch("archivio.foto.CARTELLA_CODA_FOTO", self.coda))
         self.enterContext(patch("archivio.foto.PROGRESSIVO_SCANSIONI", self.dati / "progressivo.json"))
         self.enterContext(redirect_stderr(io.StringIO()))
@@ -83,14 +84,15 @@ class TestBot(TestCase):
         locale.registra({"ID scansione": identificativo, "Scatola": "SCT01", "File foto": nome} | campi)
         return foto
 
-    def test_inoltro_mostra_pulsanti_solo_per_poche_opzioni_distinte(self):
+    def test_inoltro_mostra_tutte_le_opzioni_distinte_e_la_scelta_incompleta(self):
         locale = self.prepara_pulsanti()
         casi = (
             ({"Nome carta": "Kuriboh", "Passcode": "12345678"}, ["PRV-EN001", "PRV-EN002"]),
-            ({"Nome carta": "Mago Nero", "Passcode": "87654321"}, []),
+            ({"Nome carta": "Mago Nero", "Passcode": "87654321"}, [f"ALT-EN00{i}" for i in range(1, 5)]),
             ({"Codice set": "PRV-EN001"}, ["Kuriboh · 12345678"]),
             ({"Nome carta": "Kuriboh", "Passcode": "87654321"}, []),
-            ({}, []),
+            ({}, ["Kuriboh · PRV-EN001 · 12345678", "Kuriboh · PRV-EN002 · 12345678",
+                  *[f"Mago Nero · ALT-EN00{i} · 87654321" for i in range(1, 5)]]),
         )
         risposta = Mock(status_code=200)
         risposta.json.return_value = {"ok": True}
@@ -103,15 +105,70 @@ class TestBot(TestCase):
                     bot.inoltra_foto("99:token-finto", 123)
                     dati = invia.call_args.kwargs["data"]
                     tastiera = json.loads(dati.get("reply_markup", "{}")).get("inline_keyboard", [])
-                    self.assertEqual([riga[0]["text"] for riga in tastiera], attesi)
-                    self.assertEqual("Tocca l’opzione" in dati["caption"], bool(attesi))
+                    self.assertEqual([riga[0]["text"] for riga in tastiera], attesi + ["📥 Archivia con dato mancante"])
+                    self.assertIn("Scegli · " if attesi else "Manca · ", dati["caption"])
+                    self.assertNotIn("Rispondi", dati["caption"])
                     self.assertTrue(all(len(riga[0]["callback_data"].encode()) <= 64 for riga in tastiera))
                     self.assertTrue((self.coda / f"{foto.name}.inviata").is_file())
+
+    def test_vecchia_foto_blue_eyes_corregge_il_passcode_di_una_carta_estranea(self):
+        locale = self.prepara_pulsanti()
+        catalogo = bot.cataloghi_predefiniti()[0]
+        bot.scrivi_json(catalogo, {"data": [
+            {"id": 2129638, "name": "Blue-Eyes Twin Burst Dragon", "card_sets": [{"set_code": "LDS2-EN005"}]},
+            {"id": 67030233, "name": "Majestic Red Dragon", "card_sets": [{"set_code": "LC5D-EN071"}]},
+        ]})
+        titolo = "BLUE-EYES TWIN BURST DRAGON"
+        traccia = [{"angolo": 60, "righe": [[titolo, .98]], "coordinate": [[titolo, .4, .41]]}]
+        jpeg = self.registra_foto_per_pulsanti(locale, "000139", **{
+            "Passcode": "67030233", "Passcode OCR": "67030233", "Dettaglio OCR (JSON)": json.dumps(traccia),
+        })
+        riga, opzioni = bot.verifica_foto("000139", jpeg.name)
+        self.assertFalse(riga[bot.CODICE_CARTA])
+        tastiera = opzioni["tastiera"]
+        scelta, _ = [riga[0] for riga in tastiera["inline_keyboard"]]
+        self.assertEqual(scelta["text"], "Blue-Eyes Twin Burst Dragon · LDS2-EN005 · 02129638")
+        foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
+                "caption": "ID scansione · 000139", "reply_markup": tastiera}
+        google = Mock()
+        google.leggi.return_value = bot.COLONNE, locale.leggi()[1]
+        with patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), patch.object(bot, "api_telegram") as api:
+            esito = bot.archivia_foto_con_pulsante("99:token-finto", 123, foto, scelta["callback_data"].partition(":")[2])
+        self.assertEqual(esito, "Carta archiviata.")
+        google.completa.assert_called_once_with(2, {2: "Blue-Eyes Twin Burst Dragon", 3: "LDS2-EN005", 4: "02129638"})
+        self.assertEqual(locale.leggi()[1]["000139"][1:4], ["Blue-Eyes Twin Burst Dragon", "LDS2-EN005", "02129638"])
+        api.assert_called_once_with("99:token-finto", "deleteMessage", {"chat_id": 123, "message_id": 81})
+
+    def test_pagine_sulla_stessa_foto_e_archiviazione_incompleta_senza_modificare_il_catalogo(self):
+        locale = self.prepara_pulsanti()
+        jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Nome carta": "Mago Nero", "Passcode": "87654321"})
+        prima = locale.percorso.read_bytes()
+        with patch.object(bot, "OPZIONI_PER_PAGINA", 2), patch.object(bot, "api_telegram") as api, \
+                patch.object(bot.CatalogoGoogle, "da_ambiente") as google:
+            _, opzioni = bot.verifica_foto("000001", jpeg.name)
+            tastiera = opzioni["tastiera"]
+            avanti = tastiera["inline_keyboard"][-2][0]["callback_data"].partition(":")[2]
+            foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
+                    "caption": "ID scansione · 000001", "reply_markup": tastiera}
+            self.assertEqual(bot.sfoglia_foto("99:token-finto", 123, foto, avanti), "")
+            self.assertEqual(api.call_args.args[1], "editMessageReplyMarkup")
+            payload = api.call_args.args[2]
+            self.assertEqual(payload["message_id"], 81)
+            tastiera = payload["reply_markup"]
+            self.assertEqual([riga[0]["text"] for riga in tastiera["inline_keyboard"][:2]], ["ALT-EN003", "ALT-EN004"])
+            mancante = tastiera["inline_keyboard"][-1][0]["callback_data"].partition(":")[2]
+            esito = bot.archivia_foto_con_pulsante("99:token-finto", 123, dict(foto, reply_markup=tastiera), mancante)
+        self.assertEqual(esito, "Carta archiviata.")
+        self.assertEqual(api.call_args.args[1:], ("deleteMessage", {"chat_id": 123, "message_id": 81}))
+        google.assert_not_called()
+        self.assertEqual(locale.percorso.read_bytes(), prima)
+        self.assertTrue(jpeg.is_file())
 
     def test_pulsante_salva_la_scelta_prima_di_rimuovere_solo_il_messaggio_della_foto(self):
         locale = self.prepara_pulsanti()
         jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Codice set": "PRV-EN001"})
-        tastiera = bot.tastiera_foto("000001", jpeg.name)["tastiera"]
+        _, opzioni = bot.verifica_foto("000001", jpeg.name)
+        tastiera = opzioni["tastiera"]
         scelta = tastiera["inline_keyboard"][0][0]["callback_data"]
         _, online = locale.leggi()
         google = Mock()
@@ -155,7 +212,8 @@ class TestBot(TestCase):
     def test_pulsante_conserva_la_foto_se_il_salvataggio_fallisce_e_gestisce_la_cancellazione(self):
         locale = self.prepara_pulsanti()
         jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Nome carta": "Kuriboh", "Passcode": "12345678"})
-        tastiera = bot.tastiera_foto("000001", jpeg.name)["tastiera"]
+        _, opzioni = bot.verifica_foto("000001", jpeg.name)
+        tastiera = opzioni["tastiera"]
         scelta = tastiera["inline_keyboard"][0][0]["callback_data"].partition(":")[2]
         foto = {"message_id": 20, "date": 100, "photo": [{"file_id": "foto"}],
                 "from": {"id": 99, "is_bot": True}, "caption": "ID scansione · 000001", "reply_markup": tastiera}
@@ -202,7 +260,7 @@ class TestBot(TestCase):
         self.assertEqual(invio.call_count, 2)
         self.assertEqual(invio.call_args.kwargs["data"]["parse_mode"], "HTML")
         self.assertIn("<b>Carta da verificare</b>", invio.call_args.kwargs["data"]["caption"])
-        self.assertIn("Campi mancanti · Codice set", invio.call_args.kwargs["data"]["caption"])
+        self.assertIn("ID scansione · bbbbbbbbbbbb", invio.call_args.kwargs["data"]["caption"])
         self.assertTrue((self.coda / f"{nomi[0]}.invio_fallito").is_file())
         self.assertTrue((self.coda / f"{nomi[1]}.inviata").is_file())
         self.assertTrue((foto / nomi[0]).is_file())
@@ -250,7 +308,7 @@ class TestBot(TestCase):
         _, _, nome, _, didascalia = invia.call_args.args
         self.assertEqual(nome, foto.name)
         self.assertIn("ID scansione · 000012", didascalia)
-        self.assertIn(MOTIVO_FOTO_RECUPERO, didascalia)
+        self.assertIn("Carta dopo lo sblocco IR", didascalia)
 
     def test_offset_scaduto_e_avviso_fallito_non_bloccano_il_polling(self):
         self.cursore.write_text('{"update": 400, "update_salvato_il": 100}', encoding="utf-8")
@@ -399,10 +457,37 @@ class TestBot(TestCase):
         with self.errori.open("ab") as file:
             file.write(nuovo[10:])
         inviati = []
-        bot.inoltra_errori(inviati.append, cursore, cursore.update)
+        bot.inoltra_errori(inviati.append, cursore, cursore.update, Mock())
         self.assertEqual(inviati, ["<b>Errore del catalogatore</b>\n\n02/12/2026 · 18:20:00\n"
                                   "Fase · OCR\nNuovo errore &lt;OCR&gt; &amp; rete"])
         self.assertEqual(cursore["errori"], len(vecchio + nuovo))
+
+    def test_con_la_risincronizzazione_rimuove_solo_gli_avvisi_sheets_e_ritenta_la_cancellazione(self):
+        fase = bot.FASE_SINCRONIZZAZIONE
+        bot.registra_errore(fase, "Prima sincronizzazione fallita", self.errori)
+        bot.registra_errore("OCR", "Errore distinto", self.errori)
+        invia = Mock(side_effect=[{"message_id": 21, "date": int(bot.time())}, {"message_id": 22}])
+        rimuovi = Mock(side_effect=[OSError("Telegram non disponibile"), True])
+        cursore = {}
+        bot.inoltra_errori(invia, cursore, cursore.update, rimuovi)
+        self.assertEqual(invia.call_count, 2)
+        rimuovi.assert_not_called()
+        self.assertEqual(cursore["errori_sync"][0][0], 21)
+        self.cursore.write_text(json.dumps(cursore), encoding="utf-8")
+        cursore = bot.carica_cursore()
+
+        locale = bot.CatalogoLocale(bot.FILE_CATALOGO)
+        google = Mock()
+        google.leggi.return_value = bot.COLONNE, {}
+        bot.CatalogoSincronizzato(locale, google).sincronizza()
+        with self.assertRaises(OSError):
+            bot.inoltra_errori(invia, cursore, cursore.update, rimuovi)
+        self.assertEqual(cursore["errori_sync"][0][0], 21)
+        bot.inoltra_errori(invia, cursore, cursore.update, rimuovi)
+        self.assertEqual([c.args[0] for c in rimuovi.call_args_list], [21, 21])
+        self.assertEqual(cursore["errori_sync"], [])
+        self.assertEqual(invia.call_count, 2)
+        self.assertIn("Prima sincronizzazione fallita", self.errori.read_text(encoding="utf-8"))
 
     def test_impaginazione_rispetta_il_limite_senza_spezzare_caratteri_o_entita(self):
         testo = bot.messaggio("Scansione", "<carta> & 🃏" * 1000, limite=1024)
@@ -837,7 +922,7 @@ class TestBot(TestCase):
 
         self.assertEqual(len(risposte), 5)
         self.assertIn("LOB-EN001", risposte[0])
-        self.assertIn("una riga per campo", risposte[1])
+        self.assertIn("su righe separate", risposte[1])
         self.assertIn("ciascun campo mancante", risposte[2])
         self.assertIn("Carta aggiornata", risposte[3])
         for dato in ("Nome carta · Mago Nero", "Codice set · LOB-EN005", "Codice univoco carta · 04674609",

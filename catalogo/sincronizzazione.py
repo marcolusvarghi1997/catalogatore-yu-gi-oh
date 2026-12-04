@@ -1,5 +1,7 @@
 """Allineamento del CSV locale con Google Sheets per ID scansione."""
 
+from contextlib import suppress
+
 from archivio.stato import registra_errore
 
 from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi
@@ -12,6 +14,7 @@ from .schema import (
 CORREGGIBILI = (*CAMPI_EDITABILI, *CAMPI_DERIVATI, *CAMPI_OCR, *COLONNE_VALORE, "Edizione")
 I_EDITABILI = tuple(COLONNE.index(campo) for campo in CAMPI_EDITABILI)
 I_FONTE = COLONNE.index("Fonte riconoscimento")
+FASE_SINCRONIZZAZIONE = "sincronizzazione Google Sheets"
 
 
 def esegui_sincronizzazione(stop):
@@ -27,7 +30,7 @@ def esegui_sincronizzazione(stop):
             except Exception as errore:
                 messaggio = f"{type(errore).__name__}: {errore}"
                 if messaggio != ultimo_errore:
-                    registra_errore("sincronizzazione Google Sheets", messaggio)
+                    registra_errore(FASE_SINCRONIZZAZIONE, messaggio)
                     ultimo_errore = messaggio
         stop.wait(20)
 
@@ -39,7 +42,10 @@ class CatalogoSincronizzato:
 
     def sincronizza(self, pendente=None):
         with self.locale.allineamento():
-            return self._sincronizza(pendente)
+            totale = self._sincronizza(pendente)
+            with suppress(OSError):
+                self.locale.percorso.with_suffix(".sincronizzato").touch()
+            return totale
 
     def _sincronizza(self, pendente, tentativi=3):
         with self.locale.transazione():
@@ -123,19 +129,20 @@ class CatalogoSincronizzato:
                 aggiornamenti = {}
                 for campo, valore in campi.items():
                     presente = online[identificativo][COLONNE.index(campo)]
-                    if presente and presente != valore:
+                    if presente and presente not in (valore, riga[campo]):
                         raise ValueError(f"Il campo {campo} ha già un altro valore su Google Sheets. Usa /sincronizza.")
-                    if not presente:
+                    if presente != valore:
                         colonna = "Passcode" if campo == CODICE_CARTA and campo not in intestazioni else campo
                         aggiornamenti[intestazioni.index(colonna) + 1] = valore
                 if aggiornamenti:
                     numero = list(online).index(identificativo) + 2
                     self.google.completa(numero, aggiornamenti)
-            with self.locale.transazione():
-                _, correnti = self.locale.leggi()
-                for campo, valore in campi.items():
-                    correnti[identificativo][COLONNE.index(campo)] = valore
-                self.locale.scrivi(correnti)
+            if campi:
+                with self.locale.transazione():
+                    _, correnti = self.locale.leggi()
+                    for campo, valore in campi.items():
+                        correnti[identificativo][COLONNE.index(campo)] = valore
+                    self.locale.scrivi(correnti)
         return campi, identificativo in online
 
     def registra(self, dati):

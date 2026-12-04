@@ -24,7 +24,7 @@ import requests
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from acquisizione.fotocamera_android import fotografa
-from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti
+from acquisizione.ocr import CODICE_GREZZO, MINIMO_TITOLO_FOTO, Riconoscitore, cataloghi_predefiniti
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from archivio.file_locali import DATI, scrivi_atomico
 from archivio.foto import (
@@ -32,14 +32,14 @@ from archivio.foto import (
 )
 from archivio.stato import (
     BLOCCO_SCANNER, COUNT_FILE, FILE_ERRORI, FILE_STATO, PENDENTE, RICHIESTA_ARRESTO,
-    blocco_esclusivo, lavori_ocr, registra_evento, scrivi_json,
+    blocco_esclusivo, lavori_ocr, registra_errore, registra_evento, scrivi_json,
 )
 
 from catalogo.correzioni import opzioni_completamento
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
 from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
 from catalogo.schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, campi_mancanti
-from catalogo.sincronizzazione import CatalogoSincronizzato, esegui_sincronizzazione
+from catalogo.sincronizzazione import FASE_SINCRONIZZAZIONE, CatalogoSincronizzato, esegui_sincronizzazione
 from esp32 import protocollo
 from esp32.windows import diagnostica_esp32, porta_esp32
 from servizio_ocr import ProcessoOCR
@@ -64,9 +64,9 @@ PARAMETRI_COMANDI = {
     "azzeracontatore": "Rispondi con il codice della scatola, per esempio SCT02.",
 }
 ISTRUZIONI_CORREZIONE = (
-    "Rispondi alla foto con il valore se manca un solo campo. Se ne mancano più di uno, "
-    "usa una riga per campo, per esempio:\nnome: Mago Nero\nset: LOB-EN005\nid: 46986414"
+    "Rispondi alla foto con il valore oppure usa nome:, set: e id: su righe separate."
 )
+OPZIONI_PER_PAGINA = 12
 MOTIVI_FINE = {
     "totale_raggiunto": ("Scansione completata", "Totale previsto raggiunto."),
     "timeout_carta": ("Scansione terminata per timeout",
@@ -103,6 +103,12 @@ def carica_cursore():
             if (not isinstance(registro, list) or len(registro) != 2
                     or any(type(valore) is not int or valore < 0 for valore in registro)):
                 danneggiati.add("registro_errori")
+        errori_sync = cursore.get("errori_sync", [])
+        if not isinstance(errori_sync, list) or any(
+            not isinstance(voce, list) or len(voce) != 3 or any(type(valore) is not int or valore < 0 for valore in voce)
+            for voce in errori_sync
+        ):
+            danneggiati.add("errori_sync")
     if "update" in cursore and "update_salvato_il" not in cursore:
         cursore["update_salvato_il"] = int(CURSORE.stat().st_mtime)
     if not danneggiati:
@@ -166,30 +172,85 @@ def catalogo_pulsanti(file_cataloghi):
     return Riconoscitore([percorso for percorso, _ in file_cataloghi])
 
 
-def opzioni_foto(riga):
+def catalogo_foto():
     file_cataloghi = tuple((percorso, percorso.stat().st_mtime_ns) for percorso in cataloghi_predefiniti())
-    return opzioni_completamento(catalogo_pulsanti(file_cataloghi), riga)
+    return catalogo_pulsanti(file_cataloghi)
+
+
+def riga_verifica(riga, catalogo):
+    passcode = riga.get(CODICE_CARTA, "")
+    codice_ocr_ambiguo = (not riga.get("Nome carta") and not riga.get("Fonte riconoscimento")
+                          and re.fullmatch(r"[0-9]{8}", passcode) and passcode == riga.get("Passcode OCR")
+                          and int(passcode) in catalogo.carte)
+    try:
+        letture = json.loads(riga.get("Dettaglio OCR (JSON)") or "[]")
+        if codice_ocr_ambiguo or not any(riga.get(campo) for campo in CAMPI_RICONOSCIMENTO):
+            identita = catalogo.nomi_foto(letture)
+        else:
+            identita = catalogo.nomi_foto(letture, minimo=MINIMO_TITOLO_FOTO)
+    except (ValueError, TypeError, AttributeError):
+        identita = set()
+    if codice_ocr_ambiguo and int(passcode) not in identita:
+        # Le vecchie scansioni ambigue promuovevano il codice OCR a dato riconosciuto.
+        riga = dict(riga, **{CODICE_CARTA: ""})
+    return riga, identita
 
 
 def impronta_foto(nome):
     return blake2s(nome.encode("utf-8"), digest_size=5).hexdigest()
 
 
-def tastiera_foto(identificativo, nome):
+def riga_foto(identificativo, nome):
+    _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
+    riga = dict(zip(COLONNE, righe.get(identificativo, ())))
+    return riga if riga.get("File foto") == nome else {}
+
+
+def verifica_foto(identificativo, nome, pagina=0, *, riga=None):
+    if riga is None:
+        riga = riga_foto(identificativo, nome)
+    if not riga or not campi_mancanti(riga):
+        return riga, {}
+
+    opzioni = {}
     try:
-        _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
-        riga = dict(zip(COLONNE, righe.get(identificativo, ())))
-        mancanti = campi_mancanti(riga)
-        if riga.get("File foto") != nome or not 0 < len(mancanti) < len(CAMPI_RICONOSCIMENTO):
-            return {}
-        impronta = impronta_foto(nome)
-        tasti = [[{"text": limita_testo(" · ".join(dati[campo] for campo in mancanti), 80),
-                   "callback_data": f"archivia:{identificativo}:{passcode}:{codice}:{impronta}"}]
-                 for (passcode, codice), dati in sorted(opzioni_foto(riga).items())]
-        return {"tastiera": {"inline_keyboard": tasti}} if tasti else {}
+        catalogo = catalogo_foto()
+        riga, identita = riga_verifica(riga, catalogo)
+        opzioni = opzioni_completamento(catalogo, riga, identita)
     except (OSError, ValueError, KeyError) as errore:
         registra_problema("Opzioni di catalogazione temporaneamente non disponibili", errore)
-        return {}
+
+    mancanti = campi_mancanti(riga)
+    impronta = impronta_foto(nome)
+    ordinate = sorted(opzioni, key=lambda scelta: tuple(opzioni[scelta][campo].casefold() for campo in mancanti))
+    inizio = pagina * OPZIONI_PER_PAGINA
+    if pagina and inizio >= len(ordinate):
+        raise ValueError("Pagina non disponibile. Riapri la foto con /fotocarta.")
+    tasti = [[{"text": limita_testo(" · ".join(opzioni[id_, codice][campo] for campo in mancanti
+                                                if opzioni[id_, codice][campo]), 80),
+               "callback_data": f"archivia:{identificativo}:{id_}:{codice}:{impronta}"}]
+             for id_, codice in ordinate[inizio:inizio + OPZIONI_PER_PAGINA]]
+    navigazione = []
+    if pagina:
+        navigazione.append({"text": "‹ Indietro", "callback_data": f"sfoglia:{identificativo}:{pagina - 1}:{impronta}"})
+    if inizio + OPZIONI_PER_PAGINA < len(ordinate):
+        navigazione.append({"text": "Avanti ›", "callback_data": f"sfoglia:{identificativo}:{pagina + 1}:{impronta}"})
+    if navigazione:
+        tasti.append(navigazione)
+    tasti.append([{"text": "📥 Archivia con dato mancante",
+                   "callback_data": f"archivia:{identificativo}:-:-:{impronta}"}])
+    return riga, {"tastiera": {"inline_keyboard": tasti}}
+
+
+def didascalia_foto(titolo, identificativo, riga, opzioni):
+    trovati = [f"{campo} · {riga[campo]}" for campo in CAMPI_RICONOSCIMENTO if riga.get(campo)]
+    mancanti = campi_mancanti(riga)
+    etichette = dict(zip(CAMPI_RICONOSCIMENTO, ("nome", "set", "codice carta")))
+    invita = ""
+    if opzioni:
+        tasti = opzioni["tastiera"]["inline_keyboard"]
+        invita = ("Scegli · " if len(tasti) > 1 else "Manca · ") + ", ".join(etichette[c] for c in mancanti)
+    return messaggio(titolo, "\n".join([f"ID scansione · {identificativo}", *trovati]), invita, limite=1024)
 
 
 def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None):
@@ -228,9 +289,8 @@ def invia_foto_carta(token, chat_id, identificativo):
         return messaggio("Foto carta", str(errore), "Usa /fotocarta seguito dall’ID scansione.")
     if foto is None:
         return messaggio("Foto carta", f"Nessun JPEG trovato per l’ID {identificativo}.")
-    opzioni = tastiera_foto(identificativo, foto.name)
-    didascalia = messaggio("Foto carta", f"ID scansione · {identificativo}",
-                           "Tocca l’opzione corretta per archiviare la carta." if opzioni else "", limite=1024)
+    riga, opzioni = verifica_foto(identificativo, foto.name)
+    didascalia = didascalia_foto("Foto carta", identificativo, riga, opzioni)
     with foto.open("rb") as file:
         risposta = invia_anteprima_archiviata(token, chat_id, foto.name, file, didascalia, **opzioni)
     risposta.raise_for_status()
@@ -266,15 +326,9 @@ def inoltra_foto(token, chat_id):
             continue
         scatola, esito, identificativo = trovato.groups()
         foto = DATI / "foto" / scatola / nome
-        motivo = richiesta.read_text(encoding="utf-8").strip()
         titolo = {"RETRO": "Carta capovolta", "ND": "Carta da verificare"}.get(esito, "Carta dopo lo sblocco IR")
-        if esito == "ND" and not motivo:
-            motivo = "Dati di riconoscimento incompleti."
-        opzioni = tastiera_foto(identificativo, nome) if esito == "ND" else {}
-        didascalia = messaggio(titolo, f"Scatola · {scatola}\nID scansione · {identificativo}",
-                               "Tocca l’opzione corretta per archiviare la carta." if opzioni else "",
-                               ISTRUZIONI_CORREZIONE if esito in {"ND", "RETRO"} else "",
-                               motivo, limite=1024)
+        riga, opzioni = verifica_foto(identificativo, nome)
+        didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)
         try:
             with foto.open("rb") as file:
                 risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni)
@@ -291,7 +345,7 @@ def inoltra_foto(token, chat_id):
             dati = dati if isinstance(dati, dict) else {}
             descrizione = str(dati.get("description", "")).lower()
             # Un problema di chat o di formattazione riguarda tutta la coda.
-            problema_generale = any(parola in descrizione for parola in ("chat", "bot", "caption", "entities"))
+            problema_generale = any(parola in descrizione for parola in ("chat", "bot", "caption", "entities", "button"))
             if not problema_generale and (risposta.status_code == 413 or dati.get("ok") is False):
                 richiesta.replace(richiesta.with_suffix(".invio_fallito"))
                 print(f"Foto rifiutata · {nome} (HTTP {risposta.status_code}).", file=sys.stderr)
@@ -521,28 +575,58 @@ def completa_foto(identificativo, testo):
                      "\n".join(f"{campo} · {valore}" for campo, valore in campi.items()), destinazione)
 
 
+def pulsante_della_foto(token, foto, identificativo, dato):
+    return (id_foto_risposta({"reply_to_message": foto}, token) == identificativo
+            and any(pulsante.get("callback_data") == dato
+                    for riga in foto.get("reply_markup", {}).get("inline_keyboard", ()) for pulsante in riga))
+
+
+def sfoglia_foto(token, chat_id, foto, scelta):
+    identificativo, _, resto = scelta.partition(":")
+    pagina, _, impronta = resto.partition(":")
+    if not re.fullmatch(r"[0-9]{1,6}", pagina) or not pulsante_della_foto(token, foto, identificativo, f"sfoglia:{scelta}"):
+        return "Pagina non disponibile per questa foto."
+    _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
+    riga = dict(zip(COLONNE, righe.get(identificativo, ())))
+    nome = riga.get("File foto", "")
+    if not nome or impronta_foto(nome) != impronta:
+        return "Questa foto non corrisponde più alla scansione nel catalogo."
+    _, opzioni = verifica_foto(identificativo, nome, int(pagina), riga=riga)
+    api_telegram(token, "editMessageReplyMarkup", {"chat_id": chat_id, "message_id": foto["message_id"],
+                                                  "reply_markup": opzioni.get("tastiera", {"inline_keyboard": []})})
+    return ""
+
+
 def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
     identificativo, _, resto = scelta.partition(":")
     passcode, _, resto = resto.partition(":")
     codice, _, impronta = resto.partition(":")
-    if (id_foto_risposta({"reply_to_message": foto}, token) != identificativo
-            or not re.fullmatch(r"[0-9]{8}", passcode) or not CODICE_GREZZO.fullmatch(codice)
+    incompleta = passcode == codice == "-"
+    if (not pulsante_della_foto(token, foto, identificativo, f"archivia:{scelta}")
             or not re.fullmatch(r"[0-9a-f]{10}", impronta)
-            or not any(pulsante.get("callback_data") == f"archivia:{scelta}"
-                       for riga in foto.get("reply_markup", {}).get("inline_keyboard", ()) for pulsante in riga)):
+            or (not incompleta and (not re.fullmatch(r"[0-9]{8,10}", passcode)
+                                   or not (codice == "-" or CODICE_GREZZO.fullmatch(codice))))):
         return "Opzione non disponibile per questa foto."
 
     def campi(riga):
         if impronta_foto(riga.get("File foto", "")) != impronta:
             raise ValueError("Questa foto non corrisponde più alla scansione nel catalogo.")
-        opzione = opzioni_foto(riga).get((passcode, codice))
+        catalogo = catalogo_foto()
+        riga, identita = riga_verifica(riga, catalogo)
+        opzione = opzioni_completamento(catalogo, riga, identita).get((passcode, codice))
         if opzione is None:
             raise ValueError("Questa opzione non è più compatibile con la carta. Controlla il catalogo.")
-        return {campo: opzione[campo] for campo in campi_mancanti(riga)}
+        return {campo: opzione[campo] for campo in campi_mancanti(riga) if opzione[campo]}
 
     try:
-        catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
-        catalogo.completa(identificativo, campi)
+        locale = CatalogoLocale(FILE_CATALOGO)
+        if incompleta:
+            _, righe = locale.leggi()
+            riga = dict(zip(COLONNE, righe.get(identificativo, ())))
+            if impronta_foto(riga.get("File foto", "")) != impronta:
+                raise ValueError("Questa foto non corrisponde più alla scansione nel catalogo.")
+        else:
+            CatalogoSincronizzato(locale, CatalogoGoogle.da_ambiente()).completa(identificativo, campi)
     except ValueError as errore:
         return str(errore)
     except Exception as errore:
@@ -551,21 +635,11 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
 
     destinazione = {"chat_id": chat_id, "message_id": foto["message_id"]}
     try:
-        if not foto.get("date") or time() - foto["date"] < LIMITE_CANCELLAZIONE_TELEGRAM:
-            try:
-                api_telegram(token, "deleteMessage", destinazione)
-                return "Carta archiviata."
-            except HTTPError as errore:
-                if errore.code != 400:
-                    raise
-                with errore:
-                    dettaglio = json.load(errore).get("description", "").lower()
-                if "message to delete not found" in dettaglio:
-                    return "Carta archiviata."
-                if "message can't be deleted" not in dettaglio:
-                    raise
+        if elimina_messaggio(token, destinazione, foto.get("date")):
+            return "Carta archiviata."
+        titolo = "Carta archiviata con dato mancante" if incompleta else "Carta archiviata"
         api_telegram(token, "editMessageCaption", dict(
-            destinazione, caption=f"Carta archiviata\n\nID scansione · {identificativo}\nCodice set · {codice}",
+            destinazione, caption=f"{titolo}\n\nID scansione · {identificativo}",
             reply_markup={"inline_keyboard": []},
         ))
         return "Carta archiviata. Telegram ha conservato il messaggio."
@@ -574,19 +648,37 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
         return "Carta salvata. Tocca di nuovo per rimuovere la foto dalla chat."
 
 
-def testo_errore(riga):
+def elimina_messaggio(token, destinazione, data):
+    if data and time() - data >= LIMITE_CANCELLAZIONE_TELEGRAM:
+        return False
+    try:
+        api_telegram(token, "deleteMessage", destinazione)
+    except HTTPError as errore:
+        if errore.code != 400:
+            raise
+        with errore:
+            dettaglio = json.load(errore).get("description", "").lower()
+        if "message can't be deleted" in dettaglio:
+            return False
+        if "message to delete not found" not in dettaglio:
+            raise
+    return True
+
+
+def evento_errore(riga):
     try:
         evento = json.loads(riga)
     except ValueError:
         return None
     if isinstance(evento, dict) and all(isinstance(evento.get(campo), str) for campo in ("data", "fase", "messaggio")):
-        data = evento["data"]
-        try:
-            data = datetime.fromisoformat(data).strftime("%d/%m/%Y · %H:%M:%S")
-        except ValueError:
-            pass
-        return f"{data}\nFase · {evento['fase']}\n{evento['messaggio']}"
-    return None
+        return evento
+
+
+def testo_errore(evento):
+    data = evento["data"]
+    with suppress(ValueError):
+        data = datetime.fromisoformat(data).strftime("%d/%m/%Y · %H:%M:%S")
+    return f"{data}\nFase · {evento['fase']}\n{evento['messaggio']}"
 
 
 def errori_recenti():
@@ -594,8 +686,8 @@ def errori_recenti():
     try:
         with FILE_ERRORI.open("rb") as file:
             for riga in file:
-                if riga.endswith(b"\n") and (testo := testo_errore(riga)):
-                    ultimi.append(limita_testo(testo, 1200))
+                if riga.endswith(b"\n") and (evento := evento_errore(riga)):
+                    ultimi.append(limita_testo(testo_errore(evento), 1200))
     except FileNotFoundError:
         pass
     if not ultimi:
@@ -885,6 +977,9 @@ class ControlloScansione:
         except Exception as errore:
             registra_problema(f"Operazione {comando} interrotta", errore)
             if not automatica:
+                if comando == "sincronizza":
+                    registra_errore(FASE_SINCRONIZZAZIONE, f"{type(errore).__name__}: {errore}", FILE_ERRORI)
+                    return
                 if comando == "recupera" and str(errore) == "IR_BLOCKED":
                     dettaglio = "IR ancora occupato dopo i tentativi. Usa /recupera per rilanciare il ciclo."
                 elif comando in {"azzerascatola", "azzeracatalogo"} and not isinstance(errore, ValueError):
@@ -955,7 +1050,22 @@ class ControlloScansione:
                 processo.close()
 
 
-def inoltra_errori(invia, cursore, conferma):
+def inoltra_errori(invia, cursore, conferma, rimuovi):
+    sincronizzato = 0
+    with suppress(FileNotFoundError):
+        sincronizzato = FILE_CATALOGO.with_suffix(".sincronizzato").stat().st_mtime_ns
+    tracciati = cursore.get("errori_sync", [])
+    attivi = []
+    for messaggio_id, istante, data in tracciati:
+        if time() - data >= LIMITE_CANCELLAZIONE_TELEGRAM:
+            continue
+        if istante < sincronizzato:
+            rimuovi(messaggio_id, data)
+        else:
+            attivi.append([messaggio_id, istante, data])
+    if attivi != tracciati:
+        conferma(errori_sync=attivi)
+
     try:
         file = FILE_ERRORI.open("rb")
     except FileNotFoundError:
@@ -974,12 +1084,19 @@ def inoltra_errori(invia, cursore, conferma):
             riga = file.readline()
             if not riga.endswith(b"\n"):
                 break
-            if testo := testo_errore(riga):
-                invia(messaggio("Errore del catalogatore", testo))
+            if evento := evento_errore(riga):
+                istante = None
+                if evento["fase"] == FASE_SINCRONIZZAZIONE:
+                    with suppress(ValueError):
+                        istante = int(datetime.fromisoformat(evento["data"]).timestamp() * 1_000_000_000)
+                if istante is None or istante >= sincronizzato:
+                    inviato = invia(messaggio("Errore del catalogatore", testo_errore(evento)))
+                    if istante is not None:
+                        attivi = [*attivi, [inviato["message_id"], istante, inviato["date"]]]
             else:
                 print(f"Riga non valida nel registro errori al byte {posizione}.", file=sys.stderr)
             posizione = file.tell()
-            conferma(errori=posizione, registro_errori=registro)
+            conferma(errori=posizione, registro_errori=registro, errori_sync=attivi)
 
 
 def main():
@@ -1030,7 +1147,7 @@ def api_telegram(token, metodo, payload, *, sessione=None):
             with urlopen(richiesta, timeout=15) as risposta:
                 dati = json.load(risposta)
         except HTTPError as errore:
-            if metodo == "editMessageText" and errore.code == 400:
+            if metodo in {"editMessageText", "editMessageCaption", "editMessageReplyMarkup"} and errore.code == 400:
                 with suppress(ValueError, OSError):
                     if "message is not modified" in json.load(errore).get("description", "").lower():
                         return None
@@ -1108,7 +1225,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
 
     def mostra_menu(categoria=None, modifica=None):
         if categoria is None:
-            testo = messaggio("Catalogatore Yu-Gi-Oh!", "Scegli una categoria.", ISTRUZIONI_CORREZIONE)
+            testo = messaggio("Catalogatore Yu-Gi-Oh!", "Scegli una categoria.")
         else:
             titolo, comandi = CATEGORIE[categoria]
             testo = messaggio(titolo, "\n".join(f"/{nome} · {COMANDI[nome]}" for nome in comandi))
@@ -1273,11 +1390,20 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             return
         azione, _, voce = callback.get("data", "").partition(":")
         id_messaggio = origine["message_id"]
-        if azione == "archivia":
-            esito = archivia_foto_con_pulsante(token, chat_id, origine, voce)
+        if azione in {"archivia", "sfoglia"}:
+            try:
+                funzione = archivia_foto_con_pulsante if azione == "archivia" else sfoglia_foto
+                esito = funzione(token, chat_id, origine, voce)
+            except ValueError as errore:
+                esito = str(errore)
+            except OSError as errore:
+                registra_problema("Aggiornamento delle opzioni foto interrotto", errore)
+                esito = "Riprova tra poco."
             with suppress(OSError, ValueError):
-                api_telegram(token, "answerCallbackQuery", {"callback_query_id": callback["id"],
-                                                            "text": limita_testo(esito, 200)})
+                risposta = {"callback_query_id": callback["id"]}
+                if esito:
+                    risposta["text"] = limita_testo(esito, 200)
+                api_telegram(token, "answerCallbackQuery", risposta)
             return
         try:
             api_telegram(token, "answerCallbackQuery", {"callback_query_id": callback["id"]})
@@ -1331,7 +1457,9 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 registra_problema("Invio avvisi sospeso, riprovo", errore)
             try:
                 try:
-                    inoltra_errori(invia, cursore, salva_cursore)
+                    inoltra_errori(invia, cursore, salva_cursore, lambda id_, data: elimina_messaggio(
+                        token, {"chat_id": chat_id, "message_id": id_}, data,
+                    ))
                 except (OSError, ValueError) as errore:
                     registra_problema("Inoltro degli errori sospeso, riprovo", errore)
                 # Dopo la conservazione sul server non serve un offset che può superare i nuovi ID.

@@ -100,6 +100,18 @@ class ElaborazioneTest(TestCase):
         self.assertEqual((dati, motivo, retro), (self.dati, "", False))
         self.assertEqual(len(letture), 4)
 
+    def test_rilettura_conferma_un_nome_diverso_anche_se_il_set_resta_mancante(self):
+        prima = {"Nome carta": "Majestic Red Dragon", "Passcode": "67030233"}
+        riletta = {"Nome carta": "Blue-Eyes Twin Burst Dragon", "Passcode": "02129638",
+                   "Nome OCR": "BLUE-EYES TWIN BURST DRAGON"}
+        self.riconoscitore.riconosci.side_effect = [prima, riletta]
+        self.riconoscitore.rileggi_fotogramma.return_value["titoli"] = [(riletta["Nome OCR"], .98)]
+
+        dati, _, motivo, _ = elaborazione.riconosci_carta(self.riconoscitore, self.fotogrammi, self.area)
+
+        self.assertEqual(dati, riletta)
+        self.assertIn("Nome riconosciuto · Blue-Eyes Twin Burst Dragon", motivo)
+
     def test_il_suggerimento_resta_visibile_senza_completare_la_carta(self):
         incompleti = dict(self.dati, **{"Codice set": ""})
         con_suggerimento = dict(incompleti, **{"Codice set suggerito": "PROVA-IT001"})

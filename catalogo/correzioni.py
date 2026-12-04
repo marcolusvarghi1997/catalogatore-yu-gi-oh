@@ -4,7 +4,7 @@ from itertools import chain
 
 from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti, chiave
 
-from .schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_VALORE, riga_da_dati
+from .schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_VALORE, campi_mancanti, riga_da_dati
 
 
 MANUALE = "Modifica manuale"
@@ -20,11 +20,12 @@ def carica_catalogo():
     return Riconoscitore(cataloghi_predefiniti())
 
 
-def opzioni_completamento(catalogo, riga):
+def opzioni_completamento(catalogo, riga, identita_foto=()):
     nome, codice, univoco = (riga.get(campo, "").strip() for campo in CAMPI_RICONOSCIMENTO)
-    if not (nome or codice or univoco):
-        return {}
+    mancanti = campi_mancanti(riga)
     candidati = []
+    if identita_foto:
+        candidati.append(set(identita_foto))
     if nome:
         candidati.append(catalogo.nomi.get(chiave(nome), set()))
     if univoco:
@@ -34,18 +35,24 @@ def opzioni_completamento(catalogo, riga):
         return {}
     riferimenti = catalogo.stampe.get(chiave(codice), ()) if codice else chain.from_iterable(catalogo.stampe.values())
     opzioni = {}
+    stampate = set()
+
+    def aggiungi(carta, codice_set):
+        id_catalogo = f"{carta:08d}"
+        passcode = id_catalogo if carta < 100_000_000 else ""
+        dati = dict(zip(CAMPI_RICONOSCIMENTO, (catalogo.carte[carta]["name"], codice_set, passcode)))
+        if not mancanti or any(dati[campo] for campo in mancanti):
+            opzioni[id_catalogo, codice_set or "-"] = dati
+
     for carta, stampa in riferimenti:
-        if identita is not None and carta not in identita:
-            continue
-        codice_set = stampa["set_code"].upper()
-        if not (0 < carta < 100_000_000 and CODICE_GREZZO.fullmatch(codice_set)):
-            continue
-        passcode = f"{carta:08d}"
-        opzioni[passcode, codice_set] = dict(zip(CAMPI_RICONOSCIMENTO, (
-            catalogo.carte[carta]["name"], codice_set, passcode,
-        )))
-        if len(opzioni) > 3:
-            return {}
+        if identita is None or carta in identita:
+            codice_set = stampa["set_code"].upper()
+            if CODICE_GREZZO.fullmatch(codice_set):
+                stampate.add(carta)
+                aggiungi(carta, codice_set)
+    if not codice:
+        for carta in (set(catalogo.carte) if identita is None else identita & catalogo.carte.keys()) - stampate:
+            aggiungi(carta, "")
     return opzioni
 
 

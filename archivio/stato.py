@@ -99,7 +99,7 @@ def registra_evento(fase, messaggio, percorso=None):
 
 def registra_errore(fase, messaggio, percorso=FILE_ERRORI):
     evento = {
-        "data": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "data": datetime.now().astimezone().isoformat(timespec="microseconds"),
         "fase": fase, "messaggio": str(messaggio),
     }
     percorso.parent.mkdir(parents=True, exist_ok=True)

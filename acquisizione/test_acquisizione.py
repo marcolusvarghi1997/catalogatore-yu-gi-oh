@@ -163,12 +163,29 @@ class RiconoscimentoTest(TestCase):
                  "titoli": [], "fondo": [("12345678", .79)]}
 
         self.assertEqual(lettore.riconosci([prima])["Codice set"], "")
-        with self.assertRaises(OCRDaVerificare):
+        with self.assertRaises(OCRDaVerificare) as errore:
             lettore.riconosci([prima, seconda])
+        self.assertEqual(errore.exception.dati["Passcode"], "")
+        self.assertEqual(errore.exception.dati["Passcode OCR"], "12345678")
         dati = lettore.riconosci([prima, seconda, terza])
         self.assertEqual((dati["Nome carta"], dati["Codice set"], dati["Passcode"]),
                          ("Kuriboh", "PROVA-EN001", "12345678"))
         self.assertEqual(dati["Confidenza passcode OCR"], .94)
+
+    def test_il_titolo_della_foto_archiviata_esclude_la_carta_letta_da_altri_angoli(self):
+        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore.italiano, lettore.inglese = {}, {}
+        lettore.nomi = {"BLUEEYESTWINBURSTDRAGON": {2129638}, "MAJESTICREDDRAGON": {67030233}}
+        lettore.carte = {2129638: {"name": "Blue-Eyes Twin Burst Dragon"},
+                         67030233: {"name": "Majestic Red Dragon"}}
+        lettore.stampe = {"LC5DEN071": [(67030233, {"set_code": "LC5D-EN071"})]}
+        titolo = [("Blue-Eyes Twin Burst Dragon", .98)]
+        altro = [("67030233 1Edition", .97), ("LC5D-EN071", .96)]
+        letture = [{"angolo": 40, "righe": altro, "titoli": [], "fondo": altro[:1]},
+                   {"angolo": 60, "righe": titolo, "titoli": titolo, "fondo": []}]
+        dati = lettore.riconosci(letture)
+        self.assertEqual((dati["Nome carta"], dati["Codice set"], dati["Passcode"]),
+                         ("Blue-Eyes Twin Burst Dragon", "", "02129638"))
 
     def test_stampa_simile_accetta_un_errore_ocr_senza_inventare_un_altra_stampa(self):
         lettore = Riconoscitore.__new__(Riconoscitore)

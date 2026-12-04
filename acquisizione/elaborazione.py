@@ -3,7 +3,7 @@
 from catalogo.schema import campi_mancanti, da_verificare
 
 from .area import area_pixel
-from .ocr import OCRDaVerificare
+from .ocr import MINIMO_TITOLO_FOTO, OCRDaVerificare, chiave
 from .orientamento import rotazione_riferimenti, ruota_foto
 from .retro import is_retro_tcg
 
@@ -43,9 +43,13 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
             originale = fotogrammi[60]
             if area_60 is not None:
                 originale = originale.crop(area_pixel(area_60, originale.size))
-            letture.append(riconoscitore.rileggi_fotogramma(originale, 60, preferita.get("rotazione")))
+            rilettura = riconoscitore.rileggi_fotogramma(originale, 60, preferita.get("rotazione"))
+            letture.append(rilettura)
             riletti, nuovo_motivo = abbina()
-            if len(campi_mancanti(riletti)) < len(campi_mancanti(dati)):
+            titolo = chiave(riletti.get("Nome OCR", ""))
+            confermato_dalla_foto = titolo and any(score >= MINIMO_TITOLO_FOTO and chiave(testo) == titolo
+                                                  for testo, score in rilettura.get("titoli", ()))
+            if confermato_dalla_foto or len(campi_mancanti(riletti)) < len(campi_mancanti(dati)):
                 dati, motivo_ocr = riletti, nuovo_motivo
             else:
                 dati = dict(dati, **{k: riletti[k] for k in ("Testo OCR", "Dettaglio OCR (JSON)") if k in riletti})
