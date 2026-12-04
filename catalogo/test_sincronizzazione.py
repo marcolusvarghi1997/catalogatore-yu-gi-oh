@@ -208,3 +208,23 @@ class TestSincronizzazione(TestCase):
             self.catalogo.completa(id_, lambda _: {CODICE_CARTA: "04674609", "Codice set": "LOB-EN005"})
         self.google.completa.assert_not_called()
         self.assertEqual(self.locale.leggi()[1][id_], self.riga)
+
+    def test_completamento_telegram_pubblica_anche_una_riga_solo_locale(self):
+        online = {}
+        self.google.leggi.return_value = COLONNE, online
+
+        def allinea(_numero, righe):
+            online.update((riga[0], riga.copy()) for riga in righe)
+
+        def salva(_numero, celle):
+            for colonna, valore in celle.items():
+                online[self.id_scansione][colonna - 1] = valore
+
+        self.google.scrivi.side_effect = allinea
+        self.google.completa.side_effect = salva
+        campi = {CODICE_CARTA: "04674609"}
+
+        self.assertEqual(self.catalogo.completa(self.id_scansione, lambda _: campi, pubblica=True), (campi, True))
+        self.assertEqual(self.locale.leggi()[1], online)
+        self.assertEqual(online[self.id_scansione][COLONNE.index(CODICE_CARTA)], "04674609")
+        self.google.scrivi.assert_called_once()

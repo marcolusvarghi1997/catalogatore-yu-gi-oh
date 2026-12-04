@@ -117,16 +117,24 @@ class CatalogoSincronizzato:
         unione.update((riga[0], riga) for riga in mancanti)
         return unione
 
-    def completa(self, identificativo, campi_da_aggiungere, *, attesa=2):
+    def completa(self, identificativo, campi_da_aggiungere, *, attesa=2, pubblica=False):
         with self.locale.allineamento(attesa=attesa):
             _, locali = self.locale.leggi()
             if identificativo not in locali:
                 raise ValueError("La scansione non è nel CSV. Se è su Google Sheets, usa /sincronizza.")
             riga = dict(zip(COLONNE, locali[identificativo]))
             campi = campi_da_aggiungere(riga)
-            if not campi:
+            if not campi and not pubblica:
                 return campi, False
             intestazioni, online = self.google.leggi()
+            if pubblica and identificativo not in online:
+                self._sincronizza(None)
+                intestazioni, online = self.google.leggi()
+                if identificativo not in online:
+                    raise OSError("Google Sheets non ha confermato la scansione.")
+                _, locali = self.locale.leggi()
+                riga = dict(zip(COLONNE, locali[identificativo]))
+                campi = campi_da_aggiungere(riga)
             if identificativo in online:
                 aggiornamenti = {}
                 for campo, valore in campi.items():
@@ -139,11 +147,12 @@ class CatalogoSincronizzato:
                 if aggiornamenti:
                     numero = list(online).index(identificativo) + 2
                     self.google.completa(numero, aggiornamenti)
-            with self.locale.transazione():
-                _, correnti = self.locale.leggi()
-                for campo, valore in campi.items():
-                    correnti[identificativo][COLONNE.index(campo)] = valore
-                self.locale.scrivi(correnti)
+            if campi:
+                with self.locale.transazione():
+                    _, correnti = self.locale.leggi()
+                    for campo, valore in campi.items():
+                        correnti[identificativo][COLONNE.index(campo)] = valore
+                    self.locale.scrivi(correnti)
         return campi, identificativo in online
 
     def registra(self, dati):

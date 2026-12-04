@@ -117,7 +117,7 @@ La sequenza bianco–arancione–arancione–nero orienta la piattaforma. Se il 
 
 Le carte capovolte vengono archiviate subito con nome, set e codice carta vuoti. Telegram mostra la foto come avviso, senza scelte.
 
-Sotto ogni foto da verificare trovi tutte le opzioni compatibili con i dati riconosciuti. Usa **Avanti** e **Indietro** per sfogliarle. Tocca una scelta per salvare i dati oppure **📥 Archivia con dato mancante** per lasciare la riga com’è. Il bot conferma subito il tocco e rimuove il messaggio quando l’archiviazione è riuscita. Il JPEG resta accessibile con `/fotocarta ID`. Dopo 48 ore Telegram consente al bot solo di aggiornare la didascalia a **Carta archiviata**.
+Sotto ogni foto da verificare trovi tutte le opzioni compatibili con i dati riconosciuti. Usa **Avanti** e **Indietro** per sfogliarle. Appena scegli, il bot rimuove il messaggio e salva in background su Google Sheets e nel CSV. Se il salvataggio fallisce, ripropone la foto con **Carta ancora da aggiornare** e gli stessi pulsanti disponibili. Puoi riprovare ogni volta che ricompare. **📥 Archivia con dato mancante** rimuove il messaggio lasciando la riga com’è. Il JPEG resta accessibile con `/fotocarta ID`. Dopo 48 ore Telegram consente al bot solo di aggiornare la didascalia del messaggio originale.
 
 Puoi anche rispondere alla foto in Telegram per compilare i campi a mano. Se manca un solo campo, scrivi direttamente il valore. Per più campi, usa `nome:`, `set:` e `id:` su righe separate. Gli errori di sincronizzazione vengono rimossi dalla chat dopo il successivo allineamento riuscito, entro il limite di cancellazione di Telegram. Restano consultabili nel registro locale.
 

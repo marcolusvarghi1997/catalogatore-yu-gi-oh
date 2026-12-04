@@ -52,6 +52,7 @@ CURSORE = DATI / "telegram_cursore.json"
 CONFIG = DATI / "telegram.json"
 BLOCCO_BOT = DATI / "telegram.lock"
 CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
+CODA_ARCHIVIAZIONI = DATI / "telegram_archiviazioni"
 INTERVALLO_VALORI = 12 * 60 * 60
 INTERVALLO_NUOVE_CARTE = 60
 DURATA_AGGIORNAMENTI_TELEGRAM = 24 * 60 * 60
@@ -612,51 +613,111 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
                                    or not (codice == "-" or CODICE_GREZZO.fullmatch(codice))))):
         return "Opzione non disponibile per questa foto."
 
+    percorso = CODA_ARCHIVIAZIONI / f"{chat_id}-{foto['message_id']:020d}.json"
+    iniziale = percorso.with_suffix(".da_rimuovere")
+    if percorso.exists() or percorso.with_suffix(".conclusa").exists():
+        return None
+    _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
+    riga = dict(zip(COLONNE, righe.get(identificativo, ())))
+    nome = riga.get("File foto", "")
+    trovato = NOME_FOTO.fullmatch(nome)
+    if not trovato or trovato[3] != identificativo or impronta_foto(nome) != impronta:
+        return "Questa foto non corrisponde più alla scansione nel catalogo."
+    if carta_capovolta(riga):
+        return "Carta capovolta già archiviata."
+
+    dati = {"id": identificativo, "nome": nome, "scelta": [passcode, codice],
+            "messaggio": foto["message_id"], "data": foto.get("date", 0), "fase": "rimuovi"}
+    if not iniziale.exists():
+        scrivi_json(iniziale, dati)
+    else:
+        dati = leggi_json(iniziale)
+    try:
+        if dati["fase"] == "rimuovi":
+            rimuovi_foto_da_archiviare(token, chat_id, iniziale, dati)
+    except (OSError, ValueError) as errore:
+        registra_problema("Rimozione della foto in attesa, riprovo", errore)
+    iniziale.replace(percorso)
+    return None
+
+
+def rimuovi_foto_da_archiviare(token, chat_id, percorso, dati):
+    destinazione = {"chat_id": chat_id, "message_id": dati["messaggio"]}
+    rimossa = elimina_messaggio(token, destinazione, dati["data"])
+    avanzati = dict(dati, fase="salva", rimossa=rimossa)
+    scrivi_json(percorso, avanzati)
+    dati.update(avanzati)
+
+
+def salva_scelta_foto(dati):
     def campi(riga):
-        if impronta_foto(riga.get("File foto", "")) != impronta:
-            raise ValueError("Questa foto non corrisponde più alla scansione nel catalogo.")
-        if carta_capovolta(riga):
-            raise ValueError("Carta capovolta già archiviata.")
+        if riga.get("File foto") != dati["nome"] or carta_capovolta(riga):
+            raise ValueError("La scansione nel catalogo è cambiata.")
         catalogo = catalogo_foto()
         riga, identita = riga_verifica(riga, catalogo)
-        opzione = opzioni_completamento(catalogo, riga, identita, scelta=(passcode, codice)).get((passcode, codice))
+        scelta = tuple(dati["scelta"])
+        opzione = opzioni_completamento(catalogo, riga, identita, scelta=scelta).get(scelta)
         if opzione is None:
-            raise ValueError("Questa opzione non è più compatibile con la carta. Controlla il catalogo.")
+            raise ValueError("Questa opzione non è più compatibile con la carta.")
         return {campo: opzione[campo] for campo in campi_mancanti(riga) if opzione[campo]}
 
+    catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
     try:
-        locale = CatalogoLocale(FILE_CATALOGO)
-        if incompleta:
-            _, righe = locale.leggi()
-            riga = dict(zip(COLONNE, righe.get(identificativo, ())))
-            if impronta_foto(riga.get("File foto", "")) != impronta:
-                raise ValueError("Questa foto non corrisponde più alla scansione nel catalogo.")
-        else:
-            catalogo = CatalogoSincronizzato(locale, CatalogoGoogle.da_ambiente())
-            try:
-                catalogo.completa(identificativo, campi, attesa=10)
-            except (requests.ConnectionError, requests.Timeout):
-                # La rilettura di Sheets gestisce anche una scrittura riuscita con risposta persa.
-                catalogo.completa(identificativo, campi, attesa=10)
-    except ValueError as errore:
-        return str(errore)
-    except Exception as errore:
-        registra_problema("Catalogazione tramite pulsante interrotta", errore)
-        return "Salvataggio da riprovare. La foto è ancora in chat."
+        catalogo.completa(dati["id"], campi, attesa=10, pubblica=True)
+    except (requests.ConnectionError, requests.Timeout):
+        catalogo.completa(dati["id"], campi, attesa=10, pubblica=True)
 
-    destinazione = {"chat_id": chat_id, "message_id": foto["message_id"]}
-    try:
-        if elimina_messaggio(token, destinazione, foto.get("date")):
-            return None
-        titolo = "Carta archiviata con dato mancante" if incompleta else "Carta archiviata"
-        api_telegram(token, "editMessageCaption", dict(
-            destinazione, caption=f"{titolo}\n\nID scansione · {identificativo}",
-            reply_markup={"inline_keyboard": []},
-        ))
-        return "Carta archiviata. Telegram ha conservato il messaggio."
-    except (OSError, ValueError) as errore:
-        registra_problema("Rimozione della foto archiviata rinviata", errore)
-        return "Carta salvata. Tocca di nuovo per rimuovere la foto dalla chat."
+
+def inoltra_archiviazioni(token, chat_id):
+    for percorso in sorted(CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.json")):
+        try:
+            dati = leggi_json(percorso)
+            if dati["fase"] == "rimuovi":
+                rimuovi_foto_da_archiviare(token, chat_id, percorso, dati)
+            identificativo, nome = dati["id"], dati["nome"]
+            riga = riga_foto(identificativo, nome)
+            if not riga or carta_capovolta(riga):
+                percorso.replace(percorso.with_suffix(".conclusa"))
+                continue
+            incompleta = dati["scelta"] == ["-", "-"]
+            destinazione = {"chat_id": chat_id, "message_id": dati["messaggio"]}
+            if dati["fase"] == "salva":
+                try:
+                    if not incompleta:
+                        salva_scelta_foto(dati)
+                except Exception as errore:
+                    registra_problema("Catalogazione tramite pulsante interrotta", errore)
+                    dati["fase"] = "riproponi"
+                else:
+                    dati["fase"] = "archiviata"
+                scrivi_json(percorso, dati)
+            if dati["fase"] == "riproponi":
+                riga, opzioni = verifica_foto(identificativo, nome)
+                if not opzioni:
+                    percorso.replace(percorso.with_suffix(".conclusa"))
+                    continue
+                didascalia = didascalia_foto("Carta ancora da aggiornare", identificativo, riga, opzioni)
+                if not dati["rimossa"]:
+                    api_telegram(token, "editMessageCaption", dict(
+                        destinazione, caption=didascalia, parse_mode="HTML",
+                        reply_markup=opzioni.get("tastiera", {"inline_keyboard": []}),
+                    ))
+                    percorso.unlink()
+                    continue
+                trovato = NOME_FOTO.fullmatch(nome)
+                with (DATI / "foto" / trovato[1] / nome).open("rb") as file:
+                    risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni)
+                risposta.raise_for_status()
+                if not risposta.json().get("ok"):
+                    raise OSError("Telegram ha rifiutato la foto da riproporre.")
+            elif not dati["rimossa"]:
+                titolo = "Carta archiviata con dato mancante" if incompleta else "Carta archiviata"
+                api_telegram(token, "editMessageCaption", dict(
+                    destinazione, caption=f"{titolo}\n\nID scansione · {identificativo}", reply_markup={"inline_keyboard": []},
+                ))
+            percorso.replace(percorso.with_suffix(".conclusa"))
+        except (OSError, ValueError, KeyError) as errore:
+            registra_problema("Archiviazione della foto in attesa, riprovo", errore)
 
 
 def elimina_messaggio(token, destinazione, data):
@@ -1324,6 +1385,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             richiesta_reset = None
             if consegna_foto is not None:
                 consegna_foto.result()
+            if consegna_archiviazioni is not None:
+                consegna_archiviazioni.result()
             if scatola is not None:
                 return scansione.avvia_manutenzione("azzerascatola", scatola)
             return scansione.avvia_manutenzione("azzeracatalogo")
@@ -1447,7 +1510,9 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
 
     sessione_polling = requests.Session()
     invii_foto = ThreadPoolExecutor(max_workers=1, thread_name_prefix="telegram-foto")
+    archiviazioni = ThreadPoolExecutor(max_workers=1, thread_name_prefix="telegram-archiviazione")
     consegna_foto = None
+    consegna_archiviazioni = None
     attesa_polling = 0
     try:
         try:
@@ -1466,6 +1531,18 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 sleep(5)
         print("Bot del catalogatore in ascolto.")
         while True:
+            try:
+                for iniziale in CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.da_rimuovere"):
+                    iniziale.replace(iniziale.with_suffix(".json"))
+            except OSError as errore:
+                registra_problema("Coda di archiviazione non accessibile, riprovo", errore)
+            if consegna_archiviazioni is None or consegna_archiviazioni.done():
+                if consegna_archiviazioni is not None:
+                    consegna_archiviazioni.result()
+                lavoro_catalogo = scansione.lavoro_catalogo
+                if (not RESET_IN_CORSO.exists() and (lavoro_catalogo is None or not lavoro_catalogo.is_alive())
+                        and next(CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.json"), None) is not None):
+                    consegna_archiviazioni = archiviazioni.submit(inoltra_archiviazioni, token, chat_id)
             verifica_ocr()
             scansione.verifica_aggiornamento()
             try:
@@ -1546,6 +1623,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
     finally:
         sessione_polling.close()
         invii_foto.shutdown(cancel_futures=True)
+        archiviazioni.shutdown()
         diretta.ferma()
         if scansione.lavoro is not None:
             scansione.arresto.set()
