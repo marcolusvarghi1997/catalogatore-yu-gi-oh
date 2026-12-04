@@ -49,6 +49,10 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
                 dati, motivo_ocr = riletti, nuovo_motivo
             else:
                 dati = dict(dati, **{k: riletti[k] for k in ("Testo OCR", "Dettaglio OCR (JSON)") if k in riletti})
+                if dati.get("Passcode") == riletti.get("Passcode") and dati.get("Nome carta") == riletti.get("Nome carta"):
+                    dati.pop("Codice set suggerito", None)
+                    if riletti.get("Codice set suggerito"):
+                        dati["Codice set suggerito"] = riletti["Codice set suggerito"]
 
     if da_verificare(dati):
         dettagli = [f"Campi mancanti · {', '.join(campi_mancanti(dati))}"]
@@ -62,5 +66,7 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
                 dettagli.append("L’OCR non ha letto un codice set utilizzabile.")
         if dati.get("Codice set OCR") and not dati.get("Codice set"):
             dettagli.append(f"Codice letto dalla fotocamera · {dati['Codice set OCR']}")
+        if suggerito := dati.get("Codice set suggerito"):
+            dettagli.append(f"Codice set suggerito · {suggerito}\nVerificalo sulla carta prima di rispondere.")
         motivo_ocr = "\n".join(dettagli)
     return dati.copy(), letture, motivo_ocr, False

@@ -99,3 +99,12 @@ class ElaborazioneTest(TestCase):
         dati, letture, motivo, retro = elaborazione.riconosci_carta(self.riconoscitore, self.fotogrammi, self.area)
         self.assertEqual((dati, motivo, retro), (self.dati, "", False))
         self.assertEqual(len(letture), 4)
+
+    def test_il_suggerimento_resta_visibile_senza_completare_la_carta(self):
+        incompleti = dict(self.dati, **{"Codice set": ""})
+        con_suggerimento = dict(incompleti, **{"Codice set suggerito": "PROVA-IT001"})
+        for primo, ultimo in ((incompleti, con_suggerimento), (con_suggerimento, incompleti)):
+            self.riconoscitore.riconosci.side_effect = [primo, ultimo]
+            dati, _, motivo, _ = elaborazione.riconosci_carta(self.riconoscitore, self.fotogrammi, self.area)
+            self.assertEqual(dati["Codice set"], "")
+            self.assertEqual("Codice set suggerito · PROVA-IT001" in motivo, ultimo is con_suggerimento)

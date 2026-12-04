@@ -271,16 +271,28 @@ class Riconoscitore:
                      if any(candidato == identita for candidato, _ in self.stampe[codice])]
         codice_scelto, _ = statistica_ocr(set_letti)
         stampe = [stampa for candidato, stampa in self.stampe.get(codice_scelto, ()) if candidato == identita]
+        suggerito, frammento = "", ("", "")
         if not codici:
             stampe = self._stampa_probabile(carta, righe)
             if stampe:
                 fonte += " (stampa stimata)"
+            elif identita < 100_000_000:
+                disponibili = [stampa for riferimenti in self.stampe.values() for candidato, stampa in riferimenti
+                               if candidato == identita]
+                suggerito = univoco(disponibili, "set_code")
+                if suggerito:
+                    frammento = riscontro_stampa_parziale(suggerito, righe)
+                    if frammento[0]:
+                        stampe, suggerito = disponibili, ""
+                        fonte += " (stampa da codice parziale)"
         dati_catalogo = self.dati_catalogo(identita, stampe)
         codice_set = dati_catalogo["Codice set"]
         codice_letto = evidenza(righe, lambda testo: bool(codice_set) and chiave(testo) == chiave(codice_set))
         if not codice_letto[0]:
             codice_letto = evidenza(righe, lambda testo: bool(codice_set)
                                     and somiglianza_stampa(codice_set, testo) >= 0.88, minimo=MINIMO_CODICE_SET)
+        if not codice_letto[0]:
+            codice_letto = frammento
         statistiche = defaultdict(list)
         for testo, score in righe:
             if score >= 0.75:
@@ -295,6 +307,7 @@ class Riconoscitore:
             "Nome OCR": nome_letto[0], "Confidenza nome OCR": nome_letto[1],
             "Codice set OCR": codice_letto[0] or stampati["Codice set OCR"],
             "Confidenza codice set OCR": codice_letto[1] or stampati["Confidenza codice set OCR"],
+            **({"Codice set suggerito": suggerito} if suggerito else {}),
             "ATK OCR": atk, "Confidenza ATK OCR": fiducia_atk,
             "DEF OCR": difesa, "Confidenza DEF OCR": fiducia_difesa,
         }
@@ -443,6 +456,21 @@ def somiglianza_stampa(codice, testo):
     atteso = chiave(codice).translate(CARATTERI_SIMILI)
     letto = chiave(testo).translate(CARATTERI_SIMILI)
     return SequenceMatcher(None, atteso, letto).ratio() if len(atteso) == len(letto) else 0
+
+
+def riscontro_stampa_parziale(codice, righe):
+    prefisso, separatore, finale = codice.upper().partition("-")
+    if not separatore or not finale.isalnum():
+        return "", ""
+    ricerca = re.compile(rf"\b{re.escape(prefisso)}\s*[-–—]?\s*([A-Z0-9]{{2,7}})\b")
+    atteso = finale.translate(CARATTERI_SIMILI)
+    letti = [(testo, score, suffisso.translate(CARATTERI_SIMILI)) for testo, score in righe if score >= .85
+             for suffisso in ricerca.findall(testo.upper()) if sum(c.isdigit() for c in suffisso) >= 2]
+    if any(len(suffisso) >= len(atteso) and suffisso != atteso for _, _, suffisso in letti):
+        return "", ""
+    risultati = [(testo, round(score, 3)) for testo, score, suffisso in letti
+                 if len(suffisso) < len(atteso) and atteso.startswith(suffisso)]
+    return max(risultati, key=lambda lettura: lettura[1], default=("", ""))
 
 
 def univoco(stampe, campo):

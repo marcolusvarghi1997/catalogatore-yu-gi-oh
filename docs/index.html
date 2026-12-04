@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Scanner Yu-Gi-Oh! per Windows con ESP32, fotocamera Android via USB, OCR, bot Telegram, CSV e Google Sheets.">
+  <meta name="description" content="Scanner Yu-Gi-Oh! per Windows con ESP32 e fotocamera Android via USB. Riconoscimento OCR, suggerimenti sul codice set, verifica su Telegram e catalogo CSV e Google Sheets.">
   <title>Catalogatore Yu-Gi-Oh!</title>
   <style>
     :root {
@@ -91,29 +91,33 @@
     <section class="introduzione">
       <div>
         <h1>Catalogatore Yu-Gi-Oh!</h1>
-        <p>Scanner per Windows con ESP32 e fotocamera Android via USB. Riconosce la carta, la associa a una scatola e aggiorna il catalogo.</p>
+        <p>Scanner per Windows con ESP32 e fotocamera Android via USB. Riconosce nome, codice univoco e stampa, associa la carta a una scatola e aggiorna il catalogo.</p>
         <a class="pulsante" href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#installazione">Guida all’installazione</a>
       </div>
       <ol class="flusso" aria-label="Ciclo di scansione">
-        <li><h2>Acquisizione</h2><p>Il telefono scatta a 40°, 60° e 80°, con zoom 2×, flash spento e alla massima risoluzione disponibile.</p></li>
-        <li><h2>Riconoscimento</h2><p>L’OCR legge le carte a risoluzione nativa. I riferimenti della piattaforma, oppure le coordinate del testo, guidano l’orientamento.</p></li>
-        <li><h2>Salvataggio</h2><p>OpenCV rileva i bordi sullo scatto a 60° per il JPEG a qualità 90. I dati vengono sincronizzati tra CSV e Google Sheets.</p></li>
+        <li>
+          <h2>Acquisizione</h2>
+          <p>Il telefono scatta a 40°, 60° e 80°, con zoom 2×, flash spento e alla massima risoluzione disponibile.</p>
+          <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#fotocamera-android-via-usb">Configurazione Android USB</a>
+        </li>
+        <li><h2>Riconoscimento</h2><p>L’OCR unisce le letture dei tre scatti, raddrizza il fronte e rilegge a 60° con più contrasto se manca un dato.</p></li>
+        <li><h2>Salvataggio</h2><p>Conserva il JPEG a 60° con il ritaglio calibrato. Le scansioni entrano nel CSV mentre il bot aggiorna Google Sheets.</p></li>
       </ol>
     </section>
     <section class="dettagli" aria-label="Funzioni del catalogatore">
       <div>
-        <h2>Fotocamera Android</h2>
-        <p>Collega il telefono con un cavo dati, autorizza il debug USB e installa l’app di scatto. La guida include la prova della foto e la calibrazione a 60°.</p>
-        <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#fotocamera-android-via-usb">Configurazione Android USB</a>
+        <h2>Codice set suggerito</h2>
+        <p>Quando la carta è identificata e il catalogo contiene un solo codice set, l’OCR lo completa se legge un frammento compatibile. Se il riscontro manca, Telegram mostra il suggerimento da verificare sulla foto.</p>
+        <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#catalogo-e-acquisizione">Come funziona il riconoscimento</a>
       </div>
       <div>
         <h2>Controllo da Telegram</h2>
-        <p>Apri le categorie del bot per controllare le scansioni e completare le letture OCR. Da 🎥 Webcam puoi aprire la diretta USB 1080p nella Mini App o chiedere uno snapshot.</p>
+        <p>Il bot mostra il motivo della fine scansione e l’eventuale coda OCR. Rispondi alla foto per inserire i dati mancanti. Dalla categoria Webcam puoi aprire la diretta USB o chiedere uno snapshot.</p>
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#comandi-telegram">Comandi del bot</a>
       </div>
       <div>
-        <h2>Quotazioni affiancate</h2>
-        <p>Il catalogo mostra il minimo rilevato da TCGplayer e Trading Card Mint in euro e la quotazione Cardmarket del set abbinato.</p>
+        <h2>Quotazioni della stampa</h2>
+        <p>Il catalogo mostra in euro l’offerta minima confrontabile per la stampa tra TCGplayer, Trading Card Mint e Cardmarket.</p>
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#catalogo-e-acquisizione">Come vengono calcolati i prezzi</a>
       </div>
     </section>

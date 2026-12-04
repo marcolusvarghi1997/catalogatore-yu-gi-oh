@@ -177,6 +177,39 @@ class RiconoscimentoTest(TestCase):
         self.assertEqual(lettore._stampa_probabile(carta, [("DUNE-ENO38", .95)]), [stampa])
         self.assertEqual(lettore._stampa_probabile(carta, [("DUNE-ENSP1", .99)]), [])
 
+    def test_suggerisce_la_stampa_unica_e_la_compila_solo_con_un_frammento_compatibile(self):
+        carta = {"id": 12345678, "name": "Kuriboh", "card_sets": [
+            {"set_code": "PROVA-IT014", "set_rarity": "Comune"},
+            {"set_code": "PROVA-IT014", "set_rarity": "Rara"},
+        ]}
+        cartella = Path(self.enterContext(TemporaryDirectory()))
+        inglese, italiano = (cartella / nome for nome in ("cardinfo.json", "cardinfo-it.json"))
+        inglese.write_text(json.dumps({"data": [carta]}), encoding="utf-8")
+        italiano.write_text(json.dumps({"data": [dict(carta, card_sets=[{"set_code": "PROVA-EN114"}])]}),
+                            encoding="utf-8")
+        lettore = Riconoscitore([inglese])
+
+        def riconosci(righe):
+            return lettore.riconosci([{"righe": righe, "titoli": [("Kuriboh", .99)], "fondo": [("12345678", .99)]}])
+
+        for righe in ([], [("PROVA", .99)], [("PROVA-IT0", .99)], [("PROVA-EN01", .99)],
+                      [("PROVA-IT01", .84)], [("PROVA-IT01", .98), ("PROVA-IT099", .98)]):
+            with self.subTest(righe=righe):
+                dati = riconosci(righe)
+                self.assertEqual(dati["Codice set"], "")
+                self.assertEqual(dati["Codice set suggerito"], "PROVA-IT014")
+                self.assertEqual(dati["Rarità possibili"], "")
+
+        dati = riconosci([("PROVA-IT01", .94)])
+        self.assertEqual((dati["Codice set"], dati["Codice set OCR"]), ("PROVA-IT014", "PROVA-IT01"))
+        self.assertEqual((dati["Rarità"], dati["Rarità possibili"]), ("", "Comune, Rara"))
+        self.assertNotIn("Codice set suggerito", dati)
+
+        lettore = Riconoscitore([inglese, italiano])
+        dati = riconosci([("PROVA-IT01", .94)])
+        self.assertEqual(dati["Codice set"], "")
+        self.assertNotIn("Codice set suggerito", dati)
+
     def test_non_stima_una_stampa_se_il_codice_esatto_indica_un_altra_carta(self):
         lettore = Riconoscitore.__new__(Riconoscitore)
         lettore.italiano, lettore.inglese = {}, {}
@@ -192,6 +225,7 @@ class RiconoscimentoTest(TestCase):
 
         self.assertEqual((dati["Nome carta"], dati["Codice set OCR"], dati["Codice set"]),
                          ("Kuriboh", "PROVA-EN011", ""))
+        self.assertNotIn("Codice set suggerito", dati)
 
     def test_area_riutilizzabile_su_risoluzioni_diverse(self):
         with TemporaryDirectory() as cartella:
