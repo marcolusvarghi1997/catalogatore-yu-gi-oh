@@ -32,7 +32,7 @@ arduino-cli upload --fqbn esp32:esp32:esp32 --port COM4 --input-dir build/firmwa
 .\.venv\Scripts\python.exe scanner.py --stato-esp32 --port COM4
 ```
 
-Il firmware attuale risponde `STATUS 8 IDLE <livello IR>` al comando seriale `STATUS` a 115200 baud. Il catalogatore richiede il protocollo 8 per le scansioni e per `/ciclorecupero`.
+Il firmware attuale risponde `STATUS 9 IDLE <livello IR>` al comando seriale `STATUS` a 115200 baud. Il catalogatore richiede il protocollo 9 per le scansioni e per `/ciclorecupero`.
 
 ### Fotocamera Android via USB
 
@@ -61,7 +61,7 @@ L’app imposta lo zoom 2× già durante la messa a fuoco e seleziona il JPEG pi
 3. Prepara `risorse/retro-tcg.jpg` fotografando il retro di una carta TCG, dritto e ben illuminato. Il riferimento usa un’immagine quadrata con la carta centrata tra il 15,5% e l’84,5% della larghezza e fasce bianche ai lati. Per calibrare il ritaglio e il controllo della piattaforma vuota, acquisisci un PNG con il telefono montato e la piattaforma a 60°. Imposta il ritaglio in `dati/area_android_60.json` come array `[sinistra, alto, destra, basso]` con coordinate da 0 a 1. Salva il 64% centrale del ritaglio della piattaforma vuota, ridimensionato a 32 × 32 pixel, in `risorse/piattaforma-vuota-android.png`.
 4. Esegui `.\.venv\Scripts\python.exe scanner.py --sincronizza` per inizializzare o migrare le intestazioni del foglio. Il CSV viene creato alla prima scansione o quando il foglio contiene già carte. Avvia `Avvia catalogatore.cmd` e invia `/status` al bot dalla chat privata.
 
-Windows apre una console per Telegram, OCR, Google Sheets e display Turing. Acquisizione, aggiornamento prezzi e strumenti della diretta o della calibrazione aprono la propria console quando partono. Chiudendo la finestra principale **Telegram**, aperta dal collegamento, Windows chiude anche tutte le console e i processi avviati dal bot. Puoi usare `Ctrl+C` nella stessa finestra per l’arresto ordinato. Se vuoi completare la carta in lavorazione, invia prima `/stopscan` e attendi la fine del ciclo. Il file `dati/catalogatore.log` registra apertura e chiusura delle scansioni e gli esiti OCR con data, ora, secondi e fuso.
+Windows apre una console per Telegram, OCR, Google Sheets e display Turing. Acquisizione, aggiornamento prezzi e strumenti della diretta o della calibrazione aprono la propria console quando partono. La finestra principale **Telegram**, aperta da `Avvia catalogatore.cmd`, ha il testo azzurro chiaro. Chiudendola, Windows chiude anche tutte le console e i processi avviati dal bot. Puoi usare `Ctrl+C` nella stessa finestra per l’arresto ordinato. Se vuoi completare la carta in lavorazione, invia prima `/stopscan` e attendi la fine del ciclo. Il file `dati/catalogatore.log` registra apertura e chiusura delle scansioni e gli esiti OCR con data, ora, secondi e fuso.
 
 ## Comandi Telegram
 
@@ -161,13 +161,13 @@ Le colonne sono **Prezzo TCGplayer (€)**, **Prezzo Cardmarket (€)**, **Link 
 
 - `scanner.py --dispositivi` elenca le porte senza aprirle. L’adattatore ESP32 CH340 `1A86:7523` viene individuato automaticamente se è l’unico rilevato.
 - `scanner.py --stato-esp32`, `scanner.py --prova-foto dati/prova.png` e `scanner.py --verifica-foglio` verificano separatamente seriale, Android USB e accesso Google Sheets.
-- `scanner.py --stato-esp32` legge lo stato e l’IR a motori fermi. I firmware con protocollo 5–7 sono riconosciuti dalla diagnostica. Per usare lo scanner con il recupero in due fasi, carica il firmware con protocollo 8. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
+- `scanner.py --stato-esp32` legge lo stato e l’IR a motori fermi. I firmware con protocollo 5–8 sono riconosciuti dalla diagnostica. Per usare lo scanner con il recupero corretto, carica il firmware con protocollo 9. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
 
 ## Test
 
 Esegui `.\.venv\Scripts\python.exe -B -m unittest discover` dalla cartella del progetto. Le prove verificano separatamente riconoscimento, ciclo con periferiche simulate, persistenza CSV, sincronizzazione Sheets e comandi Telegram. Dopo l’installazione, controlla il menu Telegram e la scheda Carte. Per il collaudo con l’hardware, usa `/foto` e poi prova una carta, controlla la riga in entrambi gli archivi e richiedi il JPEG con il suo ID.
 
-Con Zig installato, puoi riprodurre la regressione del firmware con IR, GPIO e PWM simulati. Il test copre le due fasi del recupero, la conferma di IR libero, i rimbalzi del sensore, lo stop e il ritorno al ciclo normale.
+Con Zig installato, puoi riprodurre la regressione del firmware con IR, GPIO e PWM simulati. Il test copre le due fasi del recupero, i rimbalzi prima e dopo l’avvio del motore DC, l’IR occupato prima del primo passo, la conferma di IR libero, lo stop e il ritorno al ciclo normale.
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null

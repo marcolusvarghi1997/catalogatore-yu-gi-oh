@@ -2,7 +2,7 @@ from time import monotonic, sleep
 
 import serial
 BAUD = 115200
-VERSIONE_PROTOCOLLO = "8"
+VERSIONE_PROTOCOLLO = "9"
 CICLO_RECUPERO_IR = "RECOVERY_CYCLE"
 INTERVALLO_PING = 0.4
 ID_USB = (0x1A86, 0x7523)
@@ -83,7 +83,7 @@ class Collegamento:
         campi = riga.split()
         if len(campi) != 4 or campi[0] != "STATUS":
             return None
-        if campi[1] not in {"5", "6", "7", VERSIONE_PROTOCOLLO}:
+        if campi[1] not in {"5", "6", "7", "8", VERSIONE_PROTOCOLLO}:
             raise ErroreESP32(
                 f"Protocollo {campi[1]}. Carica il nuovo catalogatore.ino "
                 f"sull'ESP32 per usare il protocollo {VERSIONE_PROTOCOLLO}."

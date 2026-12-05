@@ -14,7 +14,7 @@ constexpr uint8_t HALF_STEPS[] = {0b0001, 0b0011, 0b0010, 0b0110,
 constexpr uint32_t WATCHDOG_MS = 2000;
 constexpr uint32_t CLEAR_MS = 1000;
 constexpr uint32_t CLEAR_STABLE_MS = 250;
-constexpr int PROTOCOL_VERSION = 8;
+constexpr int PROTOCOL_VERSION = 9;
 constexpr int MANUAL_DC_DUTY = 600;
 constexpr uint32_t MANUAL_DC_MS = 500;
 constexpr int RECOVERY_DC_DUTY = 600;
@@ -43,6 +43,7 @@ const char *const PHASE_NAMES[] = {"IDLE", "HOMING", "DC_START", "FEED", "STEPPE
 Phase phase = IDLE;
 bool dcPwmReady = false;
 bool dcBoost = false;
+bool feedHasStepped = false;
 bool servoAttached = false;
 bool homed = false;
 bool platformOnly = false;
@@ -181,8 +182,6 @@ void finishRecovery(uint32_t now) {
 
 void startRecoveryAttempt(uint32_t now) {
     waitingForClear = false;
-    ++recoveryAttempt;
-    Serial.printf("RECOVERING %d\n", recoveryAttempt);
     enter(RECOVERY_START, now);
 }
 
@@ -419,20 +418,33 @@ void loop() {
                 }
                 lastStep = nowUs - settings.stepUs;
                 enter(FEED, now);
+                feedHasStepped = false;
                 dcBoost = true;
                 dcStartedAt = now;
-                Serial.println("FEEDING");
             }
             break;
         }
         case FEED:
             if (irBlocked()) {
-                enter(STEPPER_OVERRUN, now);
-                Serial.println("DETECTED");
+                if (feedHasStepped) {
+                    enter(STEPPER_OVERRUN, now);
+                    Serial.println("DETECTED");
+                } else {
+                    stopDc();
+                    if (dcPwmReady) {
+                        startRecoveryAttempt(now);
+                    } else {
+                        fail("DC_PWM");
+                    }
+                }
             } else if (elapsed >= static_cast<uint32_t>(settings.detectMs)) {
                 fail("DETECT_TIMEOUT");
             } else {
                 stepWhenDue(nowUs, settings.stepUs);
+                if (!feedHasStepped) {
+                    feedHasStepped = true;
+                    Serial.println("FEEDING");
+                }
             }
             break;
         case STEPPER_OVERRUN:
@@ -469,9 +481,11 @@ void loop() {
                     fail("DC_PWM");
                 }
             } else if (phase == RECOVERY_START && elapsed >= static_cast<uint32_t>(settings.dcStartMs)) {
-                const bool dcOnly = recoveryAttempt <= RECOVERY_DC_ATTEMPTS;
+                const bool dcOnly = recoveryAttempt < RECOVERY_DC_ATTEMPTS;
                 digitalWrite(DC_IN1, HIGH);
                 if (setDcDuty(dcOnly ? RECOVERY_DC_DUTY : settings.recoveryDuty)) {
+                    ++recoveryAttempt;
+                    Serial.printf("RECOVERING %d\n", recoveryAttempt);
                     lastStep = nowUs - settings.recoveryStepUs;
                     enter(dcOnly ? RECOVERY_DC : RECOVERY_FEED, now);
                 }

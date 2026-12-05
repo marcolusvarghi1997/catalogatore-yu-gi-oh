@@ -47,10 +47,10 @@ void release_ir(const char *event) {
 
 int main() {
     setup();
-    assert(emitted("READY 8\n"));
+    assert(emitted("READY 9\n"));
     prepare(LOW);
     command("STATUS");
-    assert(emitted("STATUS 8 IDLE 0\n"));
+    assert(emitted("STATUS 9 IDLE 0\n"));
     command("RECOVERY_CYCLE");
     advance(55);
     assert(phase == RECOVERY_DC && pwm[DC_PWM] == 2457 && !stepper_on());
@@ -67,7 +67,7 @@ int main() {
     command("RECOVERY_CYCLE");
     advance(15);
     release_ir("DONE");
-    assert(phase == IDLE && pulses[DC_PWM] == 0);
+    assert(phase == IDLE && pulses[DC_PWM] == 0 && !emitted("RECOVERING 1\n"));
 
     prepare(LOW);
     command("RECOVERY_CYCLE");
@@ -80,6 +80,23 @@ int main() {
     advance(76);
     assert(recoveryAttempt == 2 && phase == RECOVERY_DC && !stepper_on());
     release_ir("DONE");
+
+    prepare(LOW);
+    command("RECOVERY_CYCLE");
+    for (int bounce = 0; bounce < 4; ++bounce) {
+        advance(15);
+        pins[IR] = HIGH;
+        advance(1);
+        assert_stopped();
+        pins[IR] = LOW;
+        advance(100);
+    }
+    advance(55);
+    assert(phase == RECOVERY_DC && pulses[DC_PWM] == 1 && recoveryAttempt == 1);
+    advance(4 * ATTEMPT_MS);
+    assert(phase == RECOVERY_DC && pulses[DC_PWM] == 5 && recoveryAttempt == 5 && !stepper_on());
+    release_ir("DONE");
+    assert(!emitted("RECOVERING 6\n"));
 
     prepare(LOW);
     command("RECOVERY_CYCLE");
@@ -123,10 +140,34 @@ int main() {
     release_ir("DONE");
     assert(phase == IDLE && !emitted("CAPTURE") && !emitted("FEEDING"));
 
+    prepare(HIGH);
+    command("BEGIN");
+    advance(800 + 51);
+    assert(phase == FEED && pwm[DC_PWM] == 1229 && !stepper_on());
+    pins[IR] = LOW;
+    advance(2);
+    assert(phase == RECOVERY_START);
+    assert_stopped();
+    advance(50);
+    assert(phase == RECOVERY_DC && pwm[DC_PWM] == 2457 && !stepper_on());
+    release_ir("CAPTURE");
+    assert(!emitted("FEEDING") && !emitted("DETECTED"));
+
+    prepare(HIGH);
+    command("BEGIN");
+    advance(800 + 52);
+    assert(phase == FEED && stepper_on() && emitted("FEEDING"));
+    pins[IR] = LOW;
+    advance(1);
+    assert(phase == STEPPER_OVERRUN && emitted("DETECTED"));
+    advance(500 + 800);
+    assert(phase == WAIT_CAPTURE && emitted("CAPTURE"));
+    assert_stopped();
+
     prepare(LOW);
     command("RECOVERY_CYCLE");
     advance(WATCHDOG_MS + 2, false);
     assert(phase == IDLE && emitted("ERR LINK_TIMEOUT\n"));
     assert_stopped();
-    std::puts("9 scenari firmware ESP32 superati con IR, GPIO e PWM simulati.");
+    std::puts("12 scenari firmware ESP32 superati con IR, GPIO e PWM simulati.");
 }

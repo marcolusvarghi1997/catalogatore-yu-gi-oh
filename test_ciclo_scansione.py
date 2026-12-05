@@ -65,8 +65,8 @@ class ArrestoScansioneTest(unittest.TestCase):
                 patch.object(ciclo, "scansione") as scansione, patch.object(ciclo, "arresta") as arresta:
             collegamento.return_value.stato.return_value = ("IDLE", 1)
             locale.return_value.stato_scatola.return_value = 0, 0
-            collegamento.return_value.versione = "7"
-            with self.assertRaisesRegex(ciclo.protocollo.ErroreESP32, "protocollo 8"):
+            collegamento.return_value.versione = "8"
+            with self.assertRaisesRegex(ciclo.protocollo.ErroreESP32, "protocollo 9"):
                 ciclo.esegui("COM1", sessione, catalogo=["catalogo.json"],
                              ir_active=0, once=False, locale=True, segnala=Mock(), arresto_richiesto=lambda: False)
             fotografa.assert_not_called()
