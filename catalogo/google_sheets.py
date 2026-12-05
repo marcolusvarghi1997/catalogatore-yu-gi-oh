@@ -45,7 +45,7 @@ STATISTICHE = (
     ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "Carte riconosciute",
     f'=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
     f'({COLONNA_ESITO_A1}3:{COLONNA_ESITO_A1}<>"{DA_RIGUARDARE}"))',
-    "Totale TCGplayer (€)", "=SUM(G3:G)", "Totale Cardmarket (€)", "=SUM(H3:H)",
+    "", "Valutazione collezione", "=SUM(G3:G)", "=SUM(H3:H)",
 )
 
 
@@ -155,7 +155,7 @@ class CatalogoGoogle:
             }})
         righe = [{"values": [{"userEnteredValue": {
             "formulaValue" if valore.startswith("=") else "stringValue": valore,
-        }} for valore in riga]} for riga in (STATISTICHE, COLONNE)]
+        }} if valore else {} for valore in riga]} for riga in (STATISTICHE, COLONNE)]
         richieste.extend([
             {"updateCells": {
                 "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 0},
@@ -164,6 +164,11 @@ class CatalogoGoogle:
             {"repeatCell": {"range": {"sheetId": foglio}, "cell": {"userEnteredFormat": {
                 "textFormat": {"fontFamily": "Arial", "fontSize": 10},
             }}, "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)"}},
+            {"repeatCell": {"range": {"sheetId": foglio, "startRowIndex": 0, "endRowIndex": 1,
+                                      "startColumnIndex": 6, "endColumnIndex": 8},
+                            "cell": {"userEnteredFormat": {"numberFormat": {
+                                "type": "CURRENCY", "pattern": '#,##0.00 "€"',
+                            }}}, "fields": "userEnteredFormat.numberFormat"}},
             {"repeatCell": {"range": {"sheetId": foglio, "startColumnIndex": COLONNE.index(LINK_TCGPLAYER),
                                       "endColumnIndex": COLONNE.index(LINK_TCGPLAYER) + 2},
                             "cell": {"userEnteredFormat": {"wrapStrategy": "CLIP"}},

@@ -125,7 +125,7 @@ Il video in diretta è ruotato di 180° per compensare il montaggio capovolto de
 
 ## Catalogo e acquisizione
 
-Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la scheda Carte. La prima riga mostra scansioni, carte riconosciute e totali separati per fonte. Il foglio usa Arial 10 e larghezze fisse per le prime colonne, così le etichette dei totali restano leggibili. Le prime colonne sono **ID scansione**, **Nome carta**, **Codice set**, **Codice univoco carta**, **Rarità** e **Rarità possibili**. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
+Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la scheda Carte. La prima riga mostra scansioni, carte riconosciute e **Valutazione collezione**, con i totali in euro sopra le rispettive colonne dei prezzi. Le formule comprendono anche le scansioni aggiunte dal bot. Il foglio usa Arial 10 e larghezze fisse per le prime colonne. Le prime colonne sono **ID scansione**, **Nome carta**, **Codice set**, **Codice univoco carta**, **Rarità** e **Rarità possibili**. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
 
 **Esito riconoscimento** indica se una carta è **Riconosciuta**, **Da completare**, **Carta capovolta**, **Modifica manuale** o **DA RIGUARDARE**. L’allineamento compila gli esiti mancanti anche per le righe esistenti.
 

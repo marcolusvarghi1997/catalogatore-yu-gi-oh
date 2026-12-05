@@ -122,12 +122,13 @@ class TestScritturaGoogle(TestCase):
         sessione = Mock()
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
         catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        catalogo.preambolo = 1
         sessione.post.return_value.json.return_value = {"responses": [{}]}
         with patch.object(catalogo, "_mantieni_altezze") as altezze:
-            catalogo.scrivi_valori({8: (None, "0.35", None, "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=42")})
-        altezze.assert_called_once_with(8, 8)
+            catalogo.scrivi_valori({2: (None, "0.35", None, "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=42")})
+        altezze.assert_called_once_with(2, 2)
         self.assertEqual(sessione.post.call_args_list[0].kwargs["json"]["data"], [
-            {"range": "'Carte'!G8:J8", "values": [[None, 0.35, None,
+            {"range": "'Carte'!G3:J3", "values": [[None, 0.35, None,
                 "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=42"]]},
         ])
 
@@ -148,7 +149,11 @@ class TestScritturaGoogle(TestCase):
         self.assertEqual(font["cell"]["userEnteredFormat"]["textFormat"], {"fontFamily": "Arial", "fontSize": 10})
         self.assertEqual([c["userEnteredValue"]["stringValue"] for c in intestazioni["values"]], list(COLONNE))
         self.assertEqual(statistiche["values"][1]["userEnteredValue"], {"formulaValue": "=COUNTA(A3:A)"})
-        self.assertEqual(statistiche["values"][5]["userEnteredValue"], {"formulaValue": "=SUM(G3:G)"})
+        self.assertEqual(statistiche["values"][4:], [
+            {}, {"userEnteredValue": {"stringValue": "Valutazione collezione"}},
+            {"userEnteredValue": {"formulaValue": "=SUM(G3:G)"}},
+            {"userEnteredValue": {"formulaValue": "=SUM(H3:H)"}},
+        ])
         self.assertEqual(catalogo._intervallo(2, 2).split(":")[0], "'Carte'!A3")
         self.assertFalse(catalogo.migra(COLONNE))
 
@@ -181,7 +186,8 @@ class TestScritturaGoogle(TestCase):
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
         catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
         statistiche = list(STATISTICHE)
-        statistiche[1::2] = [1, "#ERROR!", 0, 0]
+        for colonna, valore in {1: 1, 3: "#ERROR!", 6: 0, 7: 0}.items():
+            statistiche[colonna] = valore
         sessione.get.return_value.json.return_value = {"values": [statistiche, list(COLONNE), [1, "Kuriboh"]]}
 
         intestazioni, righe = catalogo.leggi()
