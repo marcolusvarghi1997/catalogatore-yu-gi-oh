@@ -1,7 +1,74 @@
+from contextlib import ExitStack
 import os
+from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from telegram import terminali
+
+
+@skipUnless(os.name == "nt", "Richiede le finestre Windows del catalogatore.")
+class FinestraTerminaliTest(TestCase):
+    def test_quattro_riquadri_uguali_e_scheda_per_un_processo_successivo(self):
+        import tkinter as tk
+
+        from telegram.finestra import FinestraTerminali, PRINCIPALI
+
+        radice = tk.Tk()
+        self.addCleanup(radice.destroy)
+        radice.attributes("-alpha", 0)
+        radice.geometry("800x600")
+        cartella = Path(self.enterContext(TemporaryDirectory()))
+        file_aperti = self.enterContext(ExitStack())
+        self.enterContext(patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: str(cartella)}))
+        finestra = FinestraTerminali(radice, cartella, file_aperti)
+        radice.update()
+        riquadri = [finestra.pannelli[titolo].master for titolo in PRINCIPALI]
+        self.assertEqual(len({(p.winfo_width(), p.winfo_height()) for p in riquadri}), 1)
+        x, y = riquadri[0].winfo_x(), riquadri[0].winfo_y()
+        destra, basso = riquadri[3].winfo_x(), riquadri[3].winfo_y()
+        self.assertGreater(destra, x)
+        self.assertGreater(basso, y)
+        self.assertEqual([(p.winfo_x(), p.winfo_y()) for p in riquadri],
+                         [(x, y), (destra, y), (x, basso), (destra, basso)])
+        self.assertEqual(len(finestra.schede.tabs()), 1)
+
+        terminali.esegui_in_terminale("Telegram", print, ("Bot in ascolto",))
+        finestra.aggiorna()
+        self.assertIn("Bot in ascolto", finestra.pannelli["Telegram"].get("1.0", "end"))
+        terminali.esegui_in_terminale("Acquisizione", print, ("Prima carta",))
+        finestra.aggiorna()
+        terminali.esegui_in_terminale("Acquisizione", print, ("Seconda carta",))
+        finestra.aggiorna()
+        self.assertEqual([finestra.schede.tab(tab, "text") for tab in finestra.schede.tabs()],
+                         ["Console", "Acquisizione"])
+        testo = finestra.pannelli["Acquisizione"].get("1.0", "end")
+        self.assertIn("Prima carta", testo)
+        self.assertIn("Seconda carta", testo)
+
+    def test_log_di_uno_strumento_esterno_arriva_nella_finestra(self):
+        cartella = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: str(cartella)}))
+        sorgente = cartella / "origine.txt"
+        sorgente.write_text("Diretta avviata · qualità alta\n", encoding="utf-8")
+        processo = terminali.mostra_log("Webcam - go2rtc", sorgente)
+        self.assertIsNotNone(processo)
+        with processo:
+            try:
+                destinazione = cartella / "Webcam - go2rtc.log"
+                scadenza = monotonic() + 8
+                while monotonic() < scadenza:
+                    testo = destinazione.read_text(encoding="utf-8")
+                    if "Diretta avviata · qualità alta" in testo:
+                        break
+                    sleep(0.1)
+                self.assertIn("Diretta avviata · qualità alta", testo)
+            finally:
+                processo.terminate()
 
 
 class ChiusuraBotTest(TestCase):

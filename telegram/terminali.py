@@ -1,9 +1,14 @@
 """Console Windows per i processi di lavoro del bot."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import os
+from pathlib import Path
 import subprocess
 import sys
+from traceback import print_exc
+
+
+CARTELLA_TERMINALI = "CATALOGATORE_CARTELLA_TERMINALI"
 
 
 @contextmanager
@@ -64,6 +69,16 @@ def processi_legati_al_bot(*, includi_processo_corrente=False):
 
 
 def esegui_in_terminale(titolo, funzione, args=(), kwargs=None):
+    if cartella := os.environ.get(CARTELLA_TERMINALI):
+        percorso = Path(cartella) / f"{titolo}.log"
+        with (percorso.open("a", encoding="utf-8", buffering=1, errors="replace") as log,
+              redirect_stdout(log), redirect_stderr(log)):
+            print(f"Avvio · {titolo}", flush=True)
+            try:
+                return funzione(*args, **(kwargs or {}))
+            except Exception:
+                print_exc()
+                raise
     if os.name == "nt":
         from ctypes import windll
 
@@ -83,14 +98,18 @@ def mostra_log(titolo, percorso):
     if os.name != "nt":
         return None
     ambiente = dict(os.environ, CATALOGATORE_TITOLO_LOG=titolo, CATALOGATORE_FILE_LOG=str(percorso))
+    cartella = os.environ.get(CARTELLA_TERMINALI)
+    avvio = ("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " if cartella else
+             "$Host.UI.RawUI.WindowTitle = 'Catalogatore Yu-Gi-Oh! - ' + $env:CATALOGATORE_TITOLO_LOG; ")
+    comando = ["powershell.exe", "-NoProfile", "-Command", avvio +
+               "Write-Output ('Avvio · ' + $env:CATALOGATORE_TITOLO_LOG); "
+               "Get-Content -LiteralPath $env:CATALOGATORE_FILE_LOG -Encoding UTF8 -Wait"]
     try:
-        return subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-Command",
-             "$Host.UI.RawUI.WindowTitle = 'Catalogatore Yu-Gi-Oh! - ' + $env:CATALOGATORE_TITOLO_LOG; "
-             "Write-Host ('Avvio · ' + $env:CATALOGATORE_TITOLO_LOG); "
-             "Get-Content -LiteralPath $env:CATALOGATORE_FILE_LOG -Encoding UTF8 -Wait"],
-            env=ambiente, creationflags=subprocess.CREATE_NEW_CONSOLE,
-        )
+        if cartella:
+            with (Path(cartella) / f"{titolo}.log").open("ab") as log:
+                return subprocess.Popen(comando, env=ambiente, creationflags=subprocess.CREATE_NO_WINDOW,
+                                        stdout=log, stderr=subprocess.STDOUT)
+        return subprocess.Popen(comando, env=ambiente, creationflags=subprocess.CREATE_NEW_CONSOLE)
     except OSError as errore:
         print(f"Console separata non disponibile · {titolo}: {errore}", file=sys.stderr, flush=True)
         return None
