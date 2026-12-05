@@ -419,8 +419,8 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
             if arresto_richiesto():
                 return 0
             sessione.aggiorna(fase="avvio fotocamera", fotocamera="verifica in corso")
-            prova = fotografa(collegamento.verifica_collegamento, segnala)
-            sessione.aggiorna(fotocamera=f"Android USB verificato · {prova.width}×{prova.height}")
+            prova = fotografa(collegamento.verifica_collegamento, segnala, con_flash=True)
+            sessione.aggiorna(fotocamera=f"Android USB e flash verificati · {prova.width}×{prova.height}")
             del prova
             protocollo.configura_esp32(collegamento, ir_active)
             if seleziona_crop is not None and not arresto_richiesto():

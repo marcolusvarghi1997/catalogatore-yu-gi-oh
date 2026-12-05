@@ -395,4 +395,5 @@ class TentativiFotoTest(unittest.TestCase):
 
         self.foglio.registra.assert_not_called()
         self.assertEqual(self.sessione.dati["carte"], 2)
+        self.assertTrue(self.fotografa.call_args_list[0].kwargs["con_flash"])
         self.assertEqual([l.stem for l in lavori_pronti(self.pendente)], ["000001", "000002"])
