@@ -124,7 +124,7 @@ def _reset_catalogo(locale, scatola):
                 rmtree(cartella)
         if scatola is not None:
             for richiesta in coda.glob(f"{scatola}_*"):
-                if (richiesta.suffix in {".da_inviare", ".inviata", ".invio_fallito"}
+                if (richiesta.suffix in {".da_inviare", ".inviata", ".invio_fallito", ".bozza", ".jpeg"}
                         and NOME_FOTO.fullmatch(richiesta.stem)):
                     richiesta.unlink(missing_ok=True)
         for archivio in dati.glob(f"{PENDENTE.stem}.*{PENDENTE.suffix}"):

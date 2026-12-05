@@ -17,6 +17,7 @@ bool emitted(const char *line) {
 
 void prepare(int level) {
     command("STOP");
+    capturePending = false;
     command("CONFIG 300 100 50 2000 500 800 10000 0 650 100000 4000 20 100 40 120 800 1000 176500 300 1");
     assert(emitted("CONFIGURED"));
     Serial.lines.clear();
@@ -47,15 +48,22 @@ void release_ir(const char *event) {
 
 int main() {
     setup();
-    assert(emitted("READY 9\n"));
+    assert(emitted("READY 10\n"));
     prepare(LOW);
     command("STATUS");
-    assert(emitted("STATUS 9 IDLE 0\n"));
+    assert(emitted("STATUS 10 IDLE 0\n"));
     command("RECOVERY_CYCLE");
     advance(55);
     assert(phase == RECOVERY_DC && pwm[DC_PWM] == 2457 && !stepper_on());
     release_ir("DONE");
     assert(phase == IDLE && pulses[DC_PWM] == 1 && attachments[SERVO] == 0);
+    command("STOP");
+    Serial.lines.clear();
+    command("BEGIN");
+    advance(900);
+    assert(phase == WAIT_CAPTURE && emitted("CAPTURE") && !emitted("FEEDING"));
+    assert(pulses[DC_PWM] == 1);
+    assert_stopped();
 
     prepare(HIGH);
     command("RECOVERY_CYCLE");
@@ -137,8 +145,20 @@ int main() {
     advance(2 * 800 + 1000 + CLEAR_MS + 55);
     assert(phase == RECOVERY_DC && recoveryAttempt == 1);
     Serial.lines.clear();
-    release_ir("DONE");
-    assert(phase == IDLE && !emitted("CAPTURE") && !emitted("FEEDING"));
+    release_ir("CAPTURE");
+    assert(phase == WAIT_CAPTURE && !emitted("DONE") && !emitted("FEEDING"));
+    advance(1000);
+    assert_stopped();
+    command("RETAKE 60");
+    advance(801);
+    command("RETAKE 80");
+    advance(801);
+    command("EJECT");
+    advance(2 * 800 + 1000 + CLEAR_STABLE_MS + 2);
+    assert(phase == IDLE && emitted("DONE") && !emitted("FEEDING"));
+    command("BEGIN");
+    advance(52);
+    assert(phase == FEED && emitted("FEEDING") && stepper_on());
 
     prepare(HIGH);
     command("BEGIN");

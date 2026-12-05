@@ -2,7 +2,7 @@ from time import monotonic, sleep
 
 import serial
 BAUD = 115200
-VERSIONE_PROTOCOLLO = "9"
+VERSIONE_PROTOCOLLO = "10"
 CICLO_RECUPERO_IR = "RECOVERY_CYCLE"
 INTERVALLO_PING = 0.4
 ID_USB = (0x1A86, 0x7523)
@@ -83,7 +83,7 @@ class Collegamento:
         campi = riga.split()
         if len(campi) != 4 or campi[0] != "STATUS":
             return None
-        if campi[1] not in {"5", "6", "7", "8", VERSIONE_PROTOCOLLO}:
+        if campi[1] not in {"5", "6", "7", "8", "9", VERSIONE_PROTOCOLLO}:
             raise ErroreESP32(
                 f"Protocollo {campi[1]}. Carica il nuovo catalogatore.ino "
                 f"sull'ESP32 per usare il protocollo {VERSIONE_PROTOCOLLO}."
@@ -122,11 +122,12 @@ class Collegamento:
         return riga
 
     def attendi(self, evento, secondi):
+        eventi = (evento,) if isinstance(evento, str) else evento
         fine = monotonic() + secondi
         while monotonic() < fine:
             riga = self.verifica_collegamento()
-            if riga == evento:
-                return
+            if riga in eventi:
+                return riga
             if riga == "FEEDING":
                 print(f"Avanzamento avviato. PWM motore DC al {VELOCITA_DC:.0%}.")
             elif riga == "DETECTED":
@@ -146,7 +147,7 @@ class Collegamento:
                           f"con DC al {RECUPERO_DC:.0%} e stepper.")
             elif riga == "IR_CLEAR":
                 print("IR liberato.")
-        raise ErroreESP32(f"Tempo scaduto in attesa di {evento}.")
+        raise ErroreESP32(f"Tempo scaduto in attesa di {' o '.join(eventi)}.")
 
 
 def configura_esp32(collegamento, polarita):

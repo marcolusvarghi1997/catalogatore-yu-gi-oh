@@ -44,6 +44,7 @@ class RipresaTest(TestCase):
         self.assertEqual(collegamento.leggi_stato("STATUS 7 RECOVERY_PAUSE 1"), ("RECOVERY_PAUSE", 1))
         self.assertEqual(collegamento.leggi_stato("STATUS 8 RECOVERY_DC 0"), ("RECOVERY_DC", 0))
         self.assertEqual(collegamento.leggi_stato("STATUS 9 RECOVERY_FEED 0"), ("RECOVERY_FEED", 0))
+        self.assertEqual(collegamento.leggi_stato("STATUS 10 CAPTURE 1"), ("CAPTURE", 1))
         self.assertEqual(collegamento.versione, protocollo.VERSIONE_PROTOCOLLO)
 
     def test_configurazione_recupero_limita_i_tentativi_con_stepper(self):

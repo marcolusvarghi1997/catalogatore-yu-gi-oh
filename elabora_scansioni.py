@@ -13,8 +13,8 @@ from PIL import Image, ImageOps
 from acquisizione.area import area_pixel
 from acquisizione.elaborazione import riconosci_carta
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
-from archivio.file_locali import riprova_permesso
-from archivio.foto import MOTIVO_FOTO_RECUPERO, salva_foto
+from archivio.file_locali import riprova_permesso, scrivi_atomico
+from archivio.foto import MOTIVO_FOTO_RECUPERO, bozza_foto, salva_foto
 from archivio.stato import registra_evento, scrivi_json
 from catalogo.schema import da_verificare
 
@@ -71,20 +71,31 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
             precedente = esito["riga"].get("File foto") or (
                 f"{pendente['scatola']}_{istante:%Y%m%d-%H%M%S}_{codice}_{pendente['id']}.jpg"
             )
-        foto = salva_foto(foto_archivio(archivio.read("60.jpg"), area_60, esito.get("rotazione")),
-                         pendente["scatola"], pendente["id"], precedente=precedente)
+        dati = esito["riga"]
+        bozza = None
+        if pendente.get("revisione_telegram") and da_verificare(dati):
+            dati["File foto"] = f"{pendente['scatola']}_{pendente['id']}.jpg"
+            bozza = bozza_foto(dati["File foto"])
+            if not esito.get("bozza_pronta"):
+                jpeg = foto_archivio(archivio.read("60.jpg"), area_60, esito.get("rotazione"))
+                scrivi_atomico(bozza.with_suffix(".jpeg"), lambda file: file.write(jpeg))
+                scrivi_json(bozza, dati)
+                esito["bozza_pronta"] = True
+                scrivi_json(registro, esito)
+        else:
+            foto = salva_foto(foto_archivio(archivio.read("60.jpg"), area_60, esito.get("rotazione")),
+                             pendente["scatola"], pendente["id"], precedente=precedente)
+            dati["File foto"] = foto.name
 
-    dati = esito["riga"]
-    dati["File foto"] = foto.name
-    if not esito.get("catalogata"):
+    if bozza is None and not esito.get("catalogata"):
         catalogo.registra(dati, consenti_esistente=ripresa)
         esito["catalogata"] = True
         scrivi_json(registro, esito)
         with suppress(OSError):
             registra_evento("OCR", f"{dati['Scatola']} · {dati['ID scansione']} · {esito['codice']} · "
                             f"{dati.get('Nome carta', '')} · {esito['motivo']}".rstrip(" ·"))
-    if esito["avvisa"] and foto_da_verificare is not None:
-        foto_da_verificare(foto.name, esito["motivo"])
+    if esito["avvisa"] and foto_da_verificare is not None and (bozza is None or bozza.exists()):
+        foto_da_verificare(dati["File foto"], esito["motivo"])
     riprova_permesso(percorso.unlink)
     registro.unlink(missing_ok=True)
     return dati, 60

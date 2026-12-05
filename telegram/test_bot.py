@@ -16,7 +16,9 @@ from urllib.error import HTTPError, URLError
 import requests
 from PIL import Image
 
+from archivio.stato import salva_lavoro
 from ciclo_scansione import Sessione
+from elabora_scansioni import elabora_scansione
 from minimonitor import counter
 from telegram import bot
 
@@ -115,6 +117,49 @@ class TestBot(TestCase):
                     self.assertNotIn("Rispondi", dati["caption"])
                     self.assertTrue(all(len(riga[0]["callback_data"].encode()) <= 64 for riga in tastiera))
                     self.assertTrue((self.coda / f"{foto.name}.inviata").is_file())
+
+    def test_scarta_o_archivia_solo_dopo_la_scelta_sulla_bozza_ocr(self):
+        locale = self.prepara_pulsanti()
+        for identificativo, scelta in (("000001", "scarta"), ("000002", "-")):
+            with self.subTest(scelta=scelta):
+                pendente = {"id": identificativo, "scatola": "SCT01", "destinazione": "locale",
+                            "data": "2026-12-05T14:00:00+01:00", "durata": 1, "revisione_telegram": True}
+                lavoro = salva_lavoro(bot.PENDENTE, pendente, {60: jpeg_di_prova()})
+                with patch("elabora_scansioni.riconosci_carta", return_value=({}, [], "Carta sconosciuta", False)):
+                    riga, _ = elabora_scansione(lavoro, Mock(), locale, None, bot.accoda_foto)
+                self.assertNotIn(identificativo, locale.leggi()[1])
+                nome = riga["File foto"]
+                bozza = bot.bozza_foto(nome)
+                jpeg = self.dati / "foto" / "SCT01" / nome
+                self.assertTrue(bozza.is_file())
+                self.assertTrue(bozza.with_suffix(".jpeg").is_file())
+                self.assertFalse(jpeg.exists())
+                self.assertFalse(lavoro.exists())
+
+                con_anteprima = Mock(status_code=200)
+                con_anteprima.json.return_value = {"ok": True}
+                with patch.object(bot.requests, "post", return_value=con_anteprima) as invia:
+                    bot.inoltra_foto("99:token-finto", 123)
+                tastiera = json.loads(invia.call_args.kwargs["data"]["reply_markup"])
+                azione = next(tasto["callback_data"] for riga in tastiera["inline_keyboard"] for tasto in riga
+                              if f":{scelta}:-:" in tasto["callback_data"])
+                foto = {"message_id": int(identificativo), "photo": [{"file_id": "foto"}],
+                        "from": {"id": 99, "is_bot": True}, "caption": f"ID scansione · {identificativo}",
+                        "reply_markup": tastiera}
+                with patch.object(bot, "api_telegram") as api, patch.object(bot.CatalogoGoogle, "da_ambiente") as google:
+                    self.assertIsNone(bot.archivia_foto_con_pulsante("99:token-finto", 123, foto,
+                                                                      azione.partition(":")[2]))
+                    bot.inoltra_archiviazioni("99:token-finto", 123)
+                google.assert_not_called()
+                api.assert_called_once_with("99:token-finto", "deleteMessage",
+                                            {"chat_id": 123, "message_id": int(identificativo)})
+                self.assertFalse(bozza.exists())
+                self.assertFalse(bozza.with_suffix(".jpeg").exists())
+                self.assertEqual(identificativo in locale.leggi()[1], scelta != "scarta")
+                self.assertEqual(jpeg.exists(), scelta != "scarta")
+                if scelta == "scarta":
+                    self.assertFalse(list(self.coda.glob(f"{nome}.*")))
+                    self.assertEqual(bot.riga_foto(identificativo), {})
 
     def test_elimina_solo_i_comandi_eseguiti_e_i_messaggi_del_bot_scelti(self):
         chat = {"id": 123, "type": "private"}

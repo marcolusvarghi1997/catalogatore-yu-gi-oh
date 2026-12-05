@@ -32,7 +32,7 @@ arduino-cli upload --fqbn esp32:esp32:esp32 --port COM4 --input-dir build/firmwa
 .\.venv\Scripts\python.exe scanner.py --stato-esp32 --port COM4
 ```
 
-Il firmware attuale risponde `STATUS 9 IDLE <livello IR>` al comando seriale `STATUS` a 115200 baud. Il catalogatore richiede il protocollo 9 per le scansioni e per `/ciclorecupero`.
+Il firmware attuale risponde `STATUS 10 IDLE <livello IR>` al comando seriale `STATUS` a 115200 baud. Il catalogatore richiede il protocollo 10 per le scansioni e per `/ciclorecupero`.
 
 ### Fotocamera Android via USB
 
@@ -103,11 +103,11 @@ Per ripartire da un archivio vuoto, ferma la scansione e usa `/azzeracatalogo` n
 
 Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e totale, rispondi **sì** per catalogare anche la prima carta oppure **no** per usarla solo per calibrare. Il bot fotografa a 60°, scarica la carta e invia **Apri calibrazione**. Trascina il rettangolo intorno all’intera carta e salva entro cinque minuti. L’editor propone il ritaglio precedente, se disponibile. Le scansioni successive partono dopo la conferma. La Mini App usa `cloudflared` e verifica i dati firmati della chat autorizzata per accedere allo scatto. Da terminale si apre l’editor locale Windows.
 
-Il display Turing mostra in bianco le carte scaricate nella scatola e in turchese le carte catalogate. Il conteggio in turchese include sia quelle con nome, codice set e codice univoco, sia quelle segnate **🟨 Da riguardare**. La differenza tra i due conteggi indica quante carte scaricate aspettano ancora un esito. Quando compili una carta già segnata, resta conteggiata una sola volta. Una carta usata soltanto per calibrare viene scaricata e resta fuori dai conteggi della scatola.
+Il display Turing mostra in bianco gli scarichi conteggiati e in turchese le carte catalogate. Il conteggio in turchese include sia quelle con nome, codice set e codice univoco, sia quelle segnate **🟨 Da riguardare**. Le bozze scartate escono dal conteggio alla ripresa della scatola. Quando compili una carta già segnata, resta conteggiata una sola volta. Una carta usata soltanto per calibrare viene scaricata e resta fuori dai conteggi della scatola.
 
 Al termine dello scarico, Telegram indica l’ora, il motivo, il numero di carte scaricate e l’eventuale coda OCR. Se l’invio fallisce, il bot conserva l’avviso su disco e riprova. Il motivo resta visibile in `/riepilogo`.
 
-Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Prova fino a 5 volte con il solo motore DC al 60%. Se l’IR resta occupato, prova fino a 20 volte con il DC al 65% e lo stepper. Ogni tentativo dura fino a 4 secondi a motori avviati. Appena l’IR si libera, i motori si fermano e il firmware aspetta 250 ms di segnale stabile prima di riprendere il ciclo. Se l’IR resta occupato al termine dei tentativi, i motori restano fermi e il bot segnala il blocco. Telegram invia il JPEG della prima carta dopo lo sblocco. `/ciclorecupero` esegue lo stesso recupero da **Manutenzione**, a scanner fermo. Puoi anche scrivere `/ciclo recupero`. `/archiviapendente ID` richiede che il sensore IR sia libero.
+Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Prova fino a 5 volte con il solo motore DC al 60%. Se l’IR resta occupato, prova fino a 20 volte con il DC al 65% e lo stepper. Ogni tentativo dura fino a 4 secondi a motori avviati. Appena l’IR si libera, i motori si fermano. Dopo 250 ms di segnale libero stabile, lo scanner riparte dalla foto a 40° anche se il recupero è avvenuto durante lo scarico. Completa le foto e lo scarico prima di alimentare la carta successiva. Se la nuova foto mostra la piattaforma vuota, conserva eventuali scatti validi già acquisiti nella stessa scansione. Se l’IR resta occupato al termine dei tentativi, i motori restano fermi e il bot segnala il blocco. `/ciclorecupero` esegue lo sblocco da **Manutenzione**, a scanner fermo. Dopo lo sblocco, la prossima acquisizione parte dalla fotografia della piattaforma. Puoi anche scrivere `/ciclo recupero`. `/archiviapendente ID` richiede che il sensore IR sia libero.
 
 ## Webcam USB e diretta Telegram
 
@@ -129,7 +129,7 @@ Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la sche
 
 **Esito riconoscimento** indica se una carta è **Riconosciuta**, **Da completare**, **Carta capovolta**, **Modifica manuale** o **DA RIGUARDARE**. L’allineamento compila gli esiti mancanti anche per le righe esistenti.
 
-Per ogni carta lo scanner acquisisce la sequenza a 40°, 60° e 80°. Aspetta 1,5 secondi dopo ogni cambio di inclinazione e almeno 1,5 secondi dopo l’ultimo scatto prima dello scarico. Durante l’alimentazione normale il motore DC usa un PWM fisso al 30%. Prima dello scarico salva i JPEG nella coda su disco `dati/ocr_pendente/`. Il processo OCR legge le carte già scaricate e registra i risultati nel CSV anche a scanner fermo. Il bot sincronizza Google Sheets in un processo separato. `/pendente` mostra quanti lavori restano.
+Per ogni carta lo scanner acquisisce la sequenza a 40°, 60° e 80°. Aspetta 1,5 secondi dopo ogni cambio di inclinazione e almeno 1,5 secondi dopo l’ultimo scatto prima dello scarico. Durante l’alimentazione normale il motore DC usa un PWM fisso al 30%. Prima dello scarico salva i JPEG nella coda su disco `dati/ocr_pendente/`. Il processo OCR legge le carte già scaricate anche a scanner fermo. Per le scansioni avviate da Telegram, le carte con dati mancanti restano in bozza fino a una scelta. Il bot sincronizza Google Sheets in un processo separato. `/pendente` mostra quanti lavori restano.
 
 L’OCR legge nome, codice set e codice univoco a risoluzione nativa in aree sovrapposte. Per lo scatto a 60° usa il ritaglio fisso quando è configurato in `dati/area_android_60.json`. Se mancano campi, rilegge lo scatto a 60° con contrasto locale. Il riconoscimento consulta i cataloghi YGOPRODeck `dati/cardinfo.json` e `dati/cardinfo-it.json` e confronta la descrizione con i testi italiani e inglesi per identificare la carta.
 
@@ -139,7 +139,7 @@ La sequenza bianco–arancione–arancione–nero orienta la piattaforma. Se il 
 
 Le carte capovolte vengono archiviate subito con nome, set e codice carta vuoti. Telegram mostra la foto come avviso. Se l’invio segue uno sblocco IR, puoi anche compilare la carta a mano.
 
-Sotto ogni foto da verificare trovi le opzioni compatibili con i dati riconosciuti e i pulsanti per completare o archiviare la carta. Usa **Avanti** e **Indietro** per sfogliarle. Appena scegli, il bot rimuove il messaggio e salva in background su Google Sheets e nel CSV. Se il salvataggio fallisce, ripropone la foto con **Carta ancora da aggiornare** e gli stessi pulsanti disponibili. Puoi riprovare ogni volta che ricompare. **📥 Archivia con dato mancante** rimuove il messaggio lasciando la riga com’è. Con **🟨 Da riguardare**, il bot conserva ID scansione, scatola, data, durata e foto, svuota i dati della carta e inserisce tre segnaposto univoci per nome, set e codice carta. Cerca **DA RIGUARDARE** nel CSV. In Google Sheets l’intera riga è gialla finché non compili nome, set e codice carta. Il JPEG resta accessibile con `/fotocarta ID`.
+Sotto ogni foto da verificare trovi le opzioni compatibili con i dati riconosciuti. Usa **Avanti** e **Indietro** per sfogliarle. **🗑 Scarta scansione** elimina foto e dati della bozza, per esempio quando la piattaforma era vuota. La bozza resta fuori da CSV e Google Sheets fino alla scelta. **📥 Archivia con dato mancante** salva la foto e i dati disponibili. Con **🟨 Da riguardare**, il bot conserva ID scansione, scatola, data, durata e foto e inserisce tre segnaposto univoci per nome, set e codice carta. Cerca **DA RIGUARDARE** nel CSV. In Google Sheets l’intera riga è gialla finché non compili nome, set e codice carta. Se il salvataggio fallisce, il bot ripropone la foto con **Carta ancora da aggiornare**. Puoi riaprire una foto disponibile con `/fotocarta ID`.
 
 Tocca **Compila a mano** e usa **Rispondi** sul messaggio con i campi richiesti. Puoi rispondere direttamente anche alla foto. Il pulsante è disponibile anche quando l’IR si è sbloccato e il catalogo non propone corrispondenze. Se manca un solo campo, scrivi direttamente il valore. Per più campi, usa `nome:`, `set:` e `id:` su righe separate. Gli errori di sincronizzazione vengono rimossi dalla chat dopo il successivo allineamento riuscito, entro il limite di cancellazione di Telegram. Restano consultabili nel registro locale.
 
@@ -161,13 +161,13 @@ Le colonne sono **Prezzo TCGplayer (€)**, **Prezzo Cardmarket (€)**, **Link 
 
 - `scanner.py --dispositivi` elenca le porte senza aprirle. L’adattatore ESP32 CH340 `1A86:7523` viene individuato automaticamente se è l’unico rilevato.
 - `scanner.py --stato-esp32`, `scanner.py --prova-foto dati/prova.png` e `scanner.py --verifica-foglio` verificano separatamente seriale, Android USB e accesso Google Sheets.
-- `scanner.py --stato-esp32` legge lo stato e l’IR a motori fermi. I firmware con protocollo 5–8 sono riconosciuti dalla diagnostica. Per usare lo scanner con il recupero corretto, carica il firmware con protocollo 9. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
+- `scanner.py --stato-esp32` legge lo stato e l’IR a motori fermi. I firmware con protocollo 5–9 sono riconosciuti dalla diagnostica. Per riprendere dalla fotografia dopo un recupero, carica il firmware con protocollo 10. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
 
 ## Test
 
 Esegui `.\.venv\Scripts\python.exe -B -m unittest discover` dalla cartella del progetto. Le prove verificano separatamente riconoscimento, ciclo con periferiche simulate, persistenza CSV, sincronizzazione Sheets e comandi Telegram. Dopo l’installazione, controlla il menu Telegram e la scheda Carte. Per il collaudo con l’hardware, usa `/foto` e poi prova una carta, controlla la riga in entrambi gli archivi e richiedi il JPEG con il suo ID.
 
-Con Zig installato, puoi riprodurre la regressione del firmware con IR, GPIO e PWM simulati. Il test copre le due fasi del recupero, i rimbalzi prima e dopo l’avvio del motore DC, l’IR occupato prima del primo passo, la conferma di IR libero, lo stop e il ritorno al ciclo normale.
+Con Zig installato, puoi riprodurre la regressione del firmware con IR, GPIO e PWM simulati. Il test copre le due fasi del recupero, i rimbalzi del sensore, lo stop, il ritorno alla fotografia dopo lo sblocco e il nuovo avanzamento dopo lo scarico.
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null

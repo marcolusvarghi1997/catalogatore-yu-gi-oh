@@ -12,7 +12,7 @@ from acquisizione.fotocamera_android import fotografa
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from acquisizione.retro import piattaforma_vuota
 from archivio.file_locali import riprova_permesso, scrivi_atomico
-from archivio.foto import LIMITE_SCANSIONI, salva_progressivo, valida_scatola
+from archivio.foto import LIMITE_SCANSIONI, NOME_FOTO, bozze_foto, salva_progressivo, valida_scatola
 from archivio.stato import (
     BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
     blocco_esclusivo, lavori_pronti, metadati_lavoro, pubblica_stato, registra_errore,
@@ -33,7 +33,7 @@ def valida_parametri(totale):
 def avvia_scansione(scatola, *, port=None, catalogo=None,
                     ir_active=protocollo.IR_ATTIVO, once=False, totale=None, locale=False, segnala=print,
                     arresto_richiesto=lambda: False, pronto=None, all_avvio=None,
-                    avviso_recupero=None, seleziona_crop, conserva_calibrazione=False):
+                    avviso_recupero=None, seleziona_crop, conserva_calibrazione=False, revisione_telegram=False):
     """Esegue una sessione in modo sincrono e passa i messaggi a segnala.
 
     La scatola può essere un codice o una funzione che lo restituisce.
@@ -58,7 +58,7 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
             if PENDENTE.exists():
                 raise OSError("C’è una carta da verificare. Usa --pendente e segui il README.")
             codice = valida_scatola(scatola() if callable(scatola) else scatola)
-            sessione = Sessione(codice, totale)
+            sessione = Sessione(codice, totale, revisione_telegram=revisione_telegram)
             sessione.aggiorna(fase="avvio", ir_active=ir_active)
             with suppress(OSError):
                 registra_evento("avvio scansione", f"{codice} · sessione {sessione.dati['sessione']}")
@@ -86,10 +86,11 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
 
 
 class Sessione:
-    def __init__(self, scatola, totale):
+    def __init__(self, scatola, totale, *, revisione_telegram=False):
         self.inizio = monotonic()
         self.aggiornamento = 0
         self.progressivo = 0
+        self.revisione_telegram = revisione_telegram
         self.dati = {"sessione": uuid4().hex, "scatola": scatola, "totale_previsto": totale, "carte": 0, "fase": "avvio"}
 
     def prossimo_id(self):
@@ -179,7 +180,7 @@ def scarica_carta(collegamento, ir_active):
     collegamento.invia("EJECT")
     try:
         durata = 2 * protocollo.TEMPO_SERVO + protocollo.TEMPO_APERTURA + protocollo.tempo_massimo_recupero()
-        collegamento.attendi("DONE", durata + 3)
+        esito = collegamento.attendi(("DONE", "CAPTURE"), durata + 3)
     except protocollo.ErroreESP32 as errore:
         if str(errore) != "IR_BLOCKED":
             raise
@@ -190,8 +191,12 @@ def scarica_carta(collegamento, ir_active):
                                         "Usa /piattaforma per controllare lo scarico.") from errore
         raise protocollo.ErroreESP32("IR ancora occupato dopo il recupero automatico. "
                                     "Usa /ciclorecupero per un nuovo ciclo.") from errore
+    if esito == "CAPTURE":
+        FOTO_DOPO_RECUPERO.touch()
+        return False
     protocollo.conferma_ir_libero(collegamento, ir_active)
     collegamento.concluso_recupero()
+    return True
 
 
 def nuova_carta(sessione, foglio, ir_active, locale):
@@ -201,6 +206,8 @@ def nuova_carta(sessione, foglio, ir_active, locale):
                 "destinazione": "locale" if locale else "CSV e Google Sheets", "fase": "attesa carta"}
     if isinstance(foglio, CatalogoSincronizzato):
         pendente["id_foglio"] = foglio.google.id_foglio
+    if sessione.revisione_telegram:
+        pendente["revisione_telegram"] = True
     return pendente
 
 
@@ -231,15 +238,7 @@ def attendi_assestamento(collegamento, secondi):
         sleep(min(.05, resto))
 
 
-def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, area_60=None, catalogo=None):
-    inizio = monotonic()
-    pendente = nuova_carta(sessione, foglio, ir_active, locale)
-    scrivi_json(PENDENTE, pendente)
-    if not carica_carta(collegamento, sessione, pendente):
-        riprova_permesso(PENDENTE.unlink)
-        return False
-    scrivi_json(PENDENTE, pendente)
-    dopo_recupero = FOTO_DOPO_RECUPERO.exists()
+def acquisisci_fotogrammi(collegamento, sessione, segnala, area_60):
     angolo_foto = protocollo.ANGOLI_SCATTO[1]
     fotogrammi = {}
     tentativi_falliti = []
@@ -263,30 +262,46 @@ def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, are
         if angolo == angolo_foto and area_60 is not None:
             ritaglio = immagine.crop(area_pixel(area_60, immagine.size))
             if piattaforma_vuota(ritaglio):
-                sessione.aggiorna(fase="scarico a vuoto")
-                scarica_carta(collegamento, ir_active)
-                riprova_permesso(PENDENTE.unlink)
-                segnala("Piattaforma vuota a 60°. Riprendo la ricerca della carta.")
-                return None
+                return {}
         fotogrammi[angolo] = immagine.info["jpeg_originale"]
+    return fotogrammi
 
-    dopo_foto = monotonic() + protocollo.PAUSA_FOTO
-    pendente.update(fase="scarico della carta", angolo_foto=angolo_foto, dopo_recupero=dopo_recupero, area_60=area_60,
-                    durata=round(monotonic() - inizio, 2))
+
+def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, area_60=None, catalogo=None):
+    inizio = monotonic()
+    pendente = nuova_carta(sessione, foglio, ir_active, locale)
+    scrivi_json(PENDENTE, pendente)
+    if not carica_carta(collegamento, sessione, pendente):
+        riprova_permesso(PENDENTE.unlink)
+        return False
+    scrivi_json(PENDENTE, pendente)
     if catalogo:
         pendente["cataloghi"] = [str(Path(percorso).resolve()) for percorso in catalogo]
-    lavoro = salva_lavoro(PENDENTE, pendente, fotogrammi)
-    sessione.riserva_id()
-    pendente["lavoro_ocr"] = lavoro.name
-    scrivi_json(PENDENTE, pendente)
-    if dopo_recupero:
-        FOTO_DOPO_RECUPERO.unlink(missing_ok=True)
-    sessione.aggiorna(fase="scarico della carta")
-    while monotonic() < dopo_foto:
-        collegamento.verifica_collegamento()
-    scarica_carta(collegamento, ir_active)
+    while True:
+        fotogrammi = acquisisci_fotogrammi(collegamento, sessione, segnala, area_60)
+        if fotogrammi:
+            dopo_foto = monotonic() + protocollo.PAUSA_FOTO
+            pendente.update(fase="scarico della carta", angolo_foto=protocollo.ANGOLI_SCATTO[1], area_60=area_60,
+                            dopo_recupero=FOTO_DOPO_RECUPERO.exists(), durata=round(monotonic() - inizio, 2))
+            lavoro = salva_lavoro(PENDENTE, pendente, fotogrammi)
+            if "lavoro_ocr" not in pendente:
+                sessione.riserva_id()
+                pendente["lavoro_ocr"] = lavoro.name
+            scrivi_json(PENDENTE, pendente)
+            sessione.aggiorna(fase="scarico della carta")
+            while monotonic() < dopo_foto:
+                collegamento.verifica_collegamento()
+        else:
+            sessione.aggiorna(fase="scarico a vuoto")
+        if scarica_carta(collegamento, ir_active):
+            break
+        segnala("IR liberato. Riparto dalle foto prima di alimentare un’altra carta.")
     riprova_permesso(PENDENTE.unlink)
-    return True
+    if "lavoro_ocr" in pendente:
+        FOTO_DOPO_RECUPERO.unlink(missing_ok=True)
+        return True
+    segnala("Piattaforma vuota a 60°. Riprendo la ricerca della carta.")
+    return None
 
 
 def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona,
@@ -298,23 +313,27 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
         riprova_permesso(PENDENTE.unlink)
         return None
     scrivi_json(PENDENTE, dati)
-    collegamento.invia("RETAKE 60")
-    collegamento.attendi("RETAKE_READY", protocollo.TEMPO_SERVO + 2)
-    attendi_assestamento(collegamento, protocollo.PAUSA_TRA_FOTO)
-    foto = fotografa(collegamento.verifica_collegamento)
-    fotogrammi = {60: foto.info["jpeg_originale"]}
+    if conserva and catalogo:
+        dati["cataloghi"] = [str(Path(percorso).resolve()) for percorso in catalogo]
+    while True:
+        collegamento.invia("RETAKE 60")
+        collegamento.attendi("RETAKE_READY", protocollo.TEMPO_SERVO + 2)
+        attendi_assestamento(collegamento, protocollo.PAUSA_TRA_FOTO)
+        foto = fotografa(collegamento.verifica_collegamento)
+        fotogrammi = {60: foto.info["jpeg_originale"]}
+        if conserva:
+            dati.update(angolo_foto=60, area_60=area_precedente, durata=round(monotonic() - inizio, 2),
+                        dopo_recupero=FOTO_DOPO_RECUPERO.exists())
+            lavoro = salva_lavoro(PENDENTE, dati, fotogrammi)
+            if "lavoro_ocr" not in dati:
+                sessione.riserva_id()
+                dati["lavoro_ocr"] = lavoro.name
+            scrivi_json(PENDENTE, dati)
+        attendi_assestamento(collegamento, protocollo.PAUSA_FOTO)
+        if scarica_carta(collegamento, ir_active):
+            break
     if conserva:
-        dati.update(angolo_foto=60, area_60=area_precedente, durata=round(monotonic() - inizio, 2),
-                    dopo_recupero=FOTO_DOPO_RECUPERO.exists())
-        if catalogo:
-            dati["cataloghi"] = [str(Path(percorso).resolve()) for percorso in catalogo]
-        lavoro = salva_lavoro(PENDENTE, dati, fotogrammi)
-        sessione.riserva_id()
-        dati["lavoro_ocr"] = lavoro.name
-        scrivi_json(PENDENTE, dati)
         FOTO_DOPO_RECUPERO.unlink(missing_ok=True)
-    attendi_assestamento(collegamento, protocollo.PAUSA_FOTO)
-    scarica_carta(collegamento, ir_active)
     try:
         dati["fase"] = "scarico confermato, ritaglio in attesa"
         scrivi_json(PENDENTE, dati)
@@ -359,6 +378,8 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
         with suppress(FileNotFoundError, BadZipFile, ValueError, KeyError):
             if metadati_lavoro(lavoro)["scatola"] == scatola:
                 pendenti.append(lavoro.stem)
+    pendenti.extend(trovato[3] for bozza in bozze_foto()
+                    if (trovato := NOME_FOTO.fullmatch(bozza.stem)) and trovato[1] == scatola)
     iniziali, sessione.progressivo = catalogo_locale.stato_scatola(scatola, pendenti=pendenti)
     ultimo_zip = max((int(l.stem) for l in lavori if l.stem.isdigit() and len(l.stem) == 6), default=0)
     sessione.progressivo = max(sessione.progressivo, ultimo_zip)

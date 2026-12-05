@@ -14,7 +14,7 @@ constexpr uint8_t HALF_STEPS[] = {0b0001, 0b0011, 0b0010, 0b0110,
 constexpr uint32_t WATCHDOG_MS = 2000;
 constexpr uint32_t CLEAR_MS = 1000;
 constexpr uint32_t CLEAR_STABLE_MS = 250;
-constexpr int PROTOCOL_VERSION = 9;
+constexpr int PROTOCOL_VERSION = 10;
 constexpr int MANUAL_DC_DUTY = 600;
 constexpr uint32_t MANUAL_DC_MS = 500;
 constexpr int RECOVERY_DC_DUTY = 600;
@@ -47,7 +47,8 @@ bool feedHasStepped = false;
 bool servoAttached = false;
 bool homed = false;
 bool platformOnly = false;
-bool recoveryEndsCycle = false;
+bool manualRecovery = false;
+bool capturePending = false;
 bool waitingForClear = false;
 int recoveryAttempt = 0;
 int captureAngle = 0;
@@ -172,7 +173,7 @@ void finishRecovery(uint32_t now) {
         return;
     }
     Serial.println("IR_CLEAR");
-    if (recoveryEndsCycle) {
+    if (manualRecovery) {
         enter(IDLE, now);
         Serial.println("DONE");
     } else {
@@ -181,6 +182,7 @@ void finishRecovery(uint32_t now) {
 }
 
 void startRecoveryAttempt(uint32_t now) {
+    capturePending = true;
     waitingForClear = false;
     enter(RECOVERY_START, now);
 }
@@ -188,6 +190,8 @@ void startRecoveryAttempt(uint32_t now) {
 void startCycle(uint32_t now) {
     if (irBlocked()) {
         startRecoveryAttempt(now);
+    } else if (capturePending) {
+        startCapture(now);
     } else {
         enter(DC_START, now);
     }
@@ -317,7 +321,7 @@ void command(const char *line) {
             return;
         }
         platformOnly = platform;
-        recoveryEndsCycle = recovery;
+        manualRecovery = recovery;
         waitingForClear = false;
         recoveryAttempt = 0;
         if (recovery) {
@@ -539,12 +543,12 @@ void loop() {
             break;
         case WAIT_CLEAR:
             if (irStableClear(now)) {
+                capturePending = false;
                 enter(IDLE, now);
                 Serial.println("DONE");
                 break;
             }
             if (!waitingForClear && elapsed >= CLEAR_MS) {
-                recoveryEndsCycle = true;
                 startRecoveryAttempt(now);
             }
             break;

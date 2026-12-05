@@ -27,10 +27,10 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from acquisizione.fotocamera_android import fotografa
 from acquisizione.ocr import CODICE_GREZZO, MINIMO_TITOLO_FOTO, Riconoscitore, cataloghi_predefiniti
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
-from archivio.file_locali import DATI, scrivi_atomico
+from archivio.file_locali import DATI, riprova_permesso, scrivi_atomico
 from archivio.foto import (
-    CARTELLA_CODA_FOTO, ID_SCANSIONE, MOTIVO_FOTO_RECUPERO, NOME_FOTO, accoda_foto, foto_scansione,
-    normalizza_id_scansione, valida_scatola,
+    CARTELLA_CODA_FOTO, ID_SCANSIONE, MOTIVO_FOTO_RECUPERO, NOME_FOTO, accoda_foto, bozza_foto, bozze_foto,
+    foto_scansione, normalizza_id_scansione, salva_foto, valida_scatola,
 )
 from archivio.stato import (
     BLOCCO_SCANNER, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, FILE_ERRORI, FILE_STATO, PENDENTE,
@@ -277,6 +277,10 @@ def pulisci_messaggi(token, chat_id, percorso):
 def riga_foto(identificativo, nome=None):
     _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
     riga = dict(zip(COLONNE, righe.get(identificativo, ())))
+    if not riga and re.fullmatch(ID_SCANSIONE, identificativo):
+        for bozza in bozze_foto(identificativo):
+            if nome is None or bozza.stem == nome:
+                return leggi_json(bozza)
     return riga if nome is None or riga.get("File foto") == nome else {}
 
 
@@ -334,6 +338,9 @@ def verifica_foto(identificativo, nome, pagina=0, *, riga=None):
     if not revisione and not carta_capovolta(riga):
         tasti.append([{"text": "🟨 Da riguardare",
                        "callback_data": f"archivia:{identificativo}:rivedi:-:{impronta}"}])
+    if NOME_FOTO.fullmatch(nome) and bozza_foto(nome).is_file():
+        tasti.append([{"text": "🗑 Scarta scansione",
+                       "callback_data": f"archivia:{identificativo}:scarta:-:{impronta}"}])
     return riga, {"tastiera": {"inline_keyboard": tasti}}
 
 
@@ -346,6 +353,8 @@ def didascalia_foto(titolo, identificativo, riga, opzioni):
     if opzioni:
         tasti = opzioni["tastiera"]["inline_keyboard"]
         azioni = 2 if riga.get(ESITO) == DA_RIGUARDARE or carta_capovolta(riga) else 3
+        if tasti[-1][0]["text"] == "🗑 Scarta scansione":
+            azioni += 1
         invita = ("Scegli · " if len(tasti) > azioni else "Manca · ") + ", ".join(etichette[c] for c in mancanti)
     return messaggio(titolo, "\n".join([f"ID scansione · {identificativo}", *trovati]), invita, limite=1024)
 
@@ -381,17 +390,19 @@ def invia_foto_carta(token, chat_id, identificativo):
     try:
         identificativo = normalizza_id_scansione(identificativo or "")
         foto = foto_scansione(identificativo)
+        bozze = bozze_foto(identificativo) if foto is None else []
     except ValueError as errore:
         return messaggio("Foto carta", str(errore), "Usa /fotocarta seguito dall’ID scansione.")
-    if foto is None:
+    if foto is None and not bozze:
         return messaggio("Foto carta", f"Nessun JPEG trovato per l’ID {identificativo}.")
-    riga, opzioni = verifica_foto(identificativo, foto.name)
+    percorso, nome = (foto, foto.name) if foto else (bozze[0].with_suffix(".jpeg"), bozze[0].stem)
+    riga, opzioni = verifica_foto(identificativo, nome)
     titolo = "Carta capovolta" if carta_capovolta(riga) else "Foto carta"
     if riga.get(ESITO) == DA_RIGUARDARE:
         titolo = "Carta da riguardare"
     didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)
-    with foto.open("rb") as file:
-        risposta = invia_anteprima_archiviata(token, chat_id, foto.name, file, didascalia, **opzioni)
+    with percorso.open("rb") as file:
+        risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni)
     risposta.raise_for_status()
     dati = risposta.json()
     if not dati.get("ok"):
@@ -426,7 +437,8 @@ def inoltra_foto(token, chat_id):
             richiesta.unlink(missing_ok=True)
             continue
         scatola, _, identificativo = trovato.groups()
-        foto = DATI / "foto" / scatola / nome
+        bozza = bozza_foto(nome)
+        foto = bozza.with_suffix(".jpeg") if bozza.is_file() else DATI / "foto" / scatola / nome
         riga, opzioni = verifica_foto(identificativo, nome)
         if not riga:
             continue
@@ -698,6 +710,11 @@ def completa_foto(identificativo, testo, *, impronta=None, data_foto=0):
 
     try:
         catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
+        riga = riga_foto(identificativo)
+        nome = riga.get("File foto", "")
+        if NOME_FOTO.fullmatch(nome) and bozza_foto(nome).is_file():
+            da_salvare(riga)
+            risolvi_bozza(nome, impronta_carta(riga), conserva=True)
         catalogo.completa(identificativo, da_salvare)
     except ValueError as errore:
         return messaggio("Verifica i campi", str(errore)), False
@@ -714,8 +731,7 @@ def pulsante_della_foto(token, foto, identificativo, dato):
 
 def chiedi_compilazione_foto(token, chat_id, foto, scelta):
     identificativo, _, impronta = scelta.partition(":")
-    _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
-    riga = dict(zip(COLONNE, righe.get(identificativo, ())))
+    riga = riga_foto(identificativo)
     if not compilabile(riga) or impronta_carta(riga) != impronta:
         return "Questa foto non ha più campi da compilare."
     campi = ", ".join(campi_mancanti(riga))
@@ -753,9 +769,10 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
     codice, _, impronta = resto.partition(":")
     incompleta = passcode == codice == "-"
     revisione = passcode == "rivedi" and codice == "-"
+    scarto = passcode == "scarta" and codice == "-"
     if (not pulsante_della_foto(token, foto, identificativo, f"archivia:{scelta}")
             or not re.fullmatch(r"[0-9a-f]{10}", impronta)
-            or (not (incompleta or revisione) and (not re.fullmatch(r"[0-9]{8,10}", passcode)
+            or (not (incompleta or revisione or scarto) and (not re.fullmatch(r"[0-9]{8,10}", passcode)
                                    or not (codice == "-" or CODICE_GREZZO.fullmatch(codice))))):
         return "Opzione non disponibile per questa foto."
 
@@ -763,17 +780,18 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
     iniziale = percorso.with_suffix(".da_rimuovere")
     if percorso.exists() or percorso.with_suffix(".conclusa").exists():
         return None
-    _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
-    riga = dict(zip(COLONNE, righe.get(identificativo, ())))
+    riga = riga_foto(identificativo)
     nome = riga.get("File foto", "")
     trovato = NOME_FOTO.fullmatch(nome)
     if not trovato or trovato[3] != identificativo or impronta_carta(riga) != impronta:
         return "Questa foto non corrisponde più alla scansione nel catalogo."
     if carta_capovolta(riga) and not (incompleta and foto_recuperata(nome)):
         return "Carta capovolta già archiviata."
+    if scarto and not bozza_foto(nome).is_file():
+        return "La scansione è già uscita dalla revisione."
 
     dati = {"id": identificativo, "nome": nome, "impronta": impronta, "scelta": [passcode, codice],
-            "messaggio": foto["message_id"], "data": foto.get("date", 0), "fase": "rimuovi"}
+            "messaggio": foto["message_id"], "data": foto.get("date", 0), "fase": "scarta" if scarto else "rimuovi"}
     if not iniziale.exists():
         scrivi_json(iniziale, dati)
     else:
@@ -793,6 +811,35 @@ def rimuovi_foto_da_archiviare(token, chat_id, percorso, dati):
     avanzati = dict(dati, fase="salva", rimossa=rimossa)
     scrivi_json(percorso, avanzati)
     dati.update(avanzati)
+
+
+def risolvi_bozza(nome, impronta, *, conserva):
+    percorso = bozza_foto(nome)
+    jpeg = percorso.with_suffix(".jpeg")
+    if conserva and not percorso.is_file():
+        return
+    locale = CatalogoLocale(FILE_CATALOGO)
+    with locale.allineamento(attesa=10):
+        riga = leggi_json(percorso)
+        if not riga:
+            return True
+        if riga.get("File foto") != nome or impronta_carta(riga) != impronta:
+            if not conserva:
+                return False
+            raise ValueError("La foto in attesa è cambiata.")
+        if conserva:
+            originale = jpeg.read_bytes()
+            locale.registra(riga, consenti_esistente=True)
+            salva_foto(originale, riga["Scatola"], riga["ID scansione"], cartella=DATI / "foto")
+        else:
+            identificativo = NOME_FOTO.fullmatch(nome)[3]
+            if identificativo in locale.leggi()[1]:
+                return False
+            for suffisso in ("da_inviare", "inviata", "invio_fallito"):
+                riprova_permesso((CARTELLA_CODA_FOTO / f"{nome}.{suffisso}").unlink, missing_ok=True)
+        for file in ((percorso, jpeg) if conserva else (jpeg, percorso)):
+            riprova_permesso(file.unlink, missing_ok=True)
+    return True
 
 
 def salva_scelta_foto(dati):
@@ -826,6 +873,24 @@ def inoltra_archiviazioni(token, chat_id):
     for percorso in sorted(CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.json")):
         try:
             dati = leggi_json(percorso)
+            if dati["fase"] == "scarta":
+                if not risolvi_bozza(dati["nome"], dati["impronta"], conserva=False):
+                    percorso.unlink()
+                    continue
+                dati["fase"] = "scartata"
+                scrivi_json(percorso, dati)
+            if dati["fase"] == "scartata":
+                destinazione = {"chat_id": chat_id, "message_id": dati["messaggio"]}
+                if not elimina_messaggio(token, destinazione, dati["data"]):
+                    api_telegram(token, "editMessageCaption", dict(
+                        destinazione, caption="Scansione scartata", reply_markup=tastiera_elimina(),
+                    ))
+                with BLOCCO_CARTE_CHAT:
+                    registro = REGISTRO_CARTE_CHAT / f"{chat_id}-{dati['id']}-{dati['impronta']}.json"
+                    if registro.exists():
+                        registro.replace(registro.with_suffix(".pulizia"))
+                percorso.unlink()
+                continue
             if dati["fase"] == "rimuovi":
                 rimuovi_foto_da_archiviare(token, chat_id, percorso, dati)
             identificativo, nome = dati["id"], dati["nome"]
@@ -838,6 +903,7 @@ def inoltra_archiviazioni(token, chat_id):
             destinazione = {"chat_id": chat_id, "message_id": dati["messaggio"]}
             if dati["fase"] == "salva":
                 try:
+                    risolvi_bozza(nome, dati.get("impronta"), conserva=True)
                     if not incompleta:
                         salva_scelta_foto(dati)
                 except Exception as errore:
@@ -860,7 +926,9 @@ def inoltra_archiviazioni(token, chat_id):
                     percorso.unlink()
                     continue
                 trovato = NOME_FOTO.fullmatch(nome)
-                with (DATI / "foto" / trovato[1] / nome).open("rb") as file:
+                bozza = bozza_foto(nome)
+                foto = bozza.with_suffix(".jpeg") if bozza.is_file() else DATI / "foto" / trovato[1] / nome
+                with foto.open("rb") as file:
                     risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni)
                 risposta.raise_for_status()
                 dati_invio = risposta.json()
@@ -1038,7 +1106,7 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
             precedente = leggi_json(FILE_STATO).get("sessione")
             avvia_scansione(scatola, totale=totale, arresto_richiesto=arresto.is_set,
                             pronto=pronto, avviso_recupero=recupero, seleziona_crop=ritaglio,
-                            conserva_calibrazione=conserva)
+                            conserva_calibrazione=conserva, revisione_telegram=True)
         except Exception as eccezione:
             errore = str(eccezione)
             registra_problema("Sessione avviata da Telegram terminata con errore", eccezione)
@@ -1740,7 +1808,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             if not valido:
                 risposta["text"] = "Opzione non disponibile per questa foto."
             elif azione == "archivia":
-                risposta["text"] = "Archiviazione in corso…"
+                risposta["text"] = ("Scarto in corso…" if voce.partition(":")[2].startswith("scarta:-:")
+                                    else "Archiviazione in corso…")
             with suppress(OSError, ValueError):
                 api_telegram(token, "answerCallbackQuery", risposta)
             if not valido:

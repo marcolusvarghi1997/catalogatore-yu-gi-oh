@@ -54,6 +54,16 @@ def accoda_foto(nome, motivo=""):
             richiesta.touch(exist_ok=False)
 
 
+def bozza_foto(nome):
+    if not NOME_FOTO.fullmatch(nome):
+        raise ValueError("Nome della foto in attesa non valido.")
+    return CARTELLA_CODA_FOTO / f"{nome}.bozza"
+
+
+def bozze_foto(identificativo="*"):
+    return sorted(CARTELLA_CODA_FOTO.glob(f"*_{identificativo}.jpg.bozza"))
+
+
 def indice_foto(cartella=DATI / "foto"):
     foto = {}
     for percorso in sorted(cartella.glob("*/*.jpg")):

@@ -65,8 +65,8 @@ class ArrestoScansioneTest(unittest.TestCase):
                 patch.object(ciclo, "scansione") as scansione, patch.object(ciclo, "arresta") as arresta:
             collegamento.return_value.stato.return_value = ("IDLE", 1)
             locale.return_value.stato_scatola.return_value = 0, 0
-            collegamento.return_value.versione = "8"
-            with self.assertRaisesRegex(ciclo.protocollo.ErroreESP32, "protocollo 9"):
+            collegamento.return_value.versione = "9"
+            with self.assertRaisesRegex(ciclo.protocollo.ErroreESP32, "protocollo 10"):
                 ciclo.esegui("COM1", sessione, catalogo=["catalogo.json"],
                              ir_active=0, once=False, locale=True, segnala=Mock(), arresto_richiesto=lambda: False)
             fotografa.assert_not_called()
@@ -203,7 +203,7 @@ class TentativiFotoTest(unittest.TestCase):
                     self.assertEqual((metadati["id"], metadati["angolo_foto"]), ("000001", 60))
 
         def attendi(evento, _durata):
-            if evento == "DONE":
+            if evento == ("DONE", "CAPTURE"):
                 self.assertEqual(lavori_pronti(self.pendente), [])
 
         self.collegamento.invia.side_effect = invia
@@ -309,27 +309,37 @@ class TentativiFotoTest(unittest.TestCase):
         self.assertEqual(ciclo.metadati_lavoro(lavoro)["area_60"], list(precedente))
         self.assertFalse(self.pendente.exists())
 
-    def test_prima_carta_dopo_recupero_ir_marcata_una_sola_volta(self):
-        def recupero(evento, _durata):
-            if evento == "DONE":
-                self.foto_dopo_ir.touch()
+    def test_recupero_durante_lo_scarico_rifotografa_prima_del_prossimo_begin(self):
+        recuperate = tuple(map(self.foto, ("yellow", "white", "black")))
+        for vuota in (False, True):
+            with self.subTest(piattaforma_vuota_dopo_recupero=vuota):
+                self.collegamento.reset_mock()
+                self.conferma_ir.reset_mock()
+                self.vuota.side_effect = [False, vuota]
+                self.collegamento.attendi.side_effect = [None, None, None, "CAPTURE", None,
+                                                         "DONE"] if vuota else [
+                                                             None, None, None, "CAPTURE", None, None, "DONE"]
+                sequenza = iter((*self.scatti.values(), *recuperate))
 
-        self.collegamento.attendi.side_effect = recupero
-        self.assertTrue(self.scansione())
-        evento, durata = self.collegamento.attendi.call_args.args
-        self.assertEqual(evento, "DONE")
-        self.assertGreater(durata, ciclo.protocollo.tempo_massimo_recupero())
-        self.collegamento.concluso_recupero.assert_called_once()
-        self.assertTrue(self.foto_dopo_ir.exists())
+                def fotografa(*_args):
+                    self.assertEqual(lavori_pronti(self.pendente), [])
+                    return next(sequenza)
 
-        self.collegamento.attendi.side_effect = None
-        self.fotografa.side_effect = self.scatti.values()
-        self.assertTrue(self.scansione())
-        for recuperata in (False, True):
-            with ZipFile(lavori_pronti(self.pendente)[int(recuperata)]) as archivio:
-                metadati = json.loads(archivio.read("scansione.json"))
-                self.assertEqual(metadati["dopo_recupero"], recuperata)
-        self.assertFalse(self.foto_dopo_ir.exists())
+                self.fotografa.side_effect = fotografa
+                self.assertTrue(self.scansione())
+                comandi = ["BEGIN", "RETAKE 60", "RETAKE 80", "EJECT", "RETAKE 60"]
+                if not vuota:
+                    comandi.append("RETAKE 80")
+                self.assertEqual(self.collegamento.invia.call_args_list, [call(c) for c in (*comandi, "EJECT")])
+                self.conferma_ir.assert_called_once_with(self.collegamento, 0)
+                lavoro, = lavori_pronti(self.pendente)
+                with ZipFile(lavoro) as archivio:
+                    self.assertEqual(json.loads(archivio.read("scansione.json"))["dopo_recupero"], not vuota)
+                    attesa = self.scatti[60] if vuota else recuperate[1]
+                    self.assertEqual(archivio.read("60.jpg"), attesa.info["jpeg_originale"])
+                lavoro.unlink()
+                self.assertFalse(self.foto_dopo_ir.exists())
+        self.assertEqual(self.sessione.progressivo, 2)
 
     def test_recupero_ir_esaurito_conserva_lo_stato_pendente(self):
         self.collegamento.recupero = True
