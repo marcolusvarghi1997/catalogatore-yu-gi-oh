@@ -2,7 +2,7 @@
 
 from itertools import chain
 
-from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti, chiave
+from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti, chiave, lingua_stampa
 
 from .schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_VALORE, campi_mancanti, riga_da_dati
 
@@ -22,6 +22,7 @@ def carica_catalogo():
 
 def opzioni_completamento(catalogo, riga, identita_foto=(), *, scelta=None):
     nome, codice, univoco = (riga.get(campo, "").strip() for campo in CAMPI_RICONOSCIMENTO)
+    lingua_ocr = riga.get("Lingua", "")
     mancanti = campi_mancanti(riga)
     candidati = []
     if identita_foto:
@@ -49,13 +50,16 @@ def opzioni_completamento(catalogo, riga, identita_foto=(), *, scelta=None):
     def aggiungi(carta, codice_set):
         id_catalogo = f"{carta:08d}"
         passcode = id_catalogo if carta < 100_000_000 else ""
-        dati = dict(zip(CAMPI_RICONOSCIMENTO, (catalogo.carte[carta]["name"], codice_set, passcode)))
+        nome = catalogo.carta_localizzata(carta, lingua_stampa(codice_set) or lingua_ocr)["name"]
+        dati = dict(zip(CAMPI_RICONOSCIMENTO, (nome, codice_set, passcode)))
         if not mancanti or any(dati[campo] for campo in mancanti):
             opzioni[id_catalogo, codice_set or "-"] = dati
 
     for carta, stampa in riferimenti:
         if identita is None or carta in identita:
             codice_set = stampa["set_code"].upper()
+            if not codice and lingua_ocr and lingua_stampa(codice_set) not in ("", lingua_ocr):
+                continue
             if CODICE_GREZZO.fullmatch(codice_set):
                 stampate.add(carta)
                 aggiungi(carta, codice_set)
@@ -97,7 +101,7 @@ def correggi(catalogo, prima, dopo):
             disponibili = catalogo.carte[identita].get("card_sets", [])
             if len({stampa["set_code"] for stampa in disponibili}) == 1:
                 stampe = disponibili
-        derivati = catalogo.dati_catalogo(identita, stampe)
+        derivati = catalogo.dati_catalogo(identita, stampe, lingua_ocr=dati["Lingua"] if not stampe else "")
         if cambiati:
             if "Nome carta" not in cambiati and identita not in indizi["Nome carta"]:
                 dati["Nome carta"] = derivati.get("Nome carta", "")

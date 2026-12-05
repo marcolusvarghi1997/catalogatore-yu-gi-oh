@@ -349,6 +349,8 @@ def didascalia_foto(titolo, identificativo, riga, opzioni):
     mancanti = campi_mancanti(riga)
     trovati = [f"{campo} · {riga[campo]}" for campo in CAMPI_RICONOSCIMENTO
                if campo not in mancanti and riga.get(campo)]
+    if riga.get("Lingua"):
+        trovati.append(f"Lingua · {riga['Lingua']}")
     etichette = dict(zip(CAMPI_RICONOSCIMENTO, ("nome", "set", "codice carta")))
     invita = ""
     if opzioni:

@@ -17,10 +17,10 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 New-Item -ItemType Directory -Force dati, risorse | Out-Null
 Invoke-WebRequest 'https://db.ygoprodeck.com/api/v7/cardinfo.php' -OutFile 'dati/cardinfo.json'
-Invoke-WebRequest 'https://db.ygoprodeck.com/api/v7/cardinfo.php?language=it' -OutFile 'dati/cardinfo-it.json'
+.\.venv\Scripts\python.exe -m catalogo.aggiorna_italiano
 ```
 
-Il catalogo inglese serve per riconoscimento e quotazioni. Quello italiano aggiunge i nomi e i testi localizzati. [API YGOPRODeck](https://ygoprodeck.com/api-guide/)
+Il catalogo inglese serve per riconoscimento e quotazioni. Il comando crea `dati/cardinfo-it.json` con i nomi e i testi italiani di YGOPRODeck e i codici delle stampe italiane disponibili nell’archivio YGOJSON, inclusi quelli storici come `LDD-I003`. Puoi rieseguirlo per aggiornare il file. Riavvia il catalogatore dopo l’aggiornamento. [API YGOPRODeck](https://ygoprodeck.com/api-guide/) · [Archivio YGOJSON](https://github.com/iconmaster5326/YGOJSON)
 
 ### Firmware ESP32
 
@@ -133,9 +133,9 @@ Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la sche
 
 Per ogni carta catalogata lo scanner scatta a 40°, a 60°, a 60° con flash e a 80°. Android programma la coppia a 60° per un secondo fra le esposizioni. La prova fotocamera all’avvio della scansione verifica il flash e calibra il ritardo prima di caricare la prima carta. Lo scanner aspetta 1,5 secondi dopo ogni cambio di inclinazione e almeno 1,5 secondi dopo l’ultimo scatto prima dello scarico. Durante l’alimentazione normale il motore DC usa un PWM fisso al 30%. Prima dello scarico salva i JPEG nella coda su disco `dati/ocr_pendente/`. Il processo OCR legge le carte già scaricate anche a scanner fermo. Per le scansioni avviate da Telegram, le carte con dati mancanti restano in bozza fino a una scelta. Il bot sincronizza Google Sheets in un processo separato. `/pendente` mostra quanti lavori restano.
 
-L’OCR combina le letture di tutte e quattro le foto per leggere nome, codice set e codice univoco a risoluzione nativa in aree sovrapposte. Applica lo stesso ritaglio fisso alle due foto a 60° quando è configurato in `dati/area_android_60.json`. Se mancano campi, rilegge lo scatto normale a 60° con contrasto locale. Il riconoscimento consulta i cataloghi YGOPRODeck `dati/cardinfo.json` e `dati/cardinfo-it.json` e confronta la descrizione con i testi italiani e inglesi per identificare la carta.
+L’OCR combina le letture di tutte e quattro le foto per leggere nome, codice set e codice univoco a risoluzione nativa in aree sovrapposte. Applica lo stesso ritaglio fisso alle due foto a 60° quando è configurato in `dati/area_android_60.json`. Se mancano campi, rilegge lo scatto normale a 60° con contrasto locale. Confronta il titolo con i cataloghi italiano e inglese. Quando il titolo non distingue la lingua, confronta l’effetto o la descrizione. Salva la lingua riconosciuta e usa il nome e il testo del catalogo corrispondente.
 
-Se l’OCR identifica la carta e nei cataloghi caricati c’è un solo codice set, lo compila automaticamente anche senza leggerlo sulla foto. Se ci sono più set, usa il codice letto per distinguerli. Quando il codice resta incerto, la foto da verificare mostra le opzioni compatibili.
+Per una carta presente in entrambe le lingue, il codice set richiede un riscontro nella lettura. Il codice letto resta nei dettagli OCR se è incompatibile con la lingua della carta. Quando titolo e testo sono inconcludenti, il codice di una stampa nota può identificare la lingua. Se la lingua resta incerta, si salvano solo i dati che coincidono tra le due versioni. La foto da verificare mostra le opzioni di stampa compatibili.
 
 La sequenza bianco–arancione–arancione–nero orienta la piattaforma. Se il fronte è inserito a testa in giù, il programma lo raddrizza usando la posizione del titolo, del codice e del testo a piè di carta. In `dati/foto/` il JPEG a 60° viene salvato con il ritaglio configurato e il nome `<nome_scatola>_<ID_Scansione>.jpg`, per esempio `BOX7A_000123.jpg`. `/fotocarta ID` trova anche i JPEG salvati con il nome precedente. Il confronto visivo rileva il retro standard TCG e gli scatti a piattaforma vuota.
 

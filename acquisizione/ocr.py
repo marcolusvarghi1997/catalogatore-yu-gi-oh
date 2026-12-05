@@ -56,6 +56,13 @@ def parole(testo):
     return re.findall(r"[A-Z0-9]+", ascii_testo)
 
 
+def lingua_stampa(codice):
+    lingua = re.search(r"-([A-Z]{2}|I)[A-Z]{0,2}[0-9]+$", codice)
+    if lingua is None:
+        return ""
+    return "IT" if lingua[1] == "I" else lingua[1]
+
+
 class Riconoscitore:
     def __init__(self, percorsi):
         self.carica_cataloghi(percorsi)
@@ -79,24 +86,32 @@ class Riconoscitore:
         self.inglese = {}
         self.nomi = defaultdict(set)
         self.stampe = defaultdict(list)
-        self.descrizioni = defaultdict(set)
+        self.descrizioni = defaultdict(lambda: defaultdict(set))
         for percorso in percorsi:
             for carta in json.loads(percorso.read_bytes())["data"]:
                 nome = chiave(carta["name"])
                 if not nome:
                     continue
                 identita = carta["id"]
-                self.carte.setdefault(identita, carta)
+                principale = self.carte.setdefault(identita, carta)
+                lingua = ""
                 if percorso.stem.lower().endswith("-it"):
+                    lingua = "IT"
                     self.italiano.setdefault(identita, carta)
                 elif not carta.get("name_en"):
+                    lingua = "EN"
                     self.inglese.setdefault(identita, carta)
                 self.nomi[nome].add(identita)
                 for campo in ("desc", "pend_desc", "monster_desc"):
                     testo = parole(carta.get(campo) or "")
                     if len(testo) >= 10:
-                        self.descrizioni[identita].add(f" {' '.join(testo)} ")
+                        self.descrizioni[identita][f" {' '.join(testo)} "].add(lingua)
                 for stampa in carta.get("card_sets", []):
+                    if principale is not carta:
+                        stampe = principale.setdefault("card_sets", [])
+                        if stampa in stampe:
+                            continue
+                        stampe.append(stampa)
                     chiave_set = chiave(stampa["set_code"])
                     self.stampe[chiave_set].append((identita, stampa))
 
@@ -262,7 +277,7 @@ class Riconoscitore:
         if nomi_foto:
             # Il titolo dello scatto archiviato esclude le carte intraviste negli altri angoli.
             candidati.intersection_update(nomi_foto)
-        carta_dal_testo, fiducia_testo = self._descrizione_probabile(descrizioni)
+        carta_dal_testo, fiducia_testo, lingue_testo = self._descrizione_probabile(descrizioni)
         nome_letto = ("", "")
         if candidati:
             indizi = (fiducia_set, passcode, nomi)
@@ -287,25 +302,36 @@ class Riconoscitore:
             nome_letto = (testo, round(confidenza, 3))
             fonte = "OCR + somiglianza del nome"
 
-        carta = self.carte[identita]
+        nomi_localizzati = {lingua: chiave(carte.get(identita, {}).get("name", ""))
+                            for lingua, carte in (("IT", self.italiano), ("EN", self.inglese))}
+        lingua_titolo = ""
+        if all(nomi_localizzati.values()) and nomi_localizzati["IT"] != nomi_localizzati["EN"]:
+            lingua_titolo, _ = statistica_ocr(
+                (lingua, score) for testo, score in titoli if score >= .85
+                for lingua, nome in nomi_localizzati.items() if nome == chiave(testo))
+        lingua_ocr = lingua_titolo or lingue_testo.get(identita, "") or self._lingua_da_testo_esatto(identita, descrizioni)
         set_letti = [(codice, score) for codice, score in codici.items()
-                     if any(candidato == identita for candidato, _ in self.stampe[codice])]
+                     if any(candidato == identita and (not lingua_ocr or lingua_stampa(stampa["set_code"]) in ("", lingua_ocr))
+                            for candidato, stampa in self.stampe[codice])]
         codice_scelto, _ = statistica_ocr(set_letti)
         stampe = [stampa for candidato, stampa in self.stampe.get(codice_scelto, ()) if candidato == identita]
         frammento = "", ""
-        if not codici:
-            stampe = self._stampa_probabile(carta, righe)
-            if stampe:
-                fonte += " (stampa stimata)"
         if not stampe:
             disponibili = [stampa for riferimenti in self.stampe.values() for candidato, stampa in riferimenti
-                           if candidato == identita and CODICE_GREZZO.fullmatch(stampa["set_code"].upper())]
+                           if candidato == identita and CODICE_GREZZO.fullmatch(stampa["set_code"].upper())
+                           and (not lingua_ocr or lingua_stampa(stampa["set_code"]) in ("", lingua_ocr))]
+            if not codici:
+                stampe = self._stampa_probabile(disponibili, righe)
+                if stampe:
+                    fonte += " (stampa stimata)"
             codice_unico = univoco(disponibili, "set_code")
-            if codice_unico:
-                stampe = disponibili
+            if not stampe and codice_unico:
                 frammento = riscontro_stampa_parziale(codice_unico, righe)
-                fonte += " (stampa da codice parziale)" if frammento[0] else " (unico set a catalogo)"
-        dati_catalogo = self.dati_catalogo(identita, stampe)
+                bilingue = identita in self.italiano and identita in self.inglese
+                if frammento[0] or (not lingua_ocr and not bilingue):
+                    stampe = disponibili
+                    fonte += " (stampa da codice parziale)" if frammento[0] else " (unico set a catalogo)"
+        dati_catalogo = self.dati_catalogo(identita, stampe, lingua_ocr=lingua_ocr)
         codice_set = dati_catalogo["Codice set"]
         codice_letto = evidenza(righe, lambda testo: bool(codice_set) and chiave(testo) == chiave(codice_set))
         if not codice_letto[0]:
@@ -331,38 +357,63 @@ class Riconoscitore:
             "DEF OCR": difesa, "Confidenza DEF OCR": fiducia_difesa,
         }
 
-    def dati_catalogo(self, identita, stampe):
+    def carta_localizzata(self, identita, lingua):
+        if lingua == "IT":
+            return self.italiano.get(identita, self.carte[identita])
+        if lingua == "EN":
+            return self.inglese.get(identita, self.carte[identita])
+        return self.carte[identita]
+
+    def dati_catalogo(self, identita, stampe, *, lingua_ocr=""):
         carta = self.carte[identita]
         codice_set = univoco(stampe, "set_code")
-        lingua = re.search(r"-([A-Z]{2})[A-Z]?[0-9]+$", codice_set)
+        lingua = lingua_ocr or lingua_stampa(codice_set)
         italiano = self.italiano.get(identita, {})
         inglese = self.inglese.get(identita, {})
+        localizzata = self.carta_localizzata(identita, lingua)
+        if not lingua and italiano and inglese:
+            localizzata = {campo: valore for campo, valore in localizzata.items()
+                           if italiano.get(campo) == inglese.get(campo)}
         tipo_rango = carta.get("frameType", "").startswith("xyz")
         immagini = carta.get("card_images") or [{}]
         banlist = carta.get("banlist_info") or {}
         return {
-            "Nome carta": carta["name"], "Codice set": codice_set,
+            "Nome carta": localizzata.get("name", ""), "Codice set": codice_set,
             "Passcode": f"{identita:08d}" if identita < 100_000_000 else "",
-            "Lingua": lingua[1] if lingua else "", "Rarità": univoco(stampe, "set_rarity"),
+            "Lingua": lingua, "Rarità": univoco(stampe, "set_rarity"),
             "Set": univoco(stampe, "set_name"), "Tipo": carta.get("type", ""),
             "Sottotipo": carta.get("humanReadableCardType", ""), "Attributo": carta.get("attribute", ""),
             "Razza": carta.get("race", ""), "Archetipo": carta.get("archetype", ""),
             "Livello / rango / link": carta.get("level", carta.get("linkval", "")),
             "ATK": carta.get("atk", ""), "DEF": carta.get("def", ""), "Scala Pendulum": carta.get("scale", ""),
-            "Frecce Link": ", ".join(carta.get("linkmarkers", [])), "Testo carta": carta.get("desc", ""),
+            "Frecce Link": ", ".join(carta.get("linkmarkers", [])), "Testo carta": localizzata.get("desc", ""),
             "ID YGOPRODeck": identita, "Nome catalogo IT": italiano.get("name", ""),
             "Nome catalogo EN": inglese.get("name") or carta.get("name_en", ""),
             "Testo catalogo IT": italiano.get("desc", ""), "Testo catalogo EN": inglese.get("desc", ""),
             "Frame": carta.get("frameType", ""), "Tipi stampati": ", ".join(carta.get("typeline", [])),
             "Livello": carta.get("level", "") if not tipo_rango and "linkval" not in carta else "",
             "Rango": carta.get("level", "") if tipo_rango else "", "Valore Link": carta.get("linkval", ""),
-            "Testo Pendulum": carta.get("pend_desc", ""), "Testo mostro Pendulum": carta.get("monster_desc", ""),
+            "Testo Pendulum": localizzata.get("pend_desc", ""), "Testo mostro Pendulum": localizzata.get("monster_desc", ""),
             "Codice rarità": univoco(stampe, "set_rarity_code"),
             "Rarità possibili": ", ".join(sorted({s["set_rarity"] for s in stampe if s.get("set_rarity")})),
             "URL YGOPRODeck": carta.get("ygoprodeck_url", ""), "URL immagine catalogo": immagini[0].get("image_url", ""),
             "Banlist TCG (catalogo)": banlist.get("ban_tcg", ""), "Banlist OCG (catalogo)": banlist.get("ban_ocg", ""),
             "Banlist Goat (catalogo)": banlist.get("ban_goat", ""),
         }
+
+    def _lingua_da_testo_esatto(self, identita, righe):
+        # shortcut: ricompone al massimo due righe, usare la geometria se servono più frammenti.
+        lette = {tuple(parole(testo)) for testo, score in righe if score >= .88} - {()}
+        lingue = []
+        for lingua, catalogo in (("IT", self.italiano), ("EN", self.inglese)):
+            carta = catalogo.get(identita, {})
+            for campo in ("desc", "pend_desc", "monster_desc"):
+                testo = tuple(parole(carta.get(campo) or ""))
+                if len(testo) >= 5 and (testo in lette or any(
+                        testo[:taglio] in lette and testo[taglio:] in lette for taglio in range(2, len(testo) - 1))):
+                    lingue.append(lingua)
+                    break
+        return lingue[0] if len(lingue) == 1 else ""
 
     def _descrizione_probabile(self, righe):
         frammenti = {}
@@ -375,30 +426,34 @@ class Riconoscitore:
                 if len(frammento) >= 24:
                     frammenti[frammento] = max(frammenti.get(frammento, 0), confidenza)
         if len(frammenti) < 2:
-            return "", ""
+            return "", "", {}
         ricerca = re.compile("(?:" + "|".join(frammenti) + ")(?= )")
-        migliori = {}
+        migliori, lingue = {}, defaultdict(dict)
         for identita, testi in self.descrizioni.items():
-            for testo in testi:
+            for testo, lingue_catalogo in testi.items():
                 corrispondenze = {m.group() for m in ricerca.finditer(testo)}
                 # shortcut: servono due frammenti distinti e disgiunti, da ricalibrare su foto reali.
                 if len(corrispondenze) >= 2:
                     fiducie = sorted((frammenti[m] for m in corrispondenze), reverse=True)
                     migliori[identita] = max(migliori.get(identita, (0, 0)), (len(fiducie), fiducie[1]))
+                    for lingua in lingue_catalogo:
+                        punteggi = lingue[identita]
+                        punteggi[lingua] = max(punteggi.get(lingua, 0), len(fiducie))
         identita, _ = statistica_ocr((carta, numero) for carta, (numero, _) in migliori.items())
-        return (identita, migliori[identita][1]) if identita != "" else ("", "")
+        lingue_lette = {carta: statistica_ocr(punteggi.items())[0] for carta, punteggi in lingue.items()}
+        return identita, migliori.get(identita, (0, ""))[1], lingue_lette
 
-    def _stampa_probabile(self, carta, righe):
+    def _stampa_probabile(self, stampe, righe):
         osservati = [(codice, confidenza) for testo, confidenza in righe if confidenza >= MINIMO_CODICE_SET
                      for codice in CODICE_GREZZO.findall(re.sub(r"\s*[-–—]\s*", "-", testo.upper()))]
         punteggi = {}
-        for stampa in carta.get("card_sets", []):
+        for stampa in stampe:
             codice = chiave(stampa["set_code"])
             confronti = [(somiglianza_stampa(codice, testo), confidenza) for testo, confidenza in osservati]
             punteggi[codice] = max((simile * confidenza for simile, confidenza in confronti if simile >= .88), default=0)
         migliore, _ = statistica_ocr((codice, score) for codice, score in punteggi.items() if score)
         if migliore:
-            return [stampa for stampa in carta["card_sets"] if chiave(stampa["set_code"]) == migliore]
+            return [stampa for stampa in stampe if chiave(stampa["set_code"]) == migliore]
         return []
 
     def _nome_probabile(self, righe):
