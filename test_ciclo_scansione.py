@@ -174,11 +174,13 @@ class TentativiFotoTest(unittest.TestCase):
         self.collegamento.stato.return_value = ("IDLE", 1)
         self.foglio = Mock()
         self.scatti = dict(zip((40, 60, 80), map(self.foto, ("red", "blue", "green"))))
+        self.scatti[60].info["jpeg_flash"] = self.foto("white").info["jpeg_originale"]
         self.fotografa.side_effect = self.scatti.values()
 
     @staticmethod
     def foto(colore):
         immagine = Image.new("RGB", (100, 80), colore)
+        immagine.paste((50, 50, 50), (30, 25, 70, 55))
         dati = BytesIO()
         immagine.save(dati, "JPEG", quality=100)
         immagine.info["jpeg_originale"] = dati.getvalue()
@@ -196,9 +198,10 @@ class TentativiFotoTest(unittest.TestCase):
                 self.assertEqual(self.collegamento.verifica_collegamento.call_count, 2)
                 lavoro, = lavori_ocr(self.pendente)
                 with ZipFile(lavoro) as archivio:
-                    self.assertEqual(set(archivio.namelist()), {"scansione.json", "40.jpg", "60.jpg", "80.jpg"})
+                    self.assertEqual(archivio.namelist(), ["scansione.json", "40.jpg", "60.jpg", "60-flash.jpg", "80.jpg"])
                     for angolo, immagine in self.scatti.items():
                         self.assertEqual(archivio.read(f"{angolo}.jpg"), immagine.info["jpeg_originale"])
+                    self.assertEqual(archivio.read("60-flash.jpg"), self.scatti[60].info["jpeg_flash"])
                     metadati = json.loads(archivio.read("scansione.json"))
                     self.assertEqual((metadati["id"], metadati["angolo_foto"]), ("000001", 60))
 
@@ -214,6 +217,7 @@ class TentativiFotoTest(unittest.TestCase):
             self.assertTrue(self.scansione())
         self.assertEqual(self.collegamento.invia.call_args_list,
                          [call("BEGIN"), call("RETAKE 60"), call("RETAKE 80"), call("EJECT")])
+        self.assertEqual([c.kwargs["con_flash"] for c in self.fotografa.call_args_list], [False, True, False])
         self.assertEqual([l.name for l in lavori_pronti(self.pendente)], ["000001.zip"])
         self.assertEqual(self.assestamento.call_args_list, [call(self.collegamento, 1.5)] * 2)
         self.vuota.assert_called_once_with(self.scatti[60].crop((25, 20, 75, 60)))
@@ -260,12 +264,11 @@ class TentativiFotoTest(unittest.TestCase):
         for conserva in (False, True):
             with self.subTest(conserva=conserva), patch.object(ciclo, "AREA_60", percorso):
                 self.collegamento.invia.reset_mock()
-                self.fotografa.side_effect = None
-                self.fotografa.return_value = self.scatti[60]
+                self.fotografa.side_effect = iter(self.scatti.values()) if conserva else [self.scatti[60]]
 
                 def seleziona(foto, precedente):
                     self.collegamento.invia.assert_called_with("EJECT")
-                    self.assertIs(foto, self.scatti[60])
+                    self.assertEqual(foto.info["jpeg_originale"], self.scatti[60].info["jpeg_originale"])
                     self.assertIsNone(precedente)
                     self.assertEqual(lavori_pronti(self.pendente), [])
                     return area
@@ -278,12 +281,11 @@ class TentativiFotoTest(unittest.TestCase):
                 self.assertFalse(self.pendente.exists())
         lavoro, = lavori_pronti(self.pendente)
         with ZipFile(lavoro) as archivio:
-            self.assertEqual(set(archivio.namelist()), {"scansione.json", "60.jpg"})
+            self.assertEqual(archivio.namelist(), ["scansione.json", "40.jpg", "60.jpg", "60-flash.jpg", "80.jpg"])
             self.assertEqual(json.loads(archivio.read("scansione.json"))["area_60"], list(area))
 
     def test_anteprima_ruotata_salva_il_ritaglio_nelle_coordinate_del_jpeg(self):
-        self.fotografa.side_effect = None
-        self.fotografa.return_value = self.scatti[60]
+        self.fotografa.side_effect = iter(self.scatti.values())
         seleziona = Mock(return_value=(.125, .125, .625, .75))
         percorso = self.pendente.with_name("area_60.json")
         precedente = (.125, .25, .75, .875)
@@ -298,8 +300,7 @@ class TentativiFotoTest(unittest.TestCase):
         self.assertEqual(ciclo.metadati_lavoro(lavoro)["area_60"], list(area))
 
     def test_rifiuto_del_crop_sblocca_l_ocr_della_prima_carta_gia_scaricata(self):
-        self.fotografa.side_effect = None
-        self.fotografa.return_value = self.scatti[60]
+        self.fotografa.side_effect = iter(self.scatti.values())
         precedente = (.2, .3, .7, .8)
         with self.assertRaisesRegex(OSError, "annullata"):
             ciclo.calibra_crop(self.collegamento, self.sessione, self.foglio, locale=True, ir_active=0,
@@ -311,6 +312,7 @@ class TentativiFotoTest(unittest.TestCase):
 
     def test_recupero_durante_lo_scarico_rifotografa_prima_del_prossimo_begin(self):
         recuperate = tuple(map(self.foto, ("yellow", "white", "black")))
+        recuperate[1].info["jpeg_flash"] = self.foto("black").info["jpeg_originale"]
         for vuota in (False, True):
             with self.subTest(piattaforma_vuota_dopo_recupero=vuota):
                 self.collegamento.reset_mock()
@@ -321,7 +323,7 @@ class TentativiFotoTest(unittest.TestCase):
                                                              None, None, None, "CAPTURE", None, None, "DONE"]
                 sequenza = iter((*self.scatti.values(), *recuperate))
 
-                def fotografa(*_args):
+                def fotografa(*_args, **_kwargs):
                     self.assertEqual(lavori_pronti(self.pendente), [])
                     return next(sequenza)
 
@@ -371,8 +373,9 @@ class TentativiFotoTest(unittest.TestCase):
 
     def test_la_seconda_carta_viene_fotografata_mentre_la_prima_attende_ocr(self):
         secondo_batch = tuple(map(self.foto, ("yellow", "white", "black")))
+        secondo_batch[1].info["jpeg_flash"] = self.foto("black").info["jpeg_originale"]
         scatti = iter((self.scatti[40], *self.scatti.values(), *secondo_batch))
-        def fotografa(*_args):
+        def fotografa(*_args, **_kwargs):
             foto = next(scatti)
             if foto is secondo_batch[-1]:
                 self.assertEqual([l.stem for l in lavori_pronti(self.pendente)], ["000001"])

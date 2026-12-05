@@ -12,6 +12,7 @@ from PIL import Image, ImageOps
 
 from acquisizione.area import area_pixel
 from acquisizione.elaborazione import riconosci_carta
+from acquisizione.fotocamera_android import FOTO_60_FLASH
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from archivio.file_locali import riprova_permesso, scrivi_atomico
 from archivio.foto import MOTIVO_FOTO_RECUPERO, bozza_foto, salva_foto
@@ -49,7 +50,8 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
             for nome in archivio.namelist():
                 if nome.endswith(".jpg"):
                     with Image.open(BytesIO(archivio.read(nome))) as immagine:
-                        fotogrammi[int(nome[:-4])] = ImageOps.exif_transpose(immagine).convert("RGB")
+                        angolo = FOTO_60_FLASH if nome == f"{FOTO_60_FLASH}.jpg" else int(nome[:-4])
+                        fotogrammi[angolo] = ImageOps.exif_transpose(immagine).convert("RGB")
             dati, letture, motivo, retro = riconosci_carta(riconoscitore, fotogrammi, area_60)
             fallback = next((lettura["rotazione"] for lettura in reversed(letture)
                              if lettura["angolo"] == 60 and lettura.get("rotazione") is not None), None)

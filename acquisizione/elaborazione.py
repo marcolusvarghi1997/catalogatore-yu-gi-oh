@@ -1,8 +1,9 @@
-"""Riconosce una carta dai tre scatti già acquisiti."""
+"""Riconosce una carta dagli scatti già acquisiti."""
 
 from catalogo.schema import campi_mancanti, da_verificare
 
 from .area import area_pixel
+from .fotocamera_android import FOTO_60_FLASH
 from .ocr import MINIMO_TITOLO_FOTO, OCRDaVerificare, chiave
 from .orientamento import rotazione_riferimenti, ruota_foto
 from .retro import is_retro_tcg
@@ -11,7 +12,7 @@ from .retro import is_retro_tcg
 def riconosci_carta(riconoscitore, fotogrammi, area_60):
     rotazioni = {angolo: rotazione_riferimenti(foto) for angolo, foto in fotogrammi.items()}
     foto_ocr = {angolo: ruota_foto(foto.crop(area_pixel(area_60, foto.size))
-                                  if angolo == 60 and area_60 is not None else foto, rotazioni[angolo])
+                                  if angolo in (60, FOTO_60_FLASH) and area_60 is not None else foto, rotazioni[angolo])
                 for angolo, foto in fotogrammi.items()}
 
     if any(is_retro_tcg(foto) for foto in foto_ocr.values()):
@@ -26,7 +27,7 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
         else:
             lettura = riconoscitore.leggi_fotogramma(foto, angolo, orientata=True)
             lettura["rotazione"] = (rotazione + (lettura.get("rotazione") or 0)) % 360
-        if angolo == 60 and area_60 is not None:
+        if angolo in (60, FOTO_60_FLASH) and area_60 is not None:
             lettura = dict(lettura, zona="ritaglio fisso")
         letture.append(lettura)
 

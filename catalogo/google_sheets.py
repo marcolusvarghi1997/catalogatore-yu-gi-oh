@@ -191,29 +191,50 @@ class CatalogoGoogle:
 
     def evidenzia_revisioni(self):
         risposta = self.sessione.get(
-            self.base, params={"ranges": SCHEDA, "fields": "sheets(properties(sheetId),conditionalFormats)"},
+            self.base, params={"ranges": SCHEDA, "fields": "sheets(properties(sheetId,gridProperties(rowCount)),conditionalFormats)"},
             timeout=15,
         )
         risposta.raise_for_status()
         scheda = risposta.json()["sheets"][0]
         foglio = scheda["properties"]["sheetId"]
-        condizione = {"type": "CUSTOM_FORMULA",
-                      "values": [{"userEnteredValue": f'=${COLONNA_ESITO_A1}3="{DA_RIGUARDARE}"'}]}
+        righe = scheda["properties"]["gridProperties"]["rowCount"]
         regione = {"sheetId": foglio, "startRowIndex": 2, "endColumnIndex": len(COLONNE)}
-        if any(regola.get("booleanRule", {}).get("condition") == condizione
-               and regola.get("ranges") == [regione] for regola in scheda.get("conditionalFormats", [])):
-            return
-        risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": [
-            {"addConditionalFormatRule": {"index": 0, "rule": {
-                "ranges": [regione], "booleanRule": {"condition": condizione, "format": {
-                    "backgroundColorStyle": {"rgbColor": {"red": 1, "green": 0.94, "blue": 0.55}},
-                }},
-            }}},
-            {"updateCells": {"start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 3},
-                             "rows": [{"values": [{"userEnteredValue": {"formulaValue": STATISTICHE[3]}}]}],
-                             "fields": "userEnteredValue"}},
-        ]})
-        risposta.raise_for_status()
+        nuove, aggiornamenti = [], []
+        for esito, formato in (
+            (DA_RIGUARDARE, {"backgroundColorStyle": {"rgbColor": {"red": 1, "green": 0.94, "blue": 0.55}}}),
+            ("Carta capovolta", {"backgroundColorStyle": {"rgbColor": {"red": 0.90, "green": 0.78, "blue": 0.66}},
+                                 "textFormat": {"foregroundColorStyle": {"rgbColor": {
+                                     "red": 0.22, "green": 0.13, "blue": 0.08,
+                                 }}}}),
+        ):
+            condizione = {"type": "CUSTOM_FORMULA",
+                          "values": [{"userEnteredValue": f'=${COLONNA_ESITO_A1}3="{esito}"'}]}
+            regola = {"ranges": [regione], "booleanRule": {"condition": condizione, "format": formato}}
+            for indice, esistente in enumerate(scheda.get("conditionalFormats", [])):
+                intervalli = esistente.get("ranges", [])
+                if esistente.get("booleanRule", {}).get("condition") != condizione or len(intervalli) != 1:
+                    continue
+                intervallo = intervalli[0]
+                if {"startColumnIndex": 0} | intervallo | {"endRowIndex": righe} != (
+                    regione | {"startColumnIndex": 0, "endRowIndex": righe}
+                ):
+                    continue
+                if intervallo.get("endRowIndex", righe) < righe:
+                    aggiornamenti.append({"updateConditionalFormatRule": {
+                        "index": indice, "sheetId": foglio, "rule": regola,
+                    }})
+                break
+            else:
+                nuove.append({"addConditionalFormatRule": {"index": 0, "rule": regola}})
+                if esito == DA_RIGUARDARE:
+                    nuove.append({"updateCells": {
+                        "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 3},
+                        "rows": [{"values": [{"userEnteredValue": {"formulaValue": STATISTICHE[3]}}]}],
+                        "fields": "userEnteredValue",
+                    }})
+        if aggiornamenti or nuove:
+            risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": aggiornamenti + nuove})
+            risposta.raise_for_status()
 
     def _carica_griglia(self):
         if self.griglia is None:

@@ -65,6 +65,7 @@ class CatalogoSincronizzato:
             if tentativi > 1:
                 return self._sincronizza(pendente, tentativi - 1)
             raise ValueError("Google Sheets è cambiato durante la sincronizzazione. Riprova.")
+        self.google.evidenzia_revisioni()
         totale = len(finali)
         with self.locale.transazione():
             intestazioni_locali, correnti = self.locale.leggi()
@@ -189,7 +190,8 @@ class CatalogoSincronizzato:
                 _, locali = self.locale.leggi()
                 if locali.get(identificativo) != prima:
                     raise ValueError("La scansione è cambiata durante l’allineamento.")
-            self.google.evidenzia_revisioni()
+            else:
+                self.google.evidenzia_revisioni()
             dopo = riga_da_dati({campo: riga[campo] for campo in METADATI_SCANSIONE}
                                | segnaposto_revisione(identificativo) | {ESITO: DA_RIGUARDARE})
             presente = online[identificativo]

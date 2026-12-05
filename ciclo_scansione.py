@@ -8,7 +8,7 @@ from uuid import uuid4
 from zipfile import BadZipFile
 
 from acquisizione.area import AREA_60, area_pixel, leggi_area, ruota_area, salva_area
-from acquisizione.fotocamera_android import fotografa
+from acquisizione.fotocamera_android import FOTO_60_FLASH, fotografa, leggi_jpeg
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from acquisizione.retro import piattaforma_vuota
 from archivio.file_locali import riprova_permesso, scrivi_atomico
@@ -239,7 +239,6 @@ def attendi_assestamento(collegamento, secondi):
 
 
 def acquisisci_fotogrammi(collegamento, sessione, segnala, area_60):
-    angolo_foto = protocollo.ANGOLI_SCATTO[1]
     fotogrammi = {}
     tentativi_falliti = []
 
@@ -255,15 +254,18 @@ def acquisisci_fotogrammi(collegamento, sessione, segnala, area_60):
             collegamento.attendi("RETAKE_READY", protocollo.TEMPO_SERVO + 2)
             attendi_assestamento(collegamento, protocollo.PAUSA_TRA_FOTO)
         sessione.aggiorna(fase=f"fotografia a {angolo}°", angolo=angolo)
-        immagine = fotografa(collegamento.verifica_collegamento, segnala_tentativo)
+        con_flash = angolo == 60
+        immagine = fotografa(collegamento.verifica_collegamento, segnala_tentativo, con_flash=con_flash)
         if tentativi_falliti:
             registra_errore("fotocamera ripresa", "\n".join(tentativi_falliti))
             tentativi_falliti.clear()
-        if angolo == angolo_foto and area_60 is not None:
+        if con_flash and area_60 is not None:
             ritaglio = immagine.crop(area_pixel(area_60, immagine.size))
             if piattaforma_vuota(ritaglio):
                 return {}
         fotogrammi[angolo] = immagine.info["jpeg_originale"]
+        if con_flash:
+            fotogrammi[FOTO_60_FLASH] = immagine.info["jpeg_flash"]
     return fotogrammi
 
 
@@ -305,7 +307,7 @@ def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, are
 
 
 def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona,
-                 conserva, area_precedente, catalogo):
+                 conserva, area_precedente, catalogo, segnala=print):
     inizio = monotonic()
     dati = nuova_carta(sessione, foglio, ir_active, locale)
     scrivi_json(PENDENTE, dati)
@@ -316,12 +318,9 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
     if conserva and catalogo:
         dati["cataloghi"] = [str(Path(percorso).resolve()) for percorso in catalogo]
     while True:
-        collegamento.invia("RETAKE 60")
-        collegamento.attendi("RETAKE_READY", protocollo.TEMPO_SERVO + 2)
-        attendi_assestamento(collegamento, protocollo.PAUSA_TRA_FOTO)
-        foto = fotografa(collegamento.verifica_collegamento)
-        fotogrammi = {60: foto.info["jpeg_originale"]}
         if conserva:
+            fotogrammi = acquisisci_fotogrammi(collegamento, sessione, segnala, None)
+            foto = leggi_jpeg(fotogrammi[60])
             dati.update(angolo_foto=60, area_60=area_precedente, durata=round(monotonic() - inizio, 2),
                         dopo_recupero=FOTO_DOPO_RECUPERO.exists())
             lavoro = salva_lavoro(PENDENTE, dati, fotogrammi)
@@ -329,6 +328,11 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
                 sessione.riserva_id()
                 dati["lavoro_ocr"] = lavoro.name
             scrivi_json(PENDENTE, dati)
+        else:
+            collegamento.invia("RETAKE 60")
+            collegamento.attendi("RETAKE_READY", protocollo.TEMPO_SERVO + 2)
+            attendi_assestamento(collegamento, protocollo.PAUSA_TRA_FOTO)
+            foto = fotografa(collegamento.verifica_collegamento)
         attendi_assestamento(collegamento, protocollo.PAUSA_FOTO)
         if scarica_carta(collegamento, ir_active):
             break
@@ -422,7 +426,7 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
             if seleziona_crop is not None and not arresto_richiesto():
                 area_60 = calibra_crop(collegamento, sessione, foglio, ir_active=ir_active, locale=locale,
                                        seleziona=seleziona_crop, conserva=conserva_calibrazione,
-                                       area_precedente=area_60, catalogo=catalogo)
+                                       area_precedente=area_60, catalogo=catalogo, segnala=segnala)
                 if area_60 is None:
                     sessione.aggiorna(motivo_fine="timeout_carta")
                     return int(once)

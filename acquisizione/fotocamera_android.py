@@ -10,6 +10,7 @@ from PIL import Image, ImageOps
 
 PACCHETTO = "it.catalogatore.fotocamera"
 TENTATIVI = 3
+FOTO_60_FLASH = "60-flash"
 
 
 def _adb(adb, argomenti, timeout, verifica_collegamento):
@@ -35,7 +36,7 @@ def _adb(adb, argomenti, timeout, verifica_collegamento):
                 processo.communicate()
 
 
-def _leggi_jpeg(dati):
+def leggi_jpeg(dati):
     if dati.startswith(b"ERRORE: "):
         raise OSError(dati[8:].decode(errors="replace"))
     with Image.open(BytesIO(dati)) as immagine:
@@ -49,7 +50,17 @@ def _leggi_jpeg(dati):
     return foto
 
 
-def fotografa(verifica_collegamento, segnala=print):
+def _scarica_jpeg(adb, percorso, verifica_collegamento):
+    comando = (f"run-as {PACCHETTO} sh -c '"
+               f"trap \"rm -f {percorso} {percorso}.tmp\" EXIT; "
+               "i=0; while [ \"$i\" -lt 125 ]; do "
+               f"if [ -f {percorso} ]; then cat {percorso}; exit; fi; "
+               "i=$((i + 1)); sleep .12; done; "
+               "printf \"ERRORE: Android non ha restituito la foto. Verifica l’app e il permesso Fotocamera.\"'")
+    return leggi_jpeg(_adb(adb, ["exec-out", comando], 17, verifica_collegamento))
+
+
+def fotografa(verifica_collegamento, segnala=print, *, con_flash=False):
     adb = which("adb")
     if adb is None:
         raise OSError("ADB non trovato. Installa Android Platform Tools e aggiungi adb al PATH.")
@@ -63,19 +74,24 @@ def fotografa(verifica_collegamento, segnala=print):
         id_scatto = uuid4().hex
         percorso = f"cache/{id_scatto}"
         try:
-            stato = _adb(adb, ["shell", "am", "start", "-W", "-n", f"{PACCHETTO}/.Scatto",
-                               "--es", "scatto", id_scatto], 6, verifica_collegamento)
+            argomenti = ["shell", "am", "start", "-W", "-n", f"{PACCHETTO}/.Scatto", "--es", "scatto", id_scatto]
+            if con_flash:
+                argomenti += ["--ez", "flash", "true"]
+            stato = _adb(adb, argomenti, 6, verifica_collegamento)
             if b"Status: ok" not in stato:
                 raise OSError(stato.decode(errors="replace").strip())
-            comando = (f"run-as {PACCHETTO} sh -c '"
-                       f"trap \"rm -f {percorso} {percorso}.tmp\" EXIT; "
-                       "i=0; while [ \"$i\" -lt 125 ]; do "
-                       f"if [ -f {percorso} ]; then cat {percorso}; exit; fi; "
-                       "i=$((i + 1)); sleep .12; done; "
-                       "printf \"ERRORE: Android non ha restituito la foto. Sblocca il telefono e verifica il permesso Fotocamera.\"'")
-            dati = _adb(adb, ["exec-out", comando], 17, verifica_collegamento)
-            return _leggi_jpeg(dati)
+            foto = _scarica_jpeg(adb, percorso, verifica_collegamento)
+            if con_flash:
+                flash = _scarica_jpeg(adb, percorso + ".flash", verifica_collegamento)
+                foto.info["jpeg_flash"] = flash.info["jpeg_originale"]
+            return foto
         except (OSError, ValueError) as errore:
+            if con_flash:
+                try:
+                    _adb(adb, ["shell", "run-as", PACCHETTO, "rm", "-f", percorso + ".flash",
+                               percorso + ".flash.tmp"], 5, verifica_collegamento)
+                except OSError:
+                    pass
             verifica_collegamento()
             if tentativo == TENTATIVI:
                 raise OSError(f"Scatto Android fallito dopo {TENTATIVI} tentativi. {errore}") from errore

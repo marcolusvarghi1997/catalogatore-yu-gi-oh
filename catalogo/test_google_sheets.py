@@ -11,10 +11,11 @@ from .schema import CELLE_VALORE, COLONNE, COLONNE_CON_CARDMARKET, COLONNE_LEGAC
 
 
 class TestScritturaGoogle(TestCase):
-    def test_evidenzia_in_giallo_tutte_le_colonne_e_riusa_la_regola_esistente(self):
+    def test_evidenzia_revisioni_e_capovolte_riusando_le_regole_restituite_da_google(self):
         sessione = Mock()
         google = CatalogoGoogle(sessione, "foglio-fittizio")
-        scheda = {"properties": {"sheetId": 7}}
+        dimensioni = {"rowCount": 1001}
+        scheda = {"properties": {"sheetId": 7, "gridProperties": dimensioni}}
         sessione.get.return_value.json.return_value = {"sheets": [scheda]}
         google.evidenzia_revisioni()
 
@@ -26,9 +27,26 @@ class TestScritturaGoogle(TestCase):
         self.assertGreater(colore["green"], colore["blue"])
         self.assertIn("DA RIGUARDARE", richieste[1]["updateCells"]["rows"][0]["values"][0]["userEnteredValue"]["formulaValue"])
 
-        scheda["conditionalFormats"] = [regola]
+        capovolta = richieste[2]["addConditionalFormatRule"]["rule"]
+        self.assertEqual(capovolta["ranges"], regola["ranges"])
+        self.assertEqual(capovolta["booleanRule"]["condition"]["values"],
+                         [{"userEnteredValue": '=$K3="Carta capovolta"'}])
+        formato = capovolta["booleanRule"]["format"]
+        sfondo = formato["backgroundColorStyle"]["rgbColor"]
+        testo = formato["textFormat"]["foregroundColorStyle"]["rgbColor"]
+        self.assertGreater(sfondo["red"], sfondo["green"])
+        self.assertGreater(sfondo["blue"] - testo["red"], .4)
+
+        scheda["conditionalFormats"] = [regola, capovolta]
+        for regola in scheda["conditionalFormats"]:
+            regola["ranges"] = [regola["ranges"][0] | {"startColumnIndex": 0, "endRowIndex": 1001}]
         google.evidenzia_revisioni()
         sessione.post.assert_called_once()
+
+        dimensioni["rowCount"] = 1101
+        google.evidenzia_revisioni()
+        aggiornamenti = sessione.post.call_args.kwargs["json"]["requests"]
+        self.assertEqual([r["updateConditionalFormatRule"]["index"] for r in aggiornamenti], [0, 1])
 
     def test_scheda_vuota_disponibile_per_inizializzazione(self):
         sessione = Mock()

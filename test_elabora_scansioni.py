@@ -80,6 +80,19 @@ class ElaboraScansioniTest(TestCase):
         self.assertEqual(lavori_ocr(self.pendente), [])
         self.assertFalse(lavoro.with_suffix(".json").exists())
 
+    def test_il_jpeg_flash_arriva_all_ocr_con_lo_stesso_ritaglio_della_foto_normale(self):
+        self.fotogrammi = {40: self.fotogrammi[40], 60: self.fotogrammi[60],
+                          "60-flash": self.fotogrammi[80], 80: self.fotogrammi[80]}
+        lavoro = self.accoda()
+        elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, (.25, .25, .75, .75), None)
+
+        chiamate = self.riconoscitore.leggi_fotogramma.call_args_list
+        self.assertEqual([(c.args[1], c.args[0].size) for c in chiamate],
+                         [(40, (40, 100)), (60, (50, 30)), ("60-flash", (40, 50)), (80, (80, 100))])
+        letture, = self.riconoscitore.riconosci.call_args.args
+        self.assertEqual([lettura["angolo"] for lettura in letture], [40, 60, "60-flash", 80])
+        self.assertEqual(letture[2]["zona"], "ritaglio fisso")
+
     def test_ripresa_di_un_lavoro_precedente_conserva_il_jpeg_e_la_riga_esistenti(self):
         lavoro = self.accoda()
         nome = "BOX01_20261203-220000_PROVA-IT001_000001.jpg"
