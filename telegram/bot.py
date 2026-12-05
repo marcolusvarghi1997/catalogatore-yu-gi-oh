@@ -15,7 +15,7 @@ import re
 from secrets import token_hex
 from shutil import copyfile
 import sys
-from threading import Thread
+from threading import Lock, Thread
 from time import monotonic, sleep, time, time_ns
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -40,7 +40,9 @@ from archivio.stato import (
 from catalogo.correzioni import opzioni_completamento
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
 from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
-from catalogo.schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, campi_mancanti, carta_capovolta
+from catalogo.schema import (
+    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, DA_RIGUARDARE, ESITO, campi_mancanti, carta_capovolta,
+)
 from catalogo.sincronizzazione import FASE_SINCRONIZZAZIONE, CatalogoSincronizzato, esegui_sincronizzazione
 from esp32 import protocollo
 from esp32.windows import diagnostica_esp32, porta_esp32
@@ -55,6 +57,9 @@ CONFIG = DATI / "telegram.json"
 BLOCCO_BOT = DATI / "telegram.lock"
 CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
 CODA_ARCHIVIAZIONI = DATI / "telegram_archiviazioni"
+REGISTRO_CARTE_CHAT = DATI / "telegram_carte_chat"
+BLOCCO_CARTE_CHAT = Lock()
+CICLI_MANUTENZIONE = {"recupera": "RECOVER", "servo": "SERVO_CYCLE", "motore": "DC_PULSE"}
 INTERVALLO_VALORI = 12 * 60 * 60
 INTERVALLO_NUOVE_CARTE = 60
 DURATA_AGGIORNAMENTI_TELEGRAM = 24 * 60 * 60
@@ -200,14 +205,69 @@ def riga_verifica(riga, catalogo):
     return riga, identita
 
 
-def impronta_foto(nome):
-    return blake2s(nome.encode("utf-8"), digest_size=5).hexdigest()
+def impronta_foto(nome, data=""):
+    contenuto = f"{nome}/{data}" if data else nome
+    return blake2s(contenuto.encode("utf-8"), digest_size=5).hexdigest()
 
 
-def riga_foto(identificativo, nome):
+def impronta_carta(riga):
+    nome = riga.get("File foto", "")
+    trovato = NOME_FOTO.fullmatch(nome)
+    return impronta_foto(nome, riga.get("Data e ora", "") if trovato and trovato[2] is None else "")
+
+
+def foto_obsoleta(riga, impronta, data_foto=0):
+    if impronta is not None:
+        return impronta_carta(riga) != impronta
+    data = riga.get("Data e ora")
+    return bool(data_foto and data and data_foto < int(datetime.fromisoformat(data).timestamp()))
+
+
+def tastiera_elimina(tastiera=None, bersaglio=None):
+    dato = f"elimina:{bersaglio}" if bersaglio is not None else "elimina"
+    return {"inline_keyboard": [
+        *(tastiera or {}).get("inline_keyboard", ()),
+        [{"text": "❌", "style": "danger", "callback_data": dato}],
+    ]}
+
+
+def pulsante_presente(messaggio, dato):
+    return any(pulsante.get("callback_data") == dato
+               for riga in messaggio.get("reply_markup", {}).get("inline_keyboard", ()) for pulsante in riga)
+
+
+def registro_carta(chat_id, riga):
+    if riga and re.fullmatch(ID_SCANSIONE, riga["ID scansione"]):
+        return REGISTRO_CARTE_CHAT / f"{chat_id}-{riga['ID scansione']}-{impronta_carta(riga)}.json"
+    return None
+
+
+def memorizza_messaggi(registro, *messaggi):
+    nuovi = {str(voce["message_id"]): voce.get("date", 0) for voce in messaggi
+             if isinstance(voce, dict) and type(voce.get("message_id")) is int}
+    if registro is not None and nuovi:
+        with BLOCCO_CARTE_CHAT:
+            scrivi_json(registro, leggi_json(registro) | nuovi)
+
+
+def pulisci_messaggi_carta(token, chat_id, percorso):
+    pendenti = {}
+    for id_, data in leggi_json(percorso).items():
+        try:
+            elimina_messaggio(token, {"chat_id": chat_id, "message_id": int(id_)}, data)
+        except (OSError, ValueError) as errore:
+            registra_problema("Rimozione dei messaggi della carta in attesa", errore)
+            pendenti[id_] = data
+    if pendenti:
+        scrivi_json(percorso, pendenti)
+    else:
+        percorso.unlink(missing_ok=True)
+
+
+def riga_foto(identificativo, nome=None):
     _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
     riga = dict(zip(COLONNE, righe.get(identificativo, ())))
-    return riga if riga.get("File foto") == nome else {}
+    return riga if nome is None or riga.get("File foto") == nome else {}
 
 
 def foto_recuperata(nome):
@@ -232,7 +292,8 @@ def verifica_foto(identificativo, nome, pagina=0, *, riga=None):
         return riga, {}
 
     opzioni = {}
-    if not carta_capovolta(riga):
+    revisione = riga.get(ESITO) == DA_RIGUARDARE
+    if not carta_capovolta(riga) and not revisione:
         try:
             catalogo = catalogo_foto()
             riga, identita = riga_verifica(riga, catalogo)
@@ -241,7 +302,7 @@ def verifica_foto(identificativo, nome, pagina=0, *, riga=None):
             registra_problema("Opzioni di catalogazione temporaneamente non disponibili", errore)
 
     mancanti = campi_mancanti(riga)
-    impronta = impronta_foto(nome)
+    impronta = impronta_carta(riga)
     ordinate = sorted(opzioni, key=lambda scelta: tuple(opzioni[scelta][campo].casefold() for campo in mancanti))
     inizio = pagina * OPZIONI_PER_PAGINA
     if pagina and inizio >= len(ordinate):
@@ -260,17 +321,22 @@ def verifica_foto(identificativo, nome, pagina=0, *, riga=None):
     tasti.append([{"text": "Compila a mano", "callback_data": f"compila:{identificativo}:{impronta}"}])
     tasti.append([{"text": "📥 Archivia con dato mancante",
                    "callback_data": f"archivia:{identificativo}:-:-:{impronta}"}])
+    if not revisione and not carta_capovolta(riga):
+        tasti.append([{"text": "🟨 Da riguardare",
+                       "callback_data": f"archivia:{identificativo}:rivedi:-:{impronta}"}])
     return riga, {"tastiera": {"inline_keyboard": tasti}}
 
 
 def didascalia_foto(titolo, identificativo, riga, opzioni):
-    trovati = [f"{campo} · {riga[campo]}" for campo in CAMPI_RICONOSCIMENTO if riga.get(campo)]
     mancanti = campi_mancanti(riga)
+    trovati = [f"{campo} · {riga[campo]}" for campo in CAMPI_RICONOSCIMENTO
+               if campo not in mancanti and riga.get(campo)]
     etichette = dict(zip(CAMPI_RICONOSCIMENTO, ("nome", "set", "codice carta")))
     invita = ""
     if opzioni:
         tasti = opzioni["tastiera"]["inline_keyboard"]
-        invita = ("Scegli · " if len(tasti) > 2 else "Manca · ") + ", ".join(etichette[c] for c in mancanti)
+        azioni = 2 if riga.get(ESITO) == DA_RIGUARDARE or carta_capovolta(riga) else 3
+        invita = ("Scegli · " if len(tasti) > azioni else "Manca · ") + ", ".join(etichette[c] for c in mancanti)
     return messaggio(titolo, "\n".join([f"ID scansione · {identificativo}", *trovati]), invita, limite=1024)
 
 
@@ -285,9 +351,8 @@ def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None):
             pass
         file.seek(0)
     metodo, campo = ("sendDocument", "document") if grande else ("sendPhoto", "photo")
-    dati = {"chat_id": chat_id, "caption": didascalia, "parse_mode": "HTML"}
-    if tastiera:
-        dati["reply_markup"] = json.dumps(tastiera, ensure_ascii=False)
+    dati = {"chat_id": chat_id, "caption": didascalia, "parse_mode": "HTML",
+            "reply_markup": json.dumps(tastiera_elimina(tastiera), ensure_ascii=False)}
     return requests.post(
         f"https://api.telegram.org/bot{token}/{metodo}",
         data=dati,
@@ -312,12 +377,16 @@ def invia_foto_carta(token, chat_id, identificativo):
         return messaggio("Foto carta", f"Nessun JPEG trovato per l’ID {identificativo}.")
     riga, opzioni = verifica_foto(identificativo, foto.name)
     titolo = "Carta capovolta" if carta_capovolta(riga) else "Foto carta"
+    if riga.get(ESITO) == DA_RIGUARDARE:
+        titolo = "Carta da riguardare"
     didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)
     with foto.open("rb") as file:
         risposta = invia_anteprima_archiviata(token, chat_id, foto.name, file, didascalia, **opzioni)
     risposta.raise_for_status()
-    if not risposta.json().get("ok"):
+    dati = risposta.json()
+    if not dati.get("ok"):
         raise OSError("Telegram ha rifiutato la foto.")
+    memorizza_messaggi(registro_carta(chat_id, riga), dati.get("result"))
     return None
 
 
@@ -328,7 +397,7 @@ def invia_catalogo_csv(token, chat_id):
         return messaggio("Catalogo CSV", "Il file del catalogo locale non è ancora disponibile.")
     risposta = requests.post(
         f"https://api.telegram.org/bot{token}/sendDocument",
-        data={"chat_id": chat_id},
+        data={"chat_id": chat_id, "reply_markup": json.dumps(tastiera_elimina(), ensure_ascii=False)},
         files={"document": (FILE_CATALOGO.name, contenuto, "text/csv")}, timeout=15,
     )
     risposta.raise_for_status()
@@ -346,14 +415,15 @@ def inoltra_foto(token, chat_id):
         if any(richiesta.with_suffix(suffisso).exists() for suffisso in (".inviata", ".invio_fallito")):
             richiesta.unlink(missing_ok=True)
             continue
-        scatola, esito, identificativo = trovato.groups()
+        scatola, _, identificativo = trovato.groups()
         foto = DATI / "foto" / scatola / nome
         riga, opzioni = verifica_foto(identificativo, nome)
         if not riga:
             continue
-        titolo = {"RETRO": "Carta capovolta", "ND": "Carta da verificare"}.get(esito, "Foto carta")
+        retro = carta_capovolta(riga)
+        titolo = "Carta capovolta" if retro else "Carta da verificare" if campi_mancanti(riga) else "Foto carta"
         if foto_recuperata(nome):
-            titolo = "Carta capovolta dopo lo sblocco IR" if esito == "RETRO" else "Carta dopo lo sblocco IR"
+            titolo = "Carta capovolta dopo lo sblocco IR" if retro else "Carta dopo lo sblocco IR"
         didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)
         try:
             with foto.open("rb") as file:
@@ -377,8 +447,10 @@ def inoltra_foto(token, chat_id):
                 print(f"Foto rifiutata · {nome} (HTTP {risposta.status_code}).", file=sys.stderr)
                 continue
         risposta.raise_for_status()
-        if not risposta.json().get("ok"):
+        dati = risposta.json()
+        if not dati.get("ok"):
             raise OSError("Telegram ha rifiutato la foto.")
+        memorizza_messaggi(registro_carta(chat_id, riga), dati.get("result"))
         richiesta.replace(richiesta.with_suffix(".inviata"))
         return
 
@@ -498,7 +570,7 @@ def stato_corrente(recupero=None):
         foglio = stato.get("foglio", foglio)
     componenti = "\n".join((
         "Componenti", f"ESP32 · {esp32}", f"IR · {ir_stato}",
-        f"Motore DC · {motore({'FEED', 'STEPPER_OVERRUN', 'DC_OVERRUN', 'RECOVERY_FEED'})}",
+        f"Motore DC · {motore({'FEED', 'STEPPER_OVERRUN', 'DC_OVERRUN', 'RECOVERY_FEED', 'MANUAL_DC'})}",
         f"Motore passo-passo · {motore({'FEED', 'STEPPER_OVERRUN', 'RECOVERY_FEED'})}",
         f"Servo piattaforma · {servo}", f"Fotocamera · {fotocamera}", f"Display Turing · {display}",
         f"CSV · {'presente' if FILE_CATALOGO.is_file() else 'assente'}",
@@ -600,46 +672,49 @@ def campi_risposta(testo, riga):
     return campi
 
 
-def completa_foto(identificativo, testo, *, impronta=None):
+def completa_foto(identificativo, testo, *, impronta=None, data_foto=0):
+    completa = False
+
     def da_salvare(riga):
-        if impronta is not None and impronta_foto(riga.get("File foto", "")) != impronta:
+        nonlocal completa
+        if foto_obsoleta(riga, impronta, data_foto):
             raise ValueError("Questa foto non corrisponde più alla scansione nel catalogo.")
-        return campi_risposta(testo, riga)
+        campi = campi_risposta(testo, riga)
+        completa = not campi_mancanti(riga | campi)
+        return campi
 
     try:
         catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
-        campi, online = catalogo.completa(identificativo, da_salvare)
+        catalogo.completa(identificativo, da_salvare)
     except ValueError as errore:
-        return messaggio("Verifica i campi", str(errore))
+        return messaggio("Verifica i campi", str(errore)), False
     except Exception as errore:
         registra_problema("Correzione della carta interrotta", errore)
-        return messaggio("Salvataggio da riprovare", "Rispondi di nuovo alla foto con gli stessi valori.")
-    destinazione = "Salvato nel CSV e in Google Sheets." if online else "Salvato nel CSV. Usa /sincronizza per pubblicarlo."
-    return messaggio("Carta aggiornata", f"ID scansione · {identificativo}",
-                     "\n".join(f"{campo} · {valore}" for campo, valore in campi.items()), destinazione)
+        return messaggio("Salvataggio da riprovare", "Rispondi di nuovo alla foto con gli stessi valori."), False
+    return None, completa
 
 
 def pulsante_della_foto(token, foto, identificativo, dato):
     return (id_foto_risposta({"reply_to_message": foto}, token) == identificativo
-            and any(pulsante.get("callback_data") == dato
-                    for riga in foto.get("reply_markup", {}).get("inline_keyboard", ()) for pulsante in riga))
+            and pulsante_presente(foto, dato))
 
 
 def chiedi_compilazione_foto(token, chat_id, foto, scelta):
     identificativo, _, impronta = scelta.partition(":")
     _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
     riga = dict(zip(COLONNE, righe.get(identificativo, ())))
-    if not compilabile(riga) or impronta_foto(riga.get("File foto", "")) != impronta:
+    if not compilabile(riga) or impronta_carta(riga) != impronta:
         return "Questa foto non ha più campi da compilare."
     campi = ", ".join(campi_mancanti(riga))
-    api_telegram(token, "sendMessage", {
+    inviato = api_telegram(token, "sendMessage", {
         "chat_id": chat_id, "text": messaggio("Compila i dati della carta",
                                              f"ID scansione · {identificativo} / {impronta}",
                                              f"Campi mancanti · {campi}",
                                              "Rispondi a questo messaggio con il valore oppure usa nome:, set: e id: su righe separate."),
         "parse_mode": "HTML", "reply_parameters": {"message_id": foto["message_id"]},
-        "reply_markup": {"force_reply": True},
+        "reply_markup": tastiera_elimina(),
     })
+    memorizza_messaggi(registro_carta(chat_id, riga), foto, inviato)
     return ""
 
 
@@ -651,11 +726,11 @@ def sfoglia_foto(token, chat_id, foto, scelta):
     _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
     riga = dict(zip(COLONNE, righe.get(identificativo, ())))
     nome = riga.get("File foto", "")
-    if not nome or impronta_foto(nome) != impronta:
+    if not nome or impronta_carta(riga) != impronta:
         return "Questa foto non corrisponde più alla scansione nel catalogo."
     _, opzioni = verifica_foto(identificativo, nome, int(pagina), riga=riga)
     api_telegram(token, "editMessageReplyMarkup", {"chat_id": chat_id, "message_id": foto["message_id"],
-                                                  "reply_markup": opzioni.get("tastiera", {"inline_keyboard": []})})
+                                                  "reply_markup": tastiera_elimina(opzioni.get("tastiera"))})
     return ""
 
 
@@ -664,9 +739,10 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
     passcode, _, resto = resto.partition(":")
     codice, _, impronta = resto.partition(":")
     incompleta = passcode == codice == "-"
+    revisione = passcode == "rivedi" and codice == "-"
     if (not pulsante_della_foto(token, foto, identificativo, f"archivia:{scelta}")
             or not re.fullmatch(r"[0-9a-f]{10}", impronta)
-            or (not incompleta and (not re.fullmatch(r"[0-9]{8,10}", passcode)
+            or (not (incompleta or revisione) and (not re.fullmatch(r"[0-9]{8,10}", passcode)
                                    or not (codice == "-" or CODICE_GREZZO.fullmatch(codice))))):
         return "Opzione non disponibile per questa foto."
 
@@ -678,12 +754,12 @@ def archivia_foto_con_pulsante(token, chat_id, foto, scelta):
     riga = dict(zip(COLONNE, righe.get(identificativo, ())))
     nome = riga.get("File foto", "")
     trovato = NOME_FOTO.fullmatch(nome)
-    if not trovato or trovato[3] != identificativo or impronta_foto(nome) != impronta:
+    if not trovato or trovato[3] != identificativo or impronta_carta(riga) != impronta:
         return "Questa foto non corrisponde più alla scansione nel catalogo."
     if carta_capovolta(riga) and not (incompleta and foto_recuperata(nome)):
         return "Carta capovolta già archiviata."
 
-    dati = {"id": identificativo, "nome": nome, "scelta": [passcode, codice],
+    dati = {"id": identificativo, "nome": nome, "impronta": impronta, "scelta": [passcode, codice],
             "messaggio": foto["message_id"], "data": foto.get("date", 0), "fase": "rimuovi"}
     if not iniziale.exists():
         scrivi_json(iniziale, dati)
@@ -719,13 +795,21 @@ def salva_scelta_foto(dati):
         return {campo: opzione[campo] for campo in campi_mancanti(riga) if opzione[campo]}
 
     catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
-    try:
-        catalogo.completa(dati["id"], campi, attesa=10, pubblica=True)
-    except (requests.ConnectionError, requests.Timeout):
-        catalogo.completa(dati["id"], campi, attesa=10, pubblica=True)
+    if dati["scelta"] == ["rivedi", "-"]:
+        catalogo.segna_da_riguardare(dati["id"], dati["nome"])
+    else:
+        try:
+            catalogo.completa(dati["id"], campi, attesa=10, pubblica=True)
+        except (requests.ConnectionError, requests.Timeout):
+            catalogo.completa(dati["id"], campi, attesa=10, pubblica=True)
 
 
 def inoltra_archiviazioni(token, chat_id):
+    for percorso in REGISTRO_CARTE_CHAT.glob(f"{chat_id}-*.pulizia"):
+        try:
+            pulisci_messaggi_carta(token, chat_id, percorso)
+        except (OSError, ValueError) as errore:
+            registra_problema("Coda di pulizia della carta in attesa", errore)
     for percorso in sorted(CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.json")):
         try:
             dati = leggi_json(percorso)
@@ -733,7 +817,8 @@ def inoltra_archiviazioni(token, chat_id):
                 rimuovi_foto_da_archiviare(token, chat_id, percorso, dati)
             identificativo, nome = dati["id"], dati["nome"]
             riga = riga_foto(identificativo, nome)
-            if not riga or (carta_capovolta(riga) and not foto_recuperata(nome)):
+            if (not riga or dati.get("impronta", impronta_carta(riga)) != impronta_carta(riga)
+                    or (carta_capovolta(riga) and not foto_recuperata(nome))):
                 percorso.replace(percorso.with_suffix(".conclusa"))
                 continue
             incompleta = dati["scelta"] == ["-", "-"]
@@ -757,7 +842,7 @@ def inoltra_archiviazioni(token, chat_id):
                 if not dati["rimossa"]:
                     api_telegram(token, "editMessageCaption", dict(
                         destinazione, caption=didascalia, parse_mode="HTML",
-                        reply_markup=opzioni.get("tastiera", {"inline_keyboard": []}),
+                        reply_markup=tastiera_elimina(opzioni.get("tastiera")),
                     ))
                     percorso.unlink()
                     continue
@@ -765,12 +850,15 @@ def inoltra_archiviazioni(token, chat_id):
                 with (DATI / "foto" / trovato[1] / nome).open("rb") as file:
                     risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni)
                 risposta.raise_for_status()
-                if not risposta.json().get("ok"):
+                dati_invio = risposta.json()
+                if not dati_invio.get("ok"):
                     raise OSError("Telegram ha rifiutato la foto da riproporre.")
+                memorizza_messaggi(registro_carta(chat_id, riga), dati_invio.get("result"))
             elif not dati["rimossa"]:
-                titolo = "Carta archiviata con dato mancante" if incompleta else "Carta archiviata"
+                titolo = ("Carta da riguardare" if dati["scelta"] == ["rivedi", "-"] else
+                          "Carta archiviata con dato mancante" if incompleta else "Carta archiviata")
                 api_telegram(token, "editMessageCaption", dict(
-                    destinazione, caption=f"{titolo}\n\nID scansione · {identificativo}", reply_markup={"inline_keyboard": []},
+                    destinazione, caption=f"{titolo}\n\nID scansione · {identificativo}", reply_markup=tastiera_elimina(),
                 ))
             percorso.replace(percorso.with_suffix(".conclusa"))
         except (OSError, ValueError, KeyError) as errore:
@@ -901,7 +989,8 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
         def annuncia(url):
             api_telegram(token, "sendMessage", {
                 "chat_id": chat_id, "text": "Seleziona il ritaglio a 60° per avviare la scansione.",
-                "reply_markup": {"inline_keyboard": [[{"text": "Apri calibrazione", "web_app": {"url": url}}]]},
+                "reply_markup": tastiera_elimina(
+                    {"inline_keyboard": [[{"text": "Apri calibrazione", "web_app": {"url": url}}]]}),
             })
         return seleziona_area(foto, token, chat_id, annuncia, area_precedente=area_precedente,
                               arresto_richiesto=arresto.is_set)
@@ -1068,18 +1157,23 @@ class ControlloScansione:
 
                 sincronizza_catalogo(foto_da_verificare=accoda_foto)
                 esito = "CSV e Google Sheets allineati."
-            elif comando == "recupera":
+            elif comando in CICLI_MANUTENZIONE:
                 from operazioni_scanner import controlla_esp32
 
                 def aggiorna(*stato):
                     self.stato_recupero = monotonic(), *stato
 
                 try:
-                    controlla_esp32(None, recupera=True, telemetria=aggiorna)
+                    controlla_esp32(None, recupera=comando == "recupera",
+                                    ciclo=CICLI_MANUTENZIONE[comando], telemetria=aggiorna)
                 finally:
                     self.stato_recupero = None
-                esito = "Ciclo di recupero terminato. Il sensore IR è libero."
-                if pendente := leggi_json(PENDENTE):
+                esito = {
+                    "recupera": "Piattaforma richiusa. Il sensore IR è libero.",
+                    "servo": "Ciclo del servomotore completato.",
+                    "motore": "Motore DC fermo dopo il ciclo al 60% PWM per 0,5 s.",
+                }[comando]
+                if comando == "recupera" and (pendente := leggi_json(PENDENTE)):
                     esito += f"\nScansione sospesa · {pendente['id']}. Usa /pendente per i dettagli."
             elif comando == "archiviapendente":
                 from operazioni_scanner import archivia_pendente
@@ -1113,7 +1207,7 @@ class ControlloScansione:
                     registra_errore(FASE_SINCRONIZZAZIONE, f"{type(errore).__name__}: {errore}", FILE_ERRORI)
                     return
                 if comando == "recupera" and str(errore) == "IR_BLOCKED":
-                    dettaglio = "IR ancora occupato dopo i tentativi. Usa /recupera per rilanciare il ciclo."
+                    dettaglio = "IR ancora occupato dopo l’apertura e chiusura della piattaforma."
                 elif comando in {"azzerascatola", "azzeracatalogo"} and not isinstance(errore, ValueError):
                     istruzione = f"/{comando} {argomento}" if argomento else f"/{comando}"
                     dettaglio = f"Per riprovare, invia {istruzione} e conferma con il nuovo codice."
@@ -1342,17 +1436,16 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
     diretta = Diretta(token, chat_id)
     richiesta_parametri = None
     richiesta_reset = None
-    manutenzioni = {"aggiornavalori", "sincronizza", "recupera"}
+    manutenzioni = {"aggiornavalori", "sincronizza"} | CICLI_MANUTENZIONE.keys()
     comandi_diretti = manutenzioni | PARAMETRI_COMANDI.keys() | {
         "foto", "catalogocsv", "azzeracatalogo", "puliscichat", "live", "stoplive", "snapshot",
     }
 
-    def invia(testo, *, chiedi_risposta=False, menu=None, modifica=None):
-        payload = {"chat_id": chat_id, "text": testo, "parse_mode": "HTML"}
-        if chiedi_risposta:
-            payload["reply_markup"] = {"force_reply": True}
-        elif menu is not None:
-            payload["reply_markup"] = menu
+    def invia(testo, *, menu=None, modifica=None, risponde_a=None):
+        payload = {"chat_id": chat_id, "text": testo, "parse_mode": "HTML",
+                   "reply_markup": tastiera_elimina(menu, risponde_a)}
+        if risponde_a is not None:
+            payload["reply_parameters"] = {"message_id": risponde_a}
         if modifica is None:
             return api_telegram(token, "sendMessage", payload)
         payload["message_id"] = modifica
@@ -1383,14 +1476,14 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                               esempio)
         else:
             testo = messaggio(f"Parametri /{comando}", errore, PARAMETRI_COMANDI[comando])
-        inviato = invia(testo, chiedi_risposta=True)
+        inviato = invia(testo)
         richiesta_parametri = inviato["message_id"], comando, scatola, monotonic() + 300
 
     def chiedi_carta_calibrazione(scatola, totale):
         nonlocal richiesta_parametri
         testo = messaggio("Prima carta per calibrare il ritaglio", f"Scatola · {scatola}",
                           "Rispondi sì per catalogarla nella scatola oppure no per usarla solo per calibrare.")
-        inviato = invia(testo, chiedi_risposta=True)
+        inviato = invia(testo)
         richiesta_parametri = inviato["message_id"], "salva_calibrazione", (scatola, totale), monotonic() + 300
 
     def chiedi_conferma_azzeramento(scatola=None):
@@ -1487,6 +1580,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 testo = invia_catalogo_csv(token, chat_id)
             elif comando == "puliscichat":
                 testo = pulisci_chat(token, chat_id, ricevuto["message_id"])
+                if testo is None:
+                    return True
                 modifica = None
             elif comando == "azzeracatalogo":
                 testo = chiedi_conferma_azzeramento()
@@ -1529,6 +1624,25 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             return
         azione, _, voce = callback.get("data", "").partition(":")
         id_messaggio = origine["message_id"]
+        if azione == "elimina":
+            if (str(origine.get("from", {}).get("id")) != token.partition(":")[0]
+                    or not pulsante_presente(origine, callback["data"])
+                    or (voce and not re.fullmatch(r"[1-9][0-9]{0,18}", voce))):
+                return
+            risposta = {"callback_query_id": callback["id"]}
+            try:
+                bersaglio = int(voce) if voce else id_messaggio
+                data = origine.get("reply_to_message", {}).get("date", 0) if voce else origine.get("date", 0)
+                if elimina_messaggio(token, {"chat_id": chat_id, "message_id": bersaglio}, data):
+                    if voce:
+                        elimina_messaggio(token, {"chat_id": chat_id, "message_id": id_messaggio}, origine.get("date", 0))
+                else:
+                    risposta["text"] = "Telegram non consente di eliminare questo messaggio ora."
+            except (OSError, ValueError):
+                risposta["text"] = "Cancellazione non riuscita. Riprova tra poco."
+            with suppress(OSError, ValueError):
+                api_telegram(token, "answerCallbackQuery", risposta)
+            return
         if azione in {"archivia", "sfoglia", "compila"}:
             identificativo = voce.partition(":")[0]
             valido = pulsante_della_foto(token, origine, identificativo, callback["data"])
@@ -1551,7 +1665,11 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 registra_problema("Aggiornamento delle opzioni foto interrotto", errore)
                 esito = "Riprova tra poco."
             if esito:
-                invia(messaggio("Verifica carta", f"ID scansione · {identificativo}", esito))
+                riga = riga_foto(identificativo) if valido else {}
+                registro = registro_carta(chat_id, riga)
+                riferimento = f" / {impronta_carta(riga)}" if registro else ""
+                inviato = invia(messaggio("Verifica carta", f"ID scansione · {identificativo}{riferimento}", esito))
+                memorizza_messaggi(registro, origine, inviato)
             return
         try:
             api_telegram(token, "answerCallbackQuery", {"callback_query_id": callback["id"]})
@@ -1593,6 +1711,10 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             except OSError as errore:
                 registra_problema("Cursore Telegram non accessibile, riprovo", errore)
                 sleep(5)
+        for registro in REGISTRO_CARTE_CHAT.glob(f"{chat_id}-*.json"):
+            with suppress(OSError):
+                if time() - registro.stat().st_mtime >= LIMITE_CANCELLAZIONE_TELEGRAM:
+                    registro.unlink()
         print("Bot del catalogatore in ascolto.")
         while True:
             try:
@@ -1605,7 +1727,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                     consegna_archiviazioni.result()
                 lavoro_catalogo = scansione.lavoro_catalogo
                 if (not RESET_IN_CORSO.exists() and (lavoro_catalogo is None or not lavoro_catalogo.is_alive())
-                        and next(CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.json"), None) is not None):
+                        and (next(CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.json"), None) is not None
+                             or next(REGISTRO_CARTE_CHAT.glob(f"{chat_id}-*.pulizia"), None) is not None)):
                     consegna_archiviazioni = archiviazioni.submit(inoltra_archiviazioni, token, chat_id)
             verifica_ocr()
             scansione.verifica_aggiornamento()
@@ -1659,26 +1782,66 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                             pulsante(callback)
                         continue
                     ricevuto = aggiornamento.get("message", {})
-                    richiesta = comando_autorizzato(ricevuto, chat_id)
-                    risposta = identificativo = impronta = None
-                    if not richiesta and ricevuto.get("text", "").strip() and chat_autorizzata(ricevuto, chat_id):
-                        if (richiesta_parametri is not None
-                                and ricevuto.get("reply_to_message", {}).get("message_id") == richiesta_parametri[0]):
-                            risposta = richiesta_parametri
-                        else:
-                            identificativo = id_foto_risposta(ricevuto, token)
-                            if identificativo is None:
-                                identificativo, impronta = dati_risposta_compilazione(ricevuto, token)
-                    if identificativo and diretto_e_recente(ricevuto):
+                    if not chat_autorizzata(ricevuto, chat_id) or type(ricevuto.get("message_id")) is not int:
                         salva_cursore(update=offset, update_salvato_il=int(time()))
-                        invia(completa_foto(identificativo, ricevuto["text"], impronta=impronta))
-                    elif richiesta or risposta:
-                        comando, argomento = richiesta or (risposta[1], ricevuto["text"].strip())
+                        continue
+                    richiesta = comando_autorizzato(ricevuto, chat_id)
+                    testo_ricevuto = ricevuto.get("text", "").strip()
+                    precedente = ricevuto.get("reply_to_message", {})
+                    risposta = None
+                    if (not richiesta and testo_ricevuto and richiesta_parametri is not None
+                            and precedente.get("message_id") == richiesta_parametri[0]):
+                        risposta = richiesta_parametri
+                    id_diretto = id_foto_risposta(ricevuto, token)
+                    identificativo, impronta = ((id_diretto, None) if id_diretto else
+                                                dati_risposta_compilazione(ricevuto, token))
+                    comando, argomento = richiesta or ((risposta[1], testo_ricevuto) if risposta else (None, None))
+                    if comando == "fotocarta" and argomento:
+                        with suppress(ValueError):
+                            identificativo = normalizza_id_scansione(argomento)
+                    riga = riga_foto(identificativo) if identificativo else {}
+                    data_foto = precedente.get("date", 0) if id_diretto else 0
+                    registro = None if foto_obsoleta(riga, impronta, data_foto) else registro_carta(chat_id, riga)
+                    collegato = id_diretto or impronta or (comando == "fotocarta" and risposta)
+                    memorizza_messaggi(registro, ricevuto, precedente if collegato else None)
+
+                    if not comando and identificativo and testo_ricevuto and diretto_e_recente(ricevuto):
+                        salva_cursore(update=offset, update_salvato_il=int(time()))
+                        for lavoro in (consegna_foto, consegna_archiviazioni):
+                            if lavoro is not None:
+                                lavoro.result()
+                        errore, completa = completa_foto(identificativo, testo_ricevuto, impronta=impronta,
+                                                         data_foto=data_foto)
+                        if completa and registro is not None:
+                            pulizia = registro.with_suffix(".pulizia")
+                            registro.replace(pulizia)
+                            nome_foto = riga.get("File foto", "")
+                            if NOME_FOTO.fullmatch(nome_foto):
+                                richiesta_foto = CARTELLA_CODA_FOTO / f"{nome_foto}.da_inviare"
+                                with suppress(FileNotFoundError):
+                                    richiesta_foto.replace(richiesta_foto.with_suffix(".inviata"))
+                            pulisci_messaggi_carta(token, chat_id, pulizia)
+                            continue
+                        if errore:
+                            if registro is not None:
+                                errore += f"\n\nID scansione · {identificativo} / {impronta_carta(riga)}"
+                            inviato = invia(errore, risponde_a=ricevuto["message_id"])
+                            memorizza_messaggi(registro, inviato)
+                            continue
+
+                    pulizia_chat = False
+                    if comando:
                         print(f"Comando Telegram · /{comando}")
                         if comando in comandi_diretti or comando in {"stopscan", "salva_calibrazione"}:
                             # Una risposta persa non deve rieseguire un comando con effetti.
                             salva_cursore(update=offset, update_salvato_il=int(time()))
-                        esegui_comando(comando, argomento, risposta, ricevuto)
+                        pulizia_chat = esegui_comando(comando, argomento, risposta, ricevuto)
+                    if not pulizia_chat:
+                        try:
+                            inviato = invia("↳", risponde_a=ricevuto["message_id"])
+                            memorizza_messaggi(registro, inviato)
+                        except (OSError, ValueError) as errore:
+                            registra_problema("Pulsante di cancellazione non inviato", errore)
                     if cursore.get("update", 0) < offset:
                         salva_cursore(update=offset, update_salvato_il=int(time()))
             except (OSError, ValueError) as errore:

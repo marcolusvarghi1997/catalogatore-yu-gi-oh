@@ -36,7 +36,7 @@ def arresta(collegamento):
         collegamento.attendi("STOPPED", 1)
 
 
-def diagnostica_esp32(nome, polarita, recupera=False, *, segnala=print, telemetria=None):
+def diagnostica_esp32(nome, polarita, *, ciclo=None, segnala=print, telemetria=None):
     nome = porta_esp32(nome)
 
     def aggiorna(stato):
@@ -49,13 +49,15 @@ def diagnostica_esp32(nome, polarita, recupera=False, *, segnala=print, telemetr
         if telemetria:
             aggiorna((stato, ir))
         segnala(f"ESP32 {stato}, IR D0={ir} ({'occupato' if ir == polarita else 'libero'})")
-        if recupera:
+        if ciclo:
+            if collegamento.versione != protocollo.VERSIONE_PROTOCOLLO:
+                raise protocollo.ErroreESP32("Carica il firmware ESP32 con protocollo 6 per usare la manutenzione.")
             if stato != "IDLE":
                 raise protocollo.ErroreESP32(f"ESP32 in stato {stato}. Verifica il ciclo in corso.")
             try:
                 protocollo.configura_esp32(collegamento, polarita)
-                protocollo.recupera_piattaforma(collegamento, polarita)
-                segnala("Piattaforma richiusa e IR libero.")
+                protocollo.ciclo_manutenzione(collegamento, polarita, ciclo)
+                segnala("Ciclo completato.")
             finally:
                 arresta(collegamento)
         return stato, ir

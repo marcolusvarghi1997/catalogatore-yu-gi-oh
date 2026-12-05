@@ -7,7 +7,10 @@ from unittest.mock import Mock, patch
 from .correzioni import CAMPI_OCR, MANUALE
 from .google_sheets import CatalogoGoogle
 from .locale import CatalogoLocale
-from .schema import CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_ORIGINALI, COLONNE_PRECEDENTI, riga_catalogo
+from .schema import (
+    CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_ORIGINALI, COLONNE_PRECEDENTI, DA_RIGUARDARE, ESITO,
+    campi_mancanti, riga_catalogo,
+)
 from .sincronizzazione import CatalogoSincronizzato
 
 
@@ -44,6 +47,43 @@ class TestSincronizzazione(TestCase):
 
         self.google.scrivi_celle.side_effect = scrivi
         return online
+
+    def test_revisione_salva_segnaposto_e_conserva_le_modifiche_manuali_al_foglio(self):
+        nome_foto = f"BOX01_{self.id_scansione}.jpg"
+        self.riga[COLONNE.index("File foto")] = nome_foto
+        self.riga[COLONNE.index("Scatola")] = "BOX01"
+        self.riga[COLONNE.index("ATK")] = "2500"
+        self.locale.scrivi({self.id_scansione: self.riga})
+        online = self.modifica_google(self.riga)
+        self.google.preambolo = 1
+
+        def scrivi(aggiornamenti, *, attesi):
+            self.assertEqual(attesi[self.id_scansione], online)
+            for indice, valore in aggiornamenti[2].items():
+                online[indice - 1] = valore
+            return True
+
+        self.google.scrivi_celle.side_effect = scrivi
+        self.catalogo.segna_da_riguardare(self.id_scansione, nome_foto)
+        self.google.evidenzia_revisioni.assert_called_once_with()
+        segnata = dict(zip(COLONNE, self.locale.leggi()[1][self.id_scansione]))
+        self.assertEqual(segnata[ESITO], DA_RIGUARDARE)
+        self.assertEqual(segnata["File foto"], nome_foto)
+        self.assertEqual(segnata["ATK"], "")
+        self.assertEqual(len(campi_mancanti(segnata)), 3)
+        self.assertTrue(all(self.id_scansione in segnata[campo] for campo in campi_mancanti(segnata)))
+        self.assertEqual(list(segnata.values()), online)
+
+        online[1] = "Carta inserita manualmente"
+        online[COLONNE.index("ATK")] = "3000"
+        self.catalogo.sincronizza()
+        self.assertEqual(self.locale.leggi()[1][self.id_scansione], online)
+        self.assertEqual(online[COLONNE.index(ESITO)], DA_RIGUARDARE)
+        online[2:4] = ["PROVA-EN001", "12345678"]
+        self.catalogo.sincronizza()
+        self.assertEqual(self.locale.leggi()[1][self.id_scansione], online)
+        self.assertEqual(online[COLONNE.index(ESITO)], MANUALE)
+        self.assertEqual(online[COLONNE.index("ATK")], "3000")
 
     def test_importa_campi_aggiunti_a_una_riga_gia_compilata_in_parte(self):
         aggiornata = self.riga.copy()

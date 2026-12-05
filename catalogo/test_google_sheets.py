@@ -11,6 +11,25 @@ from .schema import COLONNE, COLONNE_CON_CARDMARKET, riga_catalogo
 
 
 class TestScritturaGoogle(TestCase):
+    def test_evidenzia_in_giallo_tutte_le_colonne_e_riusa_la_regola_esistente(self):
+        sessione = Mock()
+        google = CatalogoGoogle(sessione, "foglio-fittizio")
+        scheda = {"properties": {"sheetId": 7}}
+        sessione.get.return_value.json.return_value = {"sheets": [scheda]}
+        google.evidenzia_revisioni()
+
+        richieste = sessione.post.call_args.kwargs["json"]["requests"]
+        regola = richieste[0]["addConditionalFormatRule"]["rule"]
+        self.assertEqual(regola["ranges"], [{"sheetId": 7, "startRowIndex": 2, "endColumnIndex": len(COLONNE)}])
+        self.assertEqual(regola["booleanRule"]["condition"]["values"], [{"userEnteredValue": '=$J3="DA RIGUARDARE"'}])
+        colore = regola["booleanRule"]["format"]["backgroundColorStyle"]["rgbColor"]
+        self.assertGreater(colore["green"], colore["blue"])
+        self.assertIn("DA RIGUARDARE", richieste[1]["updateCells"]["rows"][0]["values"][0]["userEnteredValue"]["formulaValue"])
+
+        scheda["conditionalFormats"] = [regola]
+        google.evidenzia_revisioni()
+        sessione.post.assert_called_once()
+
     def test_scheda_vuota_disponibile_per_inizializzazione(self):
         sessione = Mock()
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
@@ -143,7 +162,7 @@ class TestScritturaGoogle(TestCase):
         richieste = sessione.post.call_args.kwargs["json"]["requests"]
         self.assertEqual([next(iter(richiesta)) for richiesta in richieste], ["updateCells", "autoResizeDimensions"])
         formula = richieste[0]["updateCells"]["rows"][0]["values"][3]["userEnteredValue"]["formulaValue"]
-        self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>""))')
+        self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*(J3:J<>"DA RIGUARDARE"))')
 
     def test_completamento_scrive_solo_i_campi_scelti_e_conserva_gli_zeri(self):
         sessione = Mock()

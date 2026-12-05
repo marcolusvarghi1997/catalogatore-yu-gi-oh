@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from archivio.stato import blocco_esclusivo, scrivi_json
 from catalogo.locale import CatalogoLocale
@@ -22,6 +22,23 @@ class RipresaTest(TestCase):
         self.enterContext(patch("archivio.foto.PROGRESSIVO_SCANSIONI", Path(cartella) / "progressivo.json"))
         self.esp32 = self.enterContext(patch.object(operazioni, "diagnostica_esp32",
                                                    return_value=("IDLE", 1 - operazioni.protocollo.IR_ATTIVO)))
+
+    def test_manutenzione_isola_i_comandi_e_verifica_ir_solo_per_il_recupero(self):
+        protocollo = operazioni.protocollo
+        for comando in ("SERVO_CYCLE", "DC_PULSE", "RECOVER"):
+            with self.subTest(comando=comando):
+                collegamento = Mock()
+                with patch.object(protocollo, "conferma_ir_libero") as conferma:
+                    protocollo.ciclo_manutenzione(collegamento, 1, comando)
+                collegamento.invia.assert_called_once_with(comando)
+                self.assertEqual(collegamento.attendi.call_args.args[0], "DONE")
+                if comando == "RECOVER":
+                    conferma.assert_called_once_with(collegamento, 1)
+                else:
+                    conferma.assert_not_called()
+        collegamento = protocollo.Collegamento(Mock())
+        self.assertEqual(collegamento.leggi_stato("STATUS 5 IDLE 1"), ("IDLE", 1))
+        self.assertEqual(collegamento.leggi_stato("STATUS 6 MANUAL_DC 0"), ("MANUAL_DC", 0))
 
     def test_archivia_quando_trova_la_stessa_carta_e_ir_libero(self):
         prima = self.pendente.read_bytes()
@@ -64,7 +81,7 @@ class RipresaTest(TestCase):
     def test_recupero_e_archiviazione_usano_la_polarita_della_scansione(self):
         scrivi_json(self.pendente, {"id": self.id, "ir_active": 1})
         operazioni.controlla_esp32("COM4", recupera=True)
-        self.esp32.assert_called_once_with("COM4", 1, recupera=True, segnala=print, telemetria=None)
+        self.esp32.assert_called_once_with("COM4", 1, ciclo="RECOVER", segnala=print, telemetria=None)
         self.assertTrue(operazioni.FOTO_DOPO_RECUPERO.is_file())
         self.esp32.return_value = ("IDLE", 1)
         with self.assertRaisesRegex(OSError, "Piattaforma occupata"):
@@ -84,7 +101,7 @@ class RipresaTest(TestCase):
 
     def test_recupero_salva_la_polarita_esplicita_su_una_vecchia_sospensione(self):
         operazioni.controlla_esp32("COM4", 1, recupera=True)
-        self.esp32.assert_called_once_with("COM4", 1, recupera=True, segnala=print, telemetria=None)
+        self.esp32.assert_called_once_with("COM4", 1, ciclo="RECOVER", segnala=print, telemetria=None)
         self.assertEqual(json.loads(self.pendente.read_bytes())["ir_active"], 1)
 
     def test_archivio_progressivo_riserva_l_id_anche_se_la_carta_non_e_stata_salvata(self):

@@ -27,6 +27,9 @@ COLONNE_LEGACY = COLONNE_ORIGINALI + (
 )
 CODICE_CARTA = "Codice univoco carta"
 CAMPI_RICONOSCIMENTO = ("Nome carta", "Codice set", CODICE_CARTA)
+ESITO = "Esito riconoscimento"
+DA_RIGUARDARE = "DA RIGUARDARE"
+METADATI_SCANSIONE = ("ID scansione", "Data e ora", "Scatola", "Durata (s)", "File foto")
 COLONNA_CARDMARKET = "Prezzo Cardmarket (€)"
 COLONNE_VALORE = ("Valore carta (€)", COLONNA_CARDMARKET, "Link riferimento valore")
 PRIME_COLONNE = ("ID scansione", "Nome carta", "Codice set", CODICE_CARTA)
@@ -49,11 +52,18 @@ COLONNE_NUMERICHE = {
 NUMERO = re.compile(r"-?\d{1,12}(?:\.\d{1,8})?(?:[eE]-0?[1-8])?")
 
 
+def segnaposto_revisione(identificativo):
+    return dict(zip(CAMPI_RICONOSCIMENTO, (
+        f"DA RIGUARDARE {identificativo}", f"SET-DA-RIGUARDARE-{identificativo}",
+        f"ID-DA-RIGUARDARE-{identificativo}",
+    )))
+
+
 def campi_mancanti(riga):
-    mancanti = [campo for campo in CAMPI_RICONOSCIMENTO[:2] if not riga.get(campo)]
-    if not (riga.get(CODICE_CARTA) or riga.get("Passcode")):
-        mancanti.append(CODICE_CARTA)
-    return mancanti
+    segnaposto = segnaposto_revisione(riga.get("ID scansione")) if riga.get(ESITO) == DA_RIGUARDARE else {}
+    valori = riga.get("Nome carta"), riga.get("Codice set"), riga.get(CODICE_CARTA) or riga.get("Passcode")
+    return [campo for campo, valore in zip(CAMPI_RICONOSCIMENTO, valori)
+            if not valore or valore == segnaposto.get(campo)]
 
 
 def carta_capovolta(riga):

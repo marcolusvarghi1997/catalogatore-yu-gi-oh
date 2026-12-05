@@ -19,7 +19,7 @@ from archivio.stato import (
 from .cardmarket import quotazioni_euro
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, leggi_azzeramento
-from .schema import CELLE_VALORE, COLONNE, COLONNE_VALORE, testo_cella
+from .schema import CELLE_VALORE, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, testo_cella
 from .sincronizzazione import CatalogoSincronizzato, I_EDITABILI, I_FONTE, MANUALE
 from .tcgplayer import TCGPlayer
 from .trading_card_mint import TradingCardMint
@@ -182,7 +182,7 @@ def _edizione(riga):
 
 
 def _valutabile(riga):
-    if not riga[I_CODICE].strip():
+    if riga[COLONNE.index(ESITO)] == DA_RIGUARDARE or not riga[I_CODICE].strip():
         return False
     if riga[I_FONTE] == MANUALE and not riga[I_SET]:
         return False

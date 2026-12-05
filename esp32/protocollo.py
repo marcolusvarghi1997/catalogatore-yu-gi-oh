@@ -2,7 +2,7 @@ from time import monotonic, sleep
 
 import serial
 BAUD = 115200
-VERSIONE_PROTOCOLLO = "5"
+VERSIONE_PROTOCOLLO = "6"
 INTERVALLO_PING = 0.4
 ID_USB = (0x1A86, 0x7523)
 
@@ -57,6 +57,7 @@ class Collegamento:
         self.prossimo_ping = 0.0
         self.prossimo_stato = 0.0
         self.telemetria = telemetria
+        self.versione = None
 
     def invia(self, comando):
         dati = (comando + "\n").encode("ascii")
@@ -78,13 +79,14 @@ class Collegamento:
         campi = riga.split()
         if len(campi) != 4 or campi[0] != "STATUS":
             return None
-        if campi[1] != VERSIONE_PROTOCOLLO:
+        if campi[1] not in {"5", VERSIONE_PROTOCOLLO}:
             raise ErroreESP32(
                 f"Protocollo {campi[1]}. Carica il nuovo catalogatore.ino "
                 f"sull'ESP32 per usare il protocollo {VERSIONE_PROTOCOLLO}."
             )
         if campi[3] not in ("0", "1"):
             raise ErroreESP32("Livello D0 non valido.")
+        self.versione = campi[1]
         return campi[2], int(campi[3])
 
     def stato(self):
@@ -177,8 +179,8 @@ def conferma_ir_libero(collegamento, polarita):
         sleep(0.10)
 
 
-def recupera_piattaforma(collegamento, polarita):
-    collegamento.invia("RECOVER")
-    durata = tempo_massimo_recupero() + 5 * TEMPO_SERVO + 2 * TEMPO_APERTURA
-    collegamento.attendi("RECOVERED", durata + 5)
-    conferma_ir_libero(collegamento, polarita)
+def ciclo_manutenzione(collegamento, polarita, comando):
+    collegamento.invia(comando)
+    collegamento.attendi("DONE", 2 * TEMPO_SERVO + TEMPO_APERTURA + 5)
+    if comando == "RECOVER":
+        conferma_ir_libero(collegamento, polarita)

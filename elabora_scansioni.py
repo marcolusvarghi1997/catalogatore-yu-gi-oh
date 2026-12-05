@@ -4,6 +4,7 @@ from contextlib import suppress
 from datetime import datetime
 from io import BytesIO
 import json
+import re
 from time import monotonic
 from zipfile import ZipFile
 
@@ -63,8 +64,15 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
             esito = {"riga": dati, "codice": codice, "motivo": motivo, "rotazione": fallback,
                      "avvisa": recupero or retro or da_compilare}
             scrivi_json(registro, esito)
-        foto = salva_foto(foto_archivio(archivio.read("60.jpg"), area_60, esito.get("rotazione")), pendente["scatola"],
-                         datetime.fromisoformat(pendente["data"]), esito["codice"], pendente["id"])
+        precedente = None
+        if ripresa:
+            istante = datetime.fromisoformat(pendente["data"])
+            codice = re.sub(r"[^A-Z0-9-]", "", esito["codice"].upper())[:16] or "ND"
+            precedente = esito["riga"].get("File foto") or (
+                f"{pendente['scatola']}_{istante:%Y%m%d-%H%M%S}_{codice}_{pendente['id']}.jpg"
+            )
+        foto = salva_foto(foto_archivio(archivio.read("60.jpg"), area_60, esito.get("rotazione")),
+                         pendente["scatola"], pendente["id"], precedente=precedente)
 
     dati = esito["riga"]
     dati["File foto"] = foto.name

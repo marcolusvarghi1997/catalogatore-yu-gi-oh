@@ -55,6 +55,7 @@ class TestBot(TestCase):
         self.enterContext(patch.multiple(bot, DATI=self.dati, CARTELLA_CODA_FOTO=self.coda,
                                          CODA_FINE_SCANSIONI=self.dati / "fine_scansioni",
                                          CODA_ARCHIVIAZIONI=self.dati / "archiviazioni",
+                                         REGISTRO_CARTE_CHAT=self.dati / "carte_chat",
                                          CURSORE=self.cursore, FILE_ERRORI=self.errori,
                                          RESET_IN_CORSO=self.dati / "azzera_catalogo.json",
                                          FILE_STATO=self.dati / "stato.json", COUNT_FILE=self.dati / "conteggio.txt",
@@ -107,11 +108,82 @@ class TestBot(TestCase):
                     dati = invia.call_args.kwargs["data"]
                     tastiera = json.loads(dati.get("reply_markup", "{}")).get("inline_keyboard", [])
                     self.assertEqual([riga[0]["text"] for riga in tastiera],
-                                     attesi + ["Compila a mano", "📥 Archivia con dato mancante"])
+                                     attesi + ["Compila a mano", "📥 Archivia con dato mancante", "🟨 Da riguardare", "❌"])
                     self.assertIn("Scegli · " if attesi else "Manca · ", dati["caption"])
                     self.assertNotIn("Rispondi", dati["caption"])
                     self.assertTrue(all(len(riga[0]["callback_data"].encode()) <= 64 for riga in tastiera))
                     self.assertTrue((self.coda / f"{foto.name}.inviata").is_file())
+
+    def test_elimina_messaggi_in_entrata_di_ogni_tipo_e_soltanto_dalla_chat_autorizzata(self):
+        chat = {"id": 123, "type": "private"}
+        contenuti = [
+            {"text": "testo"}, {"photo": [{"file_id": "a"}]}, {"document": {"file_id": "b"}},
+            {"sticker": {"file_id": "c"}}, {"voice": {"file_id": "d"}}, {"video": {"file_id": "e"}},
+            {"audio": {"file_id": "f"}}, {"location": {"latitude": 1, "longitude": 2}},
+        ]
+        aggiornamenti = [
+            {"update_id": i, "message": {"chat": chat, "message_id": i, "date": 100, **contenuto}}
+            for i, contenuto in enumerate(contenuti, 1)
+        ]
+        invii, cancellati = {}, []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                if payload["offset"] <= len(contenuti):
+                    return aggiornamenti
+                if payload["offset"] == len(contenuti) + 1:
+                    callback = []
+                    for i, markup in invii.items():
+                        origine = {"chat": chat, "from": {"id": 99, "is_bot": True},
+                                   "message_id": 100 + i, "date": 101, "reply_markup": markup}
+                        callback.append({"update_id": len(contenuti) + i, "callback_query": {
+                            "id": str(i), "from": {"id": 456 if i == 1 else 123},
+                            "data": f"elimina:{i}", "message": origine,
+                        }})
+                    callback.append({"update_id": 50, "callback_query": {
+                        "id": "alterato", "from": {"id": 123}, "data": "elimina:1",
+                        "message": {"chat": chat, "from": {"id": 99, "is_bot": True}, "message_id": 102,
+                                    "reply_markup": invii[2]},
+                    }})
+                    callback.append({"update_id": 51, "callback_query": {
+                        "id": "autonomo", "from": {"id": 123}, "data": "elimina",
+                        "message": {"chat": chat, "from": {"id": 99, "is_bot": True}, "message_id": 400,
+                                    "reply_markup": bot.tastiera_elimina()},
+                    }})
+                    return callback
+                raise KeyboardInterrupt
+            if metodo == "sendMessage":
+                self.assertEqual(payload["text"], "↳")
+                i = payload["reply_parameters"]["message_id"]
+                invii[i] = payload["reply_markup"]
+                self.assertEqual(invii[i], bot.tastiera_elimina(bersaglio=i))
+                return {"message_id": 100 + i, "date": 101}
+            if metodo == "deleteMessage":
+                self.assertEqual(payload["chat_id"], 123)
+                cancellati.append(payload["message_id"])
+
+        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=101):
+            self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
+        self.assertEqual(list(invii), list(range(1, len(contenuti) + 1)))
+        self.assertEqual(cancellati, [id_ for i in range(2, len(contenuti) + 1) for id_ in (i, 100 + i)] + [400])
+
+    def test_pulsante_da_riguardare_usa_la_coda_e_il_catalogo_della_foto(self):
+        locale = self.prepara_pulsanti()
+        jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Nome carta": "Kuriboh"})
+        _, opzioni = bot.verifica_foto("000001", jpeg.name)
+        tastiera = opzioni["tastiera"]
+        dato = tastiera["inline_keyboard"][-1][0]["callback_data"]
+        self.assertIn(":rivedi:", dato)
+        foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
+                "caption": "ID scansione · 000001", "reply_markup": tastiera}
+
+        with patch.object(bot, "CatalogoSincronizzato") as catalogo, \
+                patch.object(bot.CatalogoGoogle, "da_ambiente"), patch.object(bot, "api_telegram") as api:
+            self.assertIsNone(bot.archivia_foto_con_pulsante("99:token-finto", 123, foto, dato.partition(":")[2]))
+            bot.inoltra_archiviazioni("99:token-finto", 123)
+        api.assert_called_once_with("99:token-finto", "deleteMessage", {"chat_id": 123, "message_id": 81})
+        catalogo.return_value.segna_da_riguardare.assert_called_once_with("000001", jpeg.name)
+        self.assertTrue(jpeg.is_file())
 
     def test_vecchia_foto_blue_eyes_corregge_il_passcode_di_una_carta_estranea(self):
         locale = self.prepara_pulsanti()
@@ -150,7 +222,8 @@ class TestBot(TestCase):
                 patch.object(bot.CatalogoGoogle, "da_ambiente") as google:
             _, opzioni = bot.verifica_foto("000001", jpeg.name)
             tastiera = opzioni["tastiera"]
-            avanti = tastiera["inline_keyboard"][-3][0]["callback_data"].partition(":")[2]
+            avanti = next(tasto["callback_data"].partition(":")[2] for riga in tastiera["inline_keyboard"]
+                          for tasto in riga if tasto["text"] == "Avanti ›")
             foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
                     "caption": "ID scansione · 000001", "reply_markup": tastiera}
             self.assertEqual(bot.sfoglia_foto("99:token-finto", 123, foto, avanti), "")
@@ -159,7 +232,7 @@ class TestBot(TestCase):
             self.assertEqual(payload["message_id"], 81)
             tastiera = payload["reply_markup"]
             self.assertEqual([riga[0]["text"] for riga in tastiera["inline_keyboard"][:2]], ["ALT-EN003", "ALT-EN004"])
-            mancante = tastiera["inline_keyboard"][-1][0]["callback_data"].partition(":")[2]
+            mancante = tastiera["inline_keyboard"][-3][0]["callback_data"].partition(":")[2]
             esito = bot.archivia_foto_con_pulsante("99:token-finto", 123, dict(foto, reply_markup=tastiera), mancante)
             bot.inoltra_archiviazioni("99:token-finto", 123)
         self.assertIsNone(esito)
@@ -284,7 +357,7 @@ class TestBot(TestCase):
         jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Codice set": "PRV-EN001"})
         _, opzioni = bot.verifica_foto("000001", jpeg.name)
         tastiera = opzioni["tastiera"]
-        scelta = tastiera["inline_keyboard"][-1][0]["callback_data"].partition(":")[2]
+        scelta = tastiera["inline_keyboard"][-2][0]["callback_data"].partition(":")[2]
         foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
                 "caption": "ID scansione · 000001", "reply_markup": tastiera}
         with patch.object(bot, "elimina_messaggio", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
@@ -315,7 +388,7 @@ class TestBot(TestCase):
                 self.assertIsNone(bot.archivia_foto_con_pulsante("99:token-finto", 123, foto, scelta))
                 bot.inoltra_archiviazioni("99:token-finto", 123)
         self.assertEqual([c.args[1] for c in api.call_args_list], ["editMessageCaption"] * 2)
-        self.assertEqual(api.call_args.args[2]["reply_markup"], tastiera)
+        self.assertEqual(api.call_args.args[2]["reply_markup"], bot.tastiera_elimina(tastiera))
 
     def test_rifiuto_di_una_foto_non_blocca_la_successiva(self):
         locale = self.prepara_pulsanti()
@@ -385,12 +458,12 @@ class TestBot(TestCase):
         from archivio.foto import MOTIVO_FOTO_RECUPERO, salva_foto
 
         archivio = self.dati / "foto"
-        foto = salva_foto(jpeg_di_prova(), "SCT01", datetime(2026, 12, 3), "LOB-EN001", "12", archivio)
+        foto = salva_foto(jpeg_di_prova(), "SCT01", "12", archivio)
         bot.CatalogoLocale(bot.FILE_CATALOGO).registra({"ID scansione": "000012", "File foto": foto.name,
                                                        "Nome carta": "Kuriboh", "Codice set": "LOB-EN001",
                                                        "Passcode": "12345678"})
         bot.accoda_foto(foto.name, MOTIVO_FOTO_RECUPERO)
-        self.assertEqual(foto.name, "SCT01_20261203-000000_LOB-EN001_000012.jpg")
+        self.assertEqual(foto.name, "SCT01_000012.jpg")
         self.assertEqual(bot.foto_scansione("12", archivio), foto)
 
         with patch.object(bot, "invia_foto", return_value=Mock(status_code=200)) as invia:
@@ -421,12 +494,13 @@ class TestBot(TestCase):
                 self.assertIn("dopo lo sblocco IR", invia.call_args.args[-1])
                 tastiera = invia.call_args.kwargs["tastiera"]["inline_keyboard"]
                 self.assertEqual([tasti[0]["text"] for tasti in tastiera],
-                                 ["Compila a mano", "📥 Archivia con dato mancante"])
+                                 ["Compila a mano", "📥 Archivia con dato mancante"]
+                                 + (["🟨 Da riguardare"] if esito == "ND" else []))
                 scelta = tastiera[0][0]["callback_data"].partition(":")[2]
                 with patch.object(bot, "api_telegram") as api:
                     self.assertEqual(bot.chiedi_compilazione_foto(token, chat_id, {"message_id": 81}, scelta), "")
                 payload = api.call_args.args[2]
-                self.assertEqual(payload["reply_markup"], {"force_reply": True})
+                self.assertEqual(payload["reply_markup"], bot.tastiera_elimina())
                 self.assertEqual(payload["reply_parameters"]["message_id"], 81)
                 ricevuto = {"reply_to_message": {"from": {"id": 99, "is_bot": True},
                                                  "text": payload["text"]}}
@@ -435,8 +509,8 @@ class TestBot(TestCase):
                 google = Mock()
                 google.leggi.return_value = bot.COLONNE, locale.leggi()[1]
                 with patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google):
-                    self.assertIn("non corrisponde", bot.completa_foto(identificativo, "set: PRV-EN001", impronta="vecchia"))
-                    self.assertIn("Carta aggiornata", bot.completa_foto(id_risposta, "set: PRV-EN001", impronta=impronta))
+                    self.assertIn("non corrisponde", bot.completa_foto(identificativo, "set: PRV-EN001", impronta="vecchia")[0])
+                    self.assertEqual(bot.completa_foto(id_risposta, "set: PRV-EN001", impronta=impronta), (None, False))
                 self.assertEqual(locale.leggi()[1][identificativo][2], "PRV-EN001")
 
     def test_offset_scaduto_e_avviso_fallito_non_bloccano_il_polling(self):
@@ -446,7 +520,7 @@ class TestBot(TestCase):
         offset_ricevuti = []
 
         def api(_token, metodo, payload, **_kwargs):
-            if metodo == "sendMessage":
+            if metodo == "sendMessage" and payload["text"] != "↳":
                 raise OSError("Invio sospeso")
             if metodo == "getUpdates":
                 offset_ricevuti.append(payload["offset"])
@@ -552,7 +626,7 @@ class TestBot(TestCase):
             self.assertIn("sensore IR è libero", controllo.avvisi.pop())
             controlla.side_effect = bot.protocollo.ErroreESP32("IR_BLOCKED")
             controllo.manutenzione("recupera", None, False)
-        self.assertIn("IR ancora occupato dopo i tentativi", controllo.avvisi.pop())
+        self.assertIn("IR ancora occupato dopo l’apertura", controllo.avvisi.pop())
         self.assertEqual(controlla.call_count, 2)
 
     def test_problemi_temporanei_o_di_chat_lasciano_la_foto_in_coda(self):
@@ -630,7 +704,7 @@ class TestBot(TestCase):
     def test_comandi_scansione_solo_dalla_chat_privata_e_senza_ripetere_avvii(self):
         def aggiornamento(numero, testo, *, chat=123, data=100, **campi):
             return {"update_id": numero, "message": {
-                "chat": {"id": chat, "type": "private"}, "text": testo, "date": data, **campi,
+                "chat": {"id": chat, "type": "private"}, "text": testo, "date": data, "message_id": numero, **campi,
             }}
 
         risposta = {"reply_to_message": {"message_id": 42}}
@@ -661,8 +735,10 @@ class TestBot(TestCase):
                 if not rimasti:
                     raise KeyboardInterrupt
                 return rimasti
+            if payload["text"] == "↳":
+                return None
             risposte.append(payload["text"])
-            if payload.get("reply_markup") == {"force_reply": True}:
+            if "Parametri scansione" in payload["text"] or "Prima carta" in payload["text"]:
                 return {"message_id": 43 if "Prima carta" in payload["text"] else 42}
             if payload["text"] == "Avvio in corso":
                 raise OSError("Risposta Telegram persa")
@@ -707,9 +783,9 @@ class TestBot(TestCase):
                     raise KeyboardInterrupt
                 testo, chat, tipo = richiesta
                 return [{"update_id": payload["offset"], "message": {
-                    "chat": {"id": chat, "type": tipo}, "text": testo,
+                    "chat": {"id": chat, "type": tipo}, "message_id": payload["offset"] + 1, "text": testo,
                 }}]
-            elif metodo == "sendMessage":
+            elif metodo == "sendMessage" and payload["text"] != "↳":
                 self.assertEqual(payload["chat_id"], 123)
                 risposte.append(payload["text"])
 
@@ -724,7 +800,7 @@ class TestBot(TestCase):
 
     def test_sottomenu_naviga_nello_stesso_messaggio_e_usa_la_diretta_esistente(self):
         chat = {"id": 123, "type": "private"}
-        aggiornamenti = [{"update_id": 1, "message": {"chat": chat, "text": "/help"}}]
+        aggiornamenti = [{"update_id": 1, "message": {"chat": chat, "text": "/help", "message_id": 1}}]
         for id_, azione, utente in ((2, "menu:webcam", 123), (3, "esegui:live", 456),
                                     (4, "esegui:live", 123), (5, "esegui:livestatus", 123),
                                     (6, "esegui:stoplive", 123), (7, "menu:", 123)):
@@ -748,17 +824,17 @@ class TestBot(TestCase):
             self.assertEqual(bot.ascolta("token-finto", 123), 0)
         diretta.return_value.avvia.assert_called_once()
         self.assertEqual(diretta.return_value.ferma.call_count, 2)
-        invii = [p for metodo, p in api_chiamate if metodo == "sendMessage"]
+        invii = [p for metodo, p in api_chiamate if metodo == "sendMessage" and p["text"] != "↳"]
         self.assertEqual(len(invii), 1)
         categorie = ["📸 Scansione", "🎥 Webcam", "📊 Statistiche", "🗂️ Archivio", "🛠️ Manutenzione", "⚙️ Impostazioni"]
         nativo, = [p for metodo, p in api_chiamate if metodo == "setMyCommands"]
         self.assertEqual([voce["description"] for voce in nativo["commands"]], categorie)
-        self.assertEqual([riga[0]["text"] for riga in invii[0]["reply_markup"]["inline_keyboard"]], categorie)
+        self.assertEqual([riga[0]["text"] for riga in invii[0]["reply_markup"]["inline_keyboard"]], [*categorie, "❌"])
         modifiche = [p for metodo, p in api_chiamate if metodo == "editMessageText"]
         self.assertEqual([p["message_id"] for p in modifiche], [81] * 5)
         self.assertIn("/snapshot", modifiche[0]["text"])
         self.assertEqual([riga[0]["text"] for riga in modifiche[0]["reply_markup"]["inline_keyboard"]],
-                         ["/live", "/stoplive", "/snapshot", "/livestatus", "← Categorie"])
+                         ["/live", "/stoplive", "/snapshot", "/livestatus", "← Categorie", "❌"])
         self.assertEqual(modifiche[1]["reply_markup"]["inline_keyboard"][0][0]["web_app"],
                          {"url": "https://video.example.com"})
         self.assertIn("Scegli una categoria", modifiche[-1]["text"])
@@ -798,9 +874,9 @@ class TestBot(TestCase):
                 if contenuto is not None:
                     catalogo.write_bytes(contenuto)
                 return [{"update_id": payload["offset"], "message": {
-                    "chat": {"id": chat, "type": tipo}, "text": "/catalogocsv", "date": 100,
+                    "chat": {"id": chat, "type": tipo}, "message_id": payload["offset"] + 1, "text": "/catalogocsv", "date": 100,
                 }}]
-            if metodo == "sendMessage":
+            if metodo == "sendMessage" and payload["text"] != "↳":
                 messaggi.append(payload)
 
         with patch.object(bot, "FILE_CATALOGO", catalogo), patch.object(bot, "time", return_value=100), \
@@ -814,7 +890,8 @@ class TestBot(TestCase):
         self.assertEqual(invio.call_count, 2)
         for chiamata, contenuto in zip(invio.call_args_list, (primo, secondo)):
             self.assertTrue(chiamata.args[0].endswith("/sendDocument"))
-            self.assertEqual(chiamata.kwargs["data"], {"chat_id": 123})
+            self.assertEqual(chiamata.kwargs["data"]["chat_id"], 123)
+            self.assertEqual(json.loads(chiamata.kwargs["data"]["reply_markup"]), bot.tastiera_elimina())
             self.assertEqual(chiamata.kwargs["files"], {"document": (catalogo.name, contenuto, "text/csv")})
 
     def test_pulisci_chat_cancella_solo_i_messaggi_della_chat_privata_autorizzata(self):
@@ -850,7 +927,7 @@ class TestBot(TestCase):
                 self.assertTrue(cancellati.isdisjoint(identificativi))
                 cancellati.update(identificativi)
                 return True
-            elif metodo == "sendMessage":
+            elif metodo == "sendMessage" and payload["text"] != "↳":
                 risposte.append(payload["text"])
 
         with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100):
@@ -872,11 +949,11 @@ class TestBot(TestCase):
                 if not messaggi:
                     raise KeyboardInterrupt
                 testo, id_richiesta = messaggi.pop(0)
-                ricevuto = {"chat": {"id": 123, "type": "private"}, "text": testo, "date": 100}
+                ricevuto = {"chat": {"id": 123, "type": "private"}, "text": testo, "date": 100, "message_id": 7 - len(messaggi)}
                 if id_richiesta is not None:
                     ricevuto["reply_to_message"] = {"message_id": id_richiesta}
                 return [{"update_id": 6 - len(messaggi), "message": ricevuto}]
-            if metodo == "sendMessage":
+            if metodo == "sendMessage" and payload["text"] != "↳":
                 risposte.append(payload)
                 return {"message_id": 30 + len(risposte)}
 
@@ -891,7 +968,7 @@ class TestBot(TestCase):
         self.assertIn("Usa cinque lettere o cifre", risposte[1]["text"])
         self.assertIn("numero intero positivo", risposte[2]["text"])
         for risposta in risposte:
-            self.assertEqual(risposta["reply_markup"], {"force_reply": True})
+            self.assertEqual(risposta["reply_markup"], bot.tastiera_elimina())
         self.assertIn("Scatola · BOX7A", risposte[3]["text"])
         self.assertIn("Prima carta", risposte[3]["text"])
         avvia.assert_called_once_with("BOX7A", None, ("token-finto", 123, True))
@@ -912,11 +989,11 @@ class TestBot(TestCase):
                 if indice == len(comandi):
                     raise KeyboardInterrupt
                 testo, id_risposta = comandi[indice]
-                ricevuto = {"chat": {"id": 123, "type": "private"}, "date": 100, "text": testo}
+                ricevuto = {"chat": {"id": 123, "type": "private"}, "date": 100, "text": testo, "message_id": indice + 1}
                 if id_risposta:
                     ricevuto["reply_to_message"] = {"message_id": id_risposta}
                 return [{"update_id": indice + 1, "message": ricevuto}]
-            if metodo == "sendMessage" and payload.get("reply_markup") == {"force_reply": True}:
+            if metodo == "sendMessage" and any(titolo in payload["text"] for titolo in ("Parametri", "Prima carta")):
                 moduli.append(payload["text"])
                 return {"message_id": 30 + len(moduli)}
 
@@ -969,9 +1046,9 @@ class TestBot(TestCase):
                 if comando is None:
                     raise KeyboardInterrupt
                 return [{"update_id": payload["offset"], "message": {
-                    "chat": {"id": 123, "type": "private"}, "date": 100, **comando,
+                    "chat": {"id": 123, "type": "private"}, "date": 100, "message_id": payload["offset"] + 1, **comando,
                 }}]
-            if metodo == "sendMessage":
+            if metodo == "sendMessage" and payload["text"] != "↳":
                 risposte.append(payload)
                 return {"message_id": 33}
 
@@ -984,7 +1061,7 @@ class TestBot(TestCase):
 
         avvia.assert_called_once_with("azzerascatola", "BOX7A")
         self.assertIn("Scatola · BOX7B", risposte[0]["text"])
-        self.assertEqual(risposte[1]["reply_markup"], {"force_reply": True})
+        self.assertEqual(risposte[1]["reply_markup"], bot.tastiera_elimina())
         for testo in ("Scatola · BOX7A", "Google Sheets", "foto archiviate", "/azzeraconferma a0b1c2"):
             self.assertIn(testo, risposte[2]["text"])
         self.assertIn("Conferma non valida", risposte[3]["text"])
@@ -1040,25 +1117,29 @@ class TestBot(TestCase):
                 if payload["offset"] > len(comandi):
                     raise KeyboardInterrupt
                 return [{"update_id": i, "message": {
-                    "chat": {"id": chat, "type": "private"}, "date": 100, "text": testo,
-                    "reply_to_message": {**originale, "caption": f"Carta da verificare\n\nID scansione · {id_}"},
+                    "chat": {"id": chat, "type": "private"}, "date": 100, "text": testo, "message_id": i,
+                    "reply_to_message": {**originale, "message_id": 41 if id_ == prima else 42, "caption": f"Carta da verificare\n\nID scansione · {id_}"},
                 }} for i, (testo, id_, chat, originale) in enumerate(comandi, 1)]
-            if metodo == "sendMessage":
+            if metodo == "sendMessage" and payload["text"] != "↳":
                 risposte.append(payload["text"])
+                return {"message_id": 50 + len(risposte), "date": 100}
+            if metodo == "deleteMessage":
+                rimossi.add(payload["message_id"])
 
+        rimossi = set()
         with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
                 patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), \
                 patch.multiple(bot, FILE_CATALOGO=locale.percorso, FILE_STATO=stato):
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
 
-        self.assertEqual(len(risposte), 5)
-        self.assertIn("LOB-EN001", risposte[0])
-        self.assertIn("su righe separate", risposte[1])
-        self.assertIn("ciascun campo mancante", risposte[2])
-        self.assertIn("Carta aggiornata", risposte[3])
+        self.assertEqual(len(risposte), 3)
+        self.assertIn("su righe separate", risposte[0])
+        self.assertIn("ciascun campo mancante", risposte[1])
         for dato in ("Nome carta · Mago Nero", "Codice set · LOB-EN005", "Codice univoco carta · 04674609",
                      "ID scansione · 000002", "Scatola · SCT01"):
-            self.assertIn(dato, risposte[4])
+            self.assertIn(dato, risposte[2])
+        self.assertEqual(rimossi, {3, 4, 5, 6, 41, 42, 51, 52})
+        self.assertFalse(list(bot.REGISTRO_CARTE_CHAT.glob("*.pulizia")))
         self.assertEqual(google.completa.call_args_list, [call(2, {3: "LOB-EN001"}),
                                                           call(3, {2: "Mago Nero", 4: "04674609"})])
         self.assertEqual(locale.leggi()[1], online)
@@ -1080,9 +1161,9 @@ class TestBot(TestCase):
             if metodo == "getUpdates":
                 if payload["offset"] > len(comandi):
                     raise KeyboardInterrupt
-                return [{"update_id": numero, "message": {"text": "/foto", **comando}}
+                return [{"update_id": numero, "message": {"text": "/foto", "message_id": numero, **comando}}
                         for numero, comando in enumerate(comandi, 1)]
-            if metodo == "sendMessage":
+            if metodo == "sendMessage" and payload["text"] != "↳":
                 risposte.append(payload["text"])
 
         def post(url, *, data, files, timeout):
@@ -1176,9 +1257,9 @@ class TestBot(TestCase):
                     raise KeyboardInterrupt
                 testo, chat = richiesta
                 return [{"update_id": payload["offset"], "message": {
-                    "chat": {"id": chat, "type": "private"}, "text": testo, "date": 100,
+                    "chat": {"id": chat, "type": "private"}, "text": testo, "date": 100, "message_id": payload["offset"] + 1,
                 }}]
-            if metodo == "sendMessage":
+            if metodo == "sendMessage" and payload["text"] != "↳":
                 risposte.append(payload["text"])
 
         controllo = bot.ControlloScansione()
@@ -1194,12 +1275,10 @@ class TestBot(TestCase):
 
     def test_invio_foto_archiviata_con_id_e_scatola_libera(self):
         from archivio.foto import foto_scansione, salva_foto
-        from datetime import datetime
 
         identificativo = "abc123def456"
         originale = jpeg_di_prova()
-        foto = salva_foto(originale, "boX7a", datetime(2026, 12, 3),
-                          "RETRO", identificativo, self.dati)
+        foto = salva_foto(originale, "boX7a", identificativo, self.dati)
         self.assertEqual(foto.parent.name, "BOX7A")
         self.assertEqual(foto_scansione(identificativo.upper(), self.dati), foto)
         self.assertIsNone(foto_scansione("123456789abc", self.dati))

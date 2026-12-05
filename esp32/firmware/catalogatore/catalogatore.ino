@@ -15,7 +15,9 @@ constexpr uint8_t HALF_STEPS[] = {0b0001, 0b0011, 0b0010, 0b0110,
 constexpr uint32_t WATCHDOG_MS = 2000;
 constexpr uint32_t CLEAR_MS = 1000;
 constexpr uint32_t CLEAR_STABLE_MS = 250;
-constexpr int PROTOCOL_VERSION = 5;
+constexpr int PROTOCOL_VERSION = 6;
+constexpr int MANUAL_DC_DUTY = 600;
+constexpr uint32_t MANUAL_DC_MS = 500;
 constexpr int SECOND_PHOTO_DEG = 60;
 constexpr int FINAL_PHOTO_DEG = 80;
 
@@ -30,16 +32,16 @@ Settings settings{};
 
 enum Phase { IDLE, INITIAL_HOME, DC_START, FEED, STEPPER_OVERRUN, DC_OVERRUN,
              RECOVERY_FEED, RECOVERY_PAUSE, WAIT_CAPTURE, RETAKE_POSITION, WAIT_RETAKE_CAPTURE,
-             EJECT_OPEN, EJECT_HOME, WAIT_CLEAR };
+             EJECT_OPEN, EJECT_HOME, WAIT_CLEAR, MANUAL_DC };
 const char *const PHASE_NAMES[] = {"IDLE", "HOMING", "DC_START", "FEED", "STEPPER_OVERRUN",
                                    "DC_OVERRUN", "RECOVERY_FEED", "RECOVERY_PAUSE", "CAPTURE",
-                                   "RETAKE_POSITION", "RETAKE_CAPTURE", "EJECT_OPEN", "EJECT_HOME", "WAIT_CLEAR"};
+                                   "RETAKE_POSITION", "RETAKE_CAPTURE", "EJECT_OPEN", "EJECT_HOME", "WAIT_CLEAR", "MANUAL_DC"};
 Phase phase = IDLE;
 bool dcPwmReady = false;
 bool dcBoost = false;
 bool servoAttached = false;
 bool homed = false;
-bool manualRecovery = false;
+bool platformOnly = false;
 bool recoveryAfterEject = false;
 bool waitingForClear = false;
 int recoveryAttempt = 0;
@@ -165,9 +167,7 @@ void finishRecovery(uint32_t now) {
         return;
     }
     Serial.println("IR_CLEAR");
-    if (manualRecovery) {
-        startEjection(now);
-    } else if (recoveryAfterEject) {
+    if (recoveryAfterEject) {
         enter(IDLE, now);
         Serial.println("DONE");
     } else {
@@ -182,9 +182,7 @@ void startRecoveryAttempt(uint32_t now) {
 }
 
 void startCycle(uint32_t now) {
-    if (manualRecovery) {
-        startEjection(now);
-    } else if (irBlocked()) {
+    if (irBlocked()) {
         startRecoveryAttempt(now);
     } else {
         enter(DC_START, now);
@@ -294,8 +292,9 @@ void command(const char *line) {
         }
         return;
     }
-    const bool recover = strcmp(line, "RECOVER") == 0;
-    if (recover || strcmp(line, "BEGIN") == 0) {
+    const bool platform = strcmp(line, "RECOVER") == 0 || strcmp(line, "SERVO_CYCLE") == 0;
+    const bool motor = strcmp(line, "DC_PULSE") == 0;
+    if (platform || motor || strcmp(line, "BEGIN") == 0) {
         if (phase != IDLE) {
             Serial.println("ERR STATE");
             return;
@@ -304,12 +303,21 @@ void command(const char *line) {
             Serial.println("ERR CONFIG");
             return;
         }
-        manualRecovery = recover;
+        lastPing = now;
+        if (motor) {
+            digitalWrite(DC_IN1, HIGH);
+            if (setDcDuty(MANUAL_DC_DUTY)) {
+                enter(MANUAL_DC, now);
+            }
+            return;
+        }
+        platformOnly = platform;
         recoveryAfterEject = false;
         waitingForClear = false;
         recoveryAttempt = 0;
-        lastPing = now;
-        if (homed) {
+        if (platformOnly) {
+            startEjection(now);
+        } else if (homed) {
             startCycle(now);
         } else if (setServo(settings.closedDeg)) {
             enter(INITIAL_HOME, now);
@@ -376,6 +384,17 @@ void loop() {
                 detachServo();
                 homed = true;
                 startCycle(now);
+            }
+            break;
+        case MANUAL_DC:
+            if (elapsed >= MANUAL_DC_MS) {
+                stopDc();
+                if (dcPwmReady) {
+                    enter(IDLE, now);
+                    Serial.println("DONE");
+                } else {
+                    fail("DC_PWM");
+                }
             }
             break;
         case DC_START:
@@ -469,23 +488,24 @@ void loop() {
             if (elapsed >= static_cast<uint32_t>(settings.servoMs)) {
                 detachServo();
                 homed = true;
-                waitingForClear = false;
-                enter(WAIT_CLEAR, now);
+                if (platformOnly) {
+                    enter(IDLE, now);
+                    Serial.println("DONE");
+                } else {
+                    waitingForClear = false;
+                    enter(WAIT_CLEAR, now);
+                }
             }
             break;
         case WAIT_CLEAR:
             if (irStableClear(now)) {
                 enter(IDLE, now);
-                Serial.println(manualRecovery ? "RECOVERED" : "DONE");
+                Serial.println("DONE");
                 break;
             }
             if (elapsed >= CLEAR_MS) {
-                if (!manualRecovery || recoveryAttempt == 0) {
-                    recoveryAfterEject = !manualRecovery;
-                    startRecoveryAttempt(now);
-                } else {
-                    fail("IR_BLOCKED");
-                }
+                recoveryAfterEject = true;
+                startRecoveryAttempt(now);
             }
             break;
     }

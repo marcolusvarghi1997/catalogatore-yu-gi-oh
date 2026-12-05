@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Scanner Yu-Gi-Oh! per Windows con ESP32 e fotocamera Android via USB. OCR, completamento automatico del set, correzioni su Telegram e catalogo CSV e Google Sheets.">
+  <meta name="description" content="Scanner Yu-Gi-Oh! per Windows con ESP32 e fotocamera Android via USB. Riconoscimento OCR, manutenzione e revisione carte da Telegram, archivio CSV e Google Sheets.">
   <title>Catalogatore Yu-Gi-Oh!</title>
   <style>
     :root {
@@ -91,7 +91,7 @@
     <section class="introduzione">
       <div>
         <h1>Catalogatore Yu-Gi-Oh!</h1>
-        <p>Scanner per Windows con ESP32 e fotocamera Android via USB. Riconosce nome, codice univoco e stampa, associa la carta a una scatola e aggiorna il catalogo.</p>
+        <p>Scanner per Windows con ESP32 e fotocamera Android via USB. Riconosce nome, codice univoco e stampa. Archivia ogni carta con la sua foto e aggiorna il catalogo CSV e Google Sheets.</p>
         <a class="pulsante" href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#installazione">Guida all’installazione</a>
       </div>
       <ol class="flusso" aria-label="Ciclo di scansione">
@@ -102,7 +102,7 @@
           <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#fotocamera-android-via-usb">Configurazione Android USB</a>
         </li>
         <li><h2>Riconoscimento</h2><p>L’OCR unisce le letture dei tre scatti, raddrizza il fronte e rilegge a 60° con più contrasto se manca un dato.</p></li>
-        <li><h2>Salvataggio</h2><p>Conserva il JPEG a 60° con il ritaglio calibrato. Le scansioni entrano nel CSV mentre il bot aggiorna Google Sheets.</p></li>
+        <li><h2>Salvataggio</h2><p>Conserva il JPEG a 60° con il ritaglio calibrato e il nome <code>BOX7A_000123.jpg</code>, composto da scatola e ID scansione.</p></li>
       </ol>
     </section>
     <section class="dettagli" aria-label="Funzioni del catalogatore">
@@ -112,10 +112,20 @@
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#catalogo-e-acquisizione">Come funziona il riconoscimento</a>
       </div>
       <div>
-        <h2>Controllo da Telegram</h2>
-        <p>Tocca l’opzione corretta sotto la foto per salvare i dati mancanti. Puoi sfogliare le opzioni o usare <strong>Compila a mano</strong>. I pulsanti restano disponibili anche per le foto con dati mancanti inviate dopo lo sblocco del sensore IR.</p>
-        <p>Il bot indica il motivo della fine scansione e l’eventuale coda OCR. Dalla categoria Webcam puoi aprire la diretta USB o chiedere uno snapshot.</p>
+        <h2>Carte da riguardare</h2>
+        <p>Sotto una foto con dati mancanti puoi scegliere la stampa, compilare la carta o toccare <strong>🟨 Da riguardare</strong>. Nel CSV, nome, set e codice carta ricevono segnaposto univoci. Google Sheets evidenzia tutta la riga in giallo.</p>
+        <p>Quando completi una carta in chat, il bot rimuove i messaggi relativi alla scansione. Usa <strong>❌</strong> sotto i messaggi del bot o nella risposta ↳ ai tuoi messaggi per eliminarli singolarmente, entro i limiti di Telegram.</p>
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#comandi-telegram">Comandi del bot</a>
+      </div>
+      <div>
+        <h2>Manutenzione da Telegram</h2>
+        <p><code>/recupera</code> apre e richiude la piattaforma e verifica l’IR. <code>/servo</code> aziona solo il servomotore per un ciclo completo. <code>/motore</code> fa girare il motore DC al 60% PWM per 0,5 secondi. Serve il firmware con protocollo 6.</p>
+        <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh/blob/main/esp32/firmware/catalogatore/catalogatore.ino">Firmware ESP32</a>
+      </div>
+      <div>
+        <h2>Scansioni e contatori</h2>
+        <p><code>/azzeracontatore</code> azzera il conteggio della scatola. Riprendendo la stessa scatola, il totale richiesto conta le nuove carte. Foto e righe precedenti restano disponibili e gli ID continuano dal progressivo globale.</p>
+        <p>Il bot indica il motivo della fine scansione e l’eventuale coda OCR. In Webcam puoi avviare la diretta USB o chiedere uno snapshot.</p>
       </div>
       <div>
         <h2>Log su Windows</h2>

@@ -54,14 +54,15 @@ def polarita_pendente(pendente, predefinita=protocollo.IR_ATTIVO):
     return polarita
 
 
-def controlla_esp32(porta, polarita=None, *, recupera=False, segnala=print, telemetria=None):
+def controlla_esp32(porta, polarita=None, *, recupera=False, ciclo=None, segnala=print, telemetria=None):
     with scanner_esclusivo():
         predefinita = protocollo.IR_ATTIVO if polarita is None else polarita
         pendente = leggi_pendente()
         attiva = polarita_pendente(pendente, predefinita)
         if recupera and polarita is not None and pendente and "ir_active" not in pendente:
             scrivi_json(PENDENTE, dict(pendente, ir_active=attiva))
-        diagnostica_esp32(porta, attiva, recupera=recupera, segnala=segnala, telemetria=telemetria)
+        diagnostica_esp32(porta, attiva, ciclo="RECOVER" if recupera else ciclo,
+                          segnala=segnala, telemetria=telemetria)
         if recupera:
             FOTO_DOPO_RECUPERO.touch()
 

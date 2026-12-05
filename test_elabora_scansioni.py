@@ -70,6 +70,7 @@ class ElaboraScansioniTest(TestCase):
 
         self.assertEqual(angolo, 60)
         foto, = (self.foto / "BOX01").glob("*.jpg")
+        self.assertEqual(foto.name, "BOX01_000001.jpg")
         self.assertEqual(foto.name, dati["File foto"])
         self.assertEqual(foto.read_bytes(), self.fotogrammi[60])
         chiamate = self.riconoscitore.leggi_fotogramma.call_args_list
@@ -78,6 +79,24 @@ class ElaboraScansioniTest(TestCase):
         self.riconoscitore.riconosci.assert_called_once_with([{"angolo": angolo} for angolo in (40, 60, 80)])
         self.assertEqual(lavori_ocr(self.pendente), [])
         self.assertFalse(lavoro.with_suffix(".json").exists())
+
+    def test_ripresa_di_un_lavoro_precedente_conserva_il_jpeg_e_la_riga_esistenti(self):
+        lavoro = self.accoda()
+        nome = "BOX01_20261203-220000_PROVA-IT001_000001.jpg"
+        jpeg = self.foto / "BOX01" / nome
+        jpeg.parent.mkdir(parents=True)
+        jpeg.write_bytes(self.fotogrammi[60])
+        dati = {"ID scansione": "000001", "Scatola": "BOX01", "Codice set": "PROVA-IT001"}
+        self.csv.registra(dati | {"File foto": nome})
+        scrivi_json(lavoro.with_suffix(".json"),
+                    {"riga": dati, "codice": "PROVA-IT001", "avvisa": False, "motivo": ""})
+
+        riga, _ = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, None)
+
+        self.assertEqual(riga["File foto"], nome)
+        self.assertEqual(list(jpeg.parent.glob("*.jpg")), [jpeg])
+        self.riconoscitore.riconosci.assert_not_called()
+        self.assertFalse(lavoro.exists())
 
     def test_il_retro_e_catalogato_subito_con_i_campi_della_carta_vuoti(self):
         lavoro = self.accoda()

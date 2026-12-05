@@ -59,7 +59,7 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | --- | --- |
 | `/startscan` | Riprende il conteggio della scatola. Rispondi per esempio `BOX7A 120` per arrivare a 120 carte complessive o `BOX7A auto` per continuare fino a esaurimento. Puoi anche scrivere `/startscan BOX7A 120`. |
 | `/azzerascatola BOX7A` | Dopo `/azzeraconferma CODICE`, cancella la scatola dal CSV e dalla scheda Carte in Google Sheets. Elimina le sue foto archiviate, i relativi invii in coda e le sospensioni archiviate. Il contatore riparte da zero. |
-| `/azzeracontatore BOX7A` | Fa ripartire da zero il contatore della scatola scelta e conserva le carte catalogate e le foto. |
+| `/azzeracontatore BOX7A` | Azzera il conteggio della scatola. Alla ripresa, `BOX7A 120` richiede 120 nuove carte dopo l’azzeramento. Le righe e le foto precedenti restano archiviate e gli ID continuano dal progressivo globale. |
 | `/stopscan` | Ferma la scansione a fine carta. Il bot avvisa anche quando raggiunge il totale o scade l’attesa. |
 | `/status` | Mostra avanzamento, ESP32, livello IR, comandi ai motori e al servo, fotocamera Android, display e stato dei servizi. A riposo verifica la seriale e acquisisce una foto. |
 | `/riepilogo`, `/ultima`, `/errori` | Mostrano l’esito, i dati dell’ultima carta e gli errori recenti. `/ultima` include nome, codice set, codice univoco della carta, ID scansione e scatola. |
@@ -75,9 +75,14 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/puliscichat` | Cerca i messaggi da cancellare negli ultimi 500 ID della chat privata, incluso il comando. Telegram consente la cancellazione entro 48 ore. |
 | `/sincronizza` | Allinea CSV e Google Sheets e completa eventuali salvataggi interrotti. |
 | `/azzeracatalogo` | Genera un codice valido per 5 minuti da inviare con `/azzeraconferma`. Dopo la conferma, elimina tutte le righe della scheda Carte e del CSV, le foto dello scanner, la coda foto di Telegram e le scansioni sospese già archiviate. Conserva le intestazioni. |
-| `/pendente`, `/recupera`, `/archiviapendente ID` | Consultano la carta sospesa, provano a liberare la piattaforma e archiviano la sospensione. |
+| `/pendente`, `/archiviapendente ID` | Consultano e archiviano una scansione sospesa. |
+| `/recupera` | Apre e richiude la piattaforma e controlla che il sensore IR sia libero. |
+| `/servo` | Fa completare al servomotore un ciclo di apertura e chiusura. |
+| `/motore` | Fa girare il motore DC al 60% PWM per 0,5 secondi, poi lo ferma. |
 
-Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Inserisci i valori rispondendo al messaggio del bot entro cinque minuti.
+Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Usa **Rispondi** sul messaggio del bot e inserisci i valori entro cinque minuti.
+
+Usa **❌** sotto un messaggio del bot per eliminarlo. Per ogni nuovo messaggio che invii, anche foto, file e adesivi, il bot aggiunge una risposta ↳ con **❌**. Quel pulsante elimina il tuo messaggio e la risposta ↳. Telegram permette la cancellazione entro 48 ore e, per i dadi in chat privata, solo dopo 24 ore. [Regole di cancellazione di Telegram](https://core.telegram.org/bots/api#deletemessage)
 
 Per cancellare una scatola, ferma prima la scansione. Se la cancellazione si interrompe, ripeti `/azzerascatola` con lo stesso codice scatola e conferma con il nuovo codice ricevuto.
 
@@ -87,7 +92,7 @@ Il display Turing mostra in bianco le carte scaricate nella scatola e in turches
 
 Al termine dello scarico, Telegram indica l’ora, il motivo, il numero di carte scaricate e l’eventuale coda OCR. Se l’invio fallisce, il bot conserva l’avviso su disco e riprova. Il motivo resta visibile in `/riepilogo`.
 
-Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Telegram segnala l’esito del recupero e invia il JPEG della prima carta dopo lo sblocco. `/recupera` avvia un nuovo ciclo con la piattaforma e, se necessario, fino a 30 tentativi con i motori. `/archiviapendente ID` richiede che l’ESP32 sia a riposo e l’IR libero.
+Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Telegram segnala l’esito e invia il JPEG della prima carta dopo lo sblocco. I tre comandi manuali di **Manutenzione** richiedono lo scanner a riposo e il firmware ESP32 con protocollo 6. `/archiviapendente ID` richiede che il sensore IR sia libero.
 
 ## Webcam USB e diretta Telegram
 
@@ -113,13 +118,13 @@ L’OCR legge nome, codice set e codice univoco a risoluzione nativa in aree sov
 
 Se l’OCR identifica la carta e nei cataloghi caricati c’è un solo codice set, lo compila automaticamente anche senza leggerlo sulla foto. Se ci sono più set, usa il codice letto per distinguerli. Quando il codice resta incerto, la foto da verificare mostra le opzioni compatibili.
 
-La sequenza bianco–arancione–arancione–nero orienta la piattaforma. Se il fronte è inserito a testa in giù, il programma lo raddrizza usando la posizione del titolo, del codice e del testo a piè di carta. In `dati/foto/` viene archiviato solo il JPEG a 60° con il ritaglio configurato. `/fotocarta ID` invia il JPEG archiviato. Il confronto visivo rileva il retro standard TCG e gli scatti a piattaforma vuota.
+La sequenza bianco–arancione–arancione–nero orienta la piattaforma. Se il fronte è inserito a testa in giù, il programma lo raddrizza usando la posizione del titolo, del codice e del testo a piè di carta. In `dati/foto/` il JPEG a 60° viene salvato con il ritaglio configurato e il nome `<nome_scatola>_<ID_Scansione>.jpg`, per esempio `BOX7A_000123.jpg`. `/fotocarta ID` trova anche i JPEG salvati con il nome precedente. Il confronto visivo rileva il retro standard TCG e gli scatti a piattaforma vuota.
 
 Le carte capovolte vengono archiviate subito con nome, set e codice carta vuoti. Telegram mostra la foto come avviso. Se l’invio segue uno sblocco IR, puoi anche compilare la carta a mano.
 
-Sotto ogni foto da verificare trovi tutte le opzioni compatibili con i dati riconosciuti. Usa **Avanti** e **Indietro** per sfogliarle. Appena scegli, il bot rimuove il messaggio e salva in background su Google Sheets e nel CSV. Se il salvataggio fallisce, ripropone la foto con **Carta ancora da aggiornare** e gli stessi pulsanti disponibili. Puoi riprovare ogni volta che ricompare. **📥 Archivia con dato mancante** rimuove il messaggio lasciando la riga com’è. Il JPEG resta accessibile con `/fotocarta ID`. Dopo 48 ore Telegram consente al bot solo di aggiornare la didascalia del messaggio originale.
+Sotto ogni foto da verificare trovi tutte le opzioni compatibili con i dati riconosciuti. Usa **Avanti** e **Indietro** per sfogliarle. Appena scegli, il bot rimuove il messaggio e salva in background su Google Sheets e nel CSV. Se il salvataggio fallisce, ripropone la foto con **Carta ancora da aggiornare** e gli stessi pulsanti disponibili. Puoi riprovare ogni volta che ricompare. **📥 Archivia con dato mancante** rimuove il messaggio lasciando la riga com’è. Con **🟨 Da riguardare**, il bot conserva ID scansione, scatola, data, durata e foto, svuota i dati della carta e inserisce tre segnaposto univoci per nome, set e codice carta. Cerca **DA RIGUARDARE** nel CSV. In Google Sheets l’intera riga è gialla finché non compili nome, set e codice carta. Il JPEG resta accessibile con `/fotocarta ID`.
 
-Tocca **Compila a mano** o rispondi direttamente alla foto in Telegram. Il pulsante è disponibile anche quando l’IR si è sbloccato e il catalogo non propone corrispondenze. Se manca un solo campo, scrivi direttamente il valore. Per più campi, usa `nome:`, `set:` e `id:` su righe separate. Gli errori di sincronizzazione vengono rimossi dalla chat dopo il successivo allineamento riuscito, entro il limite di cancellazione di Telegram. Restano consultabili nel registro locale.
+Tocca **Compila a mano** e usa **Rispondi** sul messaggio con i campi richiesti. Puoi rispondere direttamente anche alla foto. Il pulsante è disponibile anche quando l’IR si è sbloccato e il catalogo non propone corrispondenze. Se manca un solo campo, scrivi direttamente il valore. Per più campi, usa `nome:`, `set:` e `id:` su righe separate. Gli errori di sincronizzazione vengono rimossi dalla chat dopo il successivo allineamento riuscito, entro il limite di cancellazione di Telegram. Restano consultabili nel registro locale.
 
 ```text
 nome: Mago Nero
@@ -127,7 +132,7 @@ set: LOB-EN005
 id: 46986414
 ```
 
-`id` è il codice a otto cifre stampato sulla carta. Il bot aggiunge i valori ai campi vuoti nel CSV e in Google Sheets. Per una carta disponibile solo nel CSV, usa `/sincronizza` per pubblicarla.
+`id` è il codice a otto cifre stampato sulla carta. Il bot aggiunge i valori ai campi mancanti. Una volta completata la scheda, il bot cancella i messaggi legati a quella scansione in chat, entro i limiti di Telegram. Se la riga è disponibile solo nel CSV, la sincronizzazione la pubblica su Google Sheets.
 
 In caso di interruzione, `/pendente` mostra lo stato della carta sospesa e l’eventuale JPEG di recupero in `dati/`.
 
@@ -139,7 +144,7 @@ Se correggi il nome, il codice set o il codice univoco direttamente in Google Sh
 
 - `scanner.py --dispositivi` elenca le porte senza aprirle. L’adattatore ESP32 CH340 `1A86:7523` viene individuato automaticamente se è l’unico rilevato.
 - `scanner.py --stato-esp32`, `scanner.py --prova-foto dati/prova.png` e `scanner.py --verifica-foglio` verificano separatamente seriale, Android USB e accesso Google Sheets.
-- Lo sketch usa il protocollo 5. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
+- Lo sketch usa il protocollo 6. Il protocollo 5 resta compatibile con le scansioni. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
 
 ## Test
 

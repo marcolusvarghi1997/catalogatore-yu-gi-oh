@@ -7,7 +7,7 @@ from urllib.parse import quote
 from archivio.file_locali import DATI
 
 from .schema import (
-    CODICE_CARTA, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, NUMERO,
+    CODICE_CARTA, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, NUMERO,
     leggi_catalogo, riga_catalogo, testo_cella,
     verifica_uguaglianza,
 )
@@ -17,7 +17,7 @@ SCHEDA = "'Carte'"
 ETICHETTA_STATISTICHE = "Scansioni"
 STATISTICHE = (
     ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "Carte riconosciute",
-    '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>""))',
+    f'=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*(J3:J<>"{DA_RIGUARDARE}"))',
     "Valore totale (€)", "=SUM(G3:G)", "Totale Cardmarket (€)", "=SUM(H3:H)",
 )
 FILE_ID_FOGLIO = DATI / "foglio-id.txt"
@@ -152,6 +152,33 @@ class CatalogoGoogle:
         self.preambolo = 1
         self.statistiche_valide = True
         return True
+
+    def evidenzia_revisioni(self):
+        risposta = self.sessione.get(
+            self.base, params={"ranges": SCHEDA, "fields": "sheets(properties(sheetId),conditionalFormats)"},
+            timeout=15,
+        )
+        risposta.raise_for_status()
+        scheda = risposta.json()["sheets"][0]
+        foglio = scheda["properties"]["sheetId"]
+        colonna = colonna_a1(COLONNE.index(ESITO) + 1)
+        condizione = {"type": "CUSTOM_FORMULA",
+                      "values": [{"userEnteredValue": f'=${colonna}3="{DA_RIGUARDARE}"'}]}
+        regione = {"sheetId": foglio, "startRowIndex": 2, "endColumnIndex": len(COLONNE)}
+        if any(regola.get("booleanRule", {}).get("condition") == condizione
+               and regola.get("ranges") == [regione] for regola in scheda.get("conditionalFormats", [])):
+            return
+        risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": [
+            {"addConditionalFormatRule": {"index": 0, "rule": {
+                "ranges": [regione], "booleanRule": {"condition": condizione, "format": {
+                    "backgroundColorStyle": {"rgbColor": {"red": 1, "green": 0.94, "blue": 0.55}},
+                }},
+            }}},
+            {"updateCells": {"start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 3},
+                             "rows": [{"values": [{"userEnteredValue": {"formulaValue": STATISTICHE[3]}}]}],
+                             "fields": "userEnteredValue"}},
+        ]})
+        risposta.raise_for_status()
 
     def _carica_griglia(self):
         if self.griglia is None:

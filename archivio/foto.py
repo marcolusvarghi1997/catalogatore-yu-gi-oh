@@ -12,7 +12,7 @@ CODICE_SCATOLA = r"[A-Z0-9]{5}"
 LIMITE_SCANSIONI = 100_000
 ID_SCANSIONE = r"(?:[0-9]{6}|[0-9a-f]{12})"
 PROGRESSIVO_SCANSIONI = DATI / "progressivo_scansioni.json"
-NOME_FOTO = re.compile(rf"({CODICE_SCATOLA})_[0-9]{{8}}-[0-9]{{6}}_([A-Z0-9-]{{1,16}})_({ID_SCANSIONE})\.jpg")
+NOME_FOTO = re.compile(rf"({CODICE_SCATOLA})_(?:[0-9]{{8}}-[0-9]{{6}}_([A-Z0-9-]{{1,16}})_)?({ID_SCANSIONE})\.jpg")
 CARTELLA_CODA_FOTO = DATI / "telegram_foto"
 MOTIVO_FOTO_RECUPERO = "Prima carta dopo lo sblocco del sensore IR."
 
@@ -92,11 +92,16 @@ def chiedi_scatola():
             print(errore)
 
 
-def salva_foto(jpeg, scatola, istante, codice, id_scansione, cartella=DATI / "foto"):
+def salva_foto(jpeg, scatola, id_scansione, cartella=DATI / "foto", *, precedente=None):
     scatola = valida_scatola(scatola)
     id_scansione = normalizza_id_scansione(id_scansione)
-    codice = re.sub(r"[^A-Z0-9-]", "", (codice or "").upper())[:16] or "ND"
-    nome = f"{scatola}_{istante:%Y%m%d-%H%M%S}_{codice}_{id_scansione}.jpg"
+    nome = f"{scatola}_{id_scansione}.jpg"
+    if precedente:
+        vecchio = NOME_FOTO.fullmatch(precedente)
+        if vecchio and (vecchio[1], vecchio[3]) == (scatola, id_scansione):
+            percorso = cartella / scatola / precedente
+            if percorso.is_file():
+                return percorso
     destinazione = cartella / scatola / nome
     scrivi_atomico(destinazione, lambda file: file.write(jpeg))
     return destinazione

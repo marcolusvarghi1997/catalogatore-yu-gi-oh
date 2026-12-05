@@ -9,12 +9,14 @@ from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, car
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
 from .schema import (
-    CODICE_CARTA, COLONNE, COLONNE_VALORE, riga_da_dati, verifica_uguaglianza,
+    CODICE_CARTA, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, METADATI_SCANSIONE,
+    campi_mancanti, riga_da_dati, segnaposto_revisione, verifica_uguaglianza,
 )
 
 CORREGGIBILI = (*CAMPI_EDITABILI, *CAMPI_DERIVATI, *CAMPI_OCR, *COLONNE_VALORE, "Edizione")
 I_EDITABILI = tuple(COLONNE.index(campo) for campo in CAMPI_EDITABILI)
 I_FONTE = COLONNE.index("Fonte riconoscimento")
+I_ESITO = COLONNE.index(ESITO)
 FASE_SINCRONIZZAZIONE = "sincronizzazione Google Sheets"
 
 
@@ -96,6 +98,15 @@ class CatalogoSincronizzato:
             precedente = da_sincronizzare.get(identificativo)
             if precedente is None:
                 continue
+            if DA_RIGUARDARE in (precedente[I_ESITO], riga_online[I_ESITO]):
+                verifica_uguaglianza(precedente, riga_online,
+                                     ignora=set(COLONNE) - set(METADATI_SCANSIONE))
+                if riga_online[I_ESITO] == DA_RIGUARDARE and not campi_mancanti(dict(zip(COLONNE, riga_online))):
+                    aggiornata = riga_online.copy()
+                    aggiornata[I_ESITO] = aggiornata[I_FONTE] = MANUALE
+                    correzioni[numero] = {I_ESITO + 1: MANUALE, I_FONTE + 1: MANUALE}
+                    unione[identificativo] = aggiornata
+                continue
             cambiata = any(precedente[indice] != riga_online[indice] for indice in I_EDITABILI)
             manuale = riga_online[I_FONTE] == MANUALE
             verifica_uguaglianza(precedente, riga_online, consenti_completamento=True,
@@ -138,6 +149,8 @@ class CatalogoSincronizzato:
                 _, locali = self.locale.leggi()
                 riga = dict(zip(COLONNE, locali[identificativo]))
                 campi = campi_da_aggiungere(riga)
+            if campi and riga[ESITO] == DA_RIGUARDARE and not campi_mancanti(riga | campi):
+                campi = campi | {ESITO: MANUALE, "Fonte riconoscimento": MANUALE}
             if identificativo in online:
                 aggiornamenti = {}
                 for campo, valore in campi.items():
@@ -157,6 +170,37 @@ class CatalogoSincronizzato:
                         correnti[identificativo][COLONNE.index(campo)] = valore
                     self.locale.scrivi(correnti)
         return campi, identificativo in online
+
+    def segna_da_riguardare(self, identificativo, nome):
+        with self.locale.allineamento(attesa=10):
+            _, locali = self.locale.leggi()
+            prima = locali.get(identificativo)
+            riga = dict(zip(COLONNE, prima or ()))
+            if not nome or riga.get("File foto") != nome or not campi_mancanti(riga):
+                raise ValueError("La scansione nel catalogo è cambiata.")
+            if riga[ESITO] == DA_RIGUARDARE:
+                return
+            intestazioni, online = self.google.leggi()
+            if intestazioni != COLONNE or identificativo not in online or not self.google.preambolo:
+                self._sincronizza(None)
+                intestazioni, online = self.google.leggi()
+                _, locali = self.locale.leggi()
+                if locali.get(identificativo) != prima:
+                    raise ValueError("La scansione è cambiata durante l’allineamento.")
+            self.google.evidenzia_revisioni()
+            dopo = riga_da_dati({campo: riga[campo] for campo in METADATI_SCANSIONE}
+                               | segnaposto_revisione(identificativo) | {ESITO: DA_RIGUARDARE})
+            presente = online[identificativo]
+            if presente != dopo:
+                verifica_uguaglianza(prima, presente, ignora=COLONNE_VALORE)
+                numero = list(online).index(identificativo) + 2
+                celle = {i: valore for i, valore in enumerate(dopo, 1) if presente[i - 1] != valore}
+                if not self.google.scrivi_celle({numero: celle}, attesi=online):
+                    raise ValueError("Google Sheets è cambiato durante il salvataggio.")
+            with self.locale.transazione():
+                _, correnti = self.locale.leggi()
+                correnti[identificativo] = dopo
+                self.locale.scrivi(correnti)
 
     def registra(self, dati):
         with self.locale.allineamento():
