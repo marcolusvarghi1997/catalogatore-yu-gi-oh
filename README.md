@@ -75,6 +75,7 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/stopscan` | Ferma la scansione a fine carta. Il bot avvisa anche quando raggiunge il totale o scade l’attesa. |
 | `/status` | Mostra avanzamento, ESP32, livello IR, comandi ai motori e al servo, fotocamera Android, display e stato dei servizi. A riposo verifica la seriale e acquisisce una foto. |
 | `/riepilogo`, `/ultima`, `/errori` | Mostrano l’esito, i dati dell’ultima carta e gli errori recenti. `/ultima` include nome, codice set, codice univoco della carta, ID scansione e scatola. |
+| `/turing` | Mostra le carte scaricate e quelle riconosciute su Google Sheets, nello stesso ordine del display Turing. |
 | `/foto` | Scatta una foto dal telefono Android USB, con i motori fermi. |
 | `/live` | Accende la webcam USB e mostra il pulsante per aprire la diretta nella Mini App. |
 | `/stoplive` | Chiude la diretta e libera la webcam. |
@@ -157,7 +158,7 @@ In caso di interruzione, `/pendente` mostra lo stato della carta sospesa e l’e
 
 Se correggi il nome, il codice set o il codice univoco direttamente in Google Sheets, il bot ricalcola i campi collegati, contrassegna i dati OCR come **Modifica manuale** e riallinea il CSV. Usa **Rarità possibili** per scegliere una variante nella colonna **Rarità**. Il bot controlla il foglio ogni 20 secondi e rinnova le quotazioni ogni 12 ore. Un cambio di rarità aggiorna la ricerca per entrambe le fonti. Usa `/aggiornavalori` per un aggiornamento manuale.
 
-Le colonne sono **Prezzo TCGplayer (€)**, **Prezzo Cardmarket (€)**, **Link TCGplayer**, **Link Cardmarket**. TCGplayer usa il minimo della stampa convertito con il cambio BCE. Cardmarket usa il minimo giornaliero del prodotto abbinato. Quando manca una quotazione o la rarità è ambigua, prezzo e link di quella fonte restano vuoti. I prezzi sono per singola carta e non includono la spedizione. La migrazione conserva le vecchie quotazioni TCGplayer con un link TCGplayer e rimuove i precedenti riferimenti ad altri negozi dalla nuova colonna. [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) · [Cambio BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) · [Listino Cardmarket](https://www.cardmarket.com/en/YuGiOh/Data/Price-Guide)
+Le colonne sono **Prezzo TCGplayer (€)**, **Prezzo Cardmarket (€)**, **Link TCGplayer**, **Link Cardmarket**. I due listini usano il nome inglese e il set della stampa abbinata. TCGplayer usa il minimo della stampa inglese, convertito con il cambio BCE. Cardmarket prova prima le offerte nella lingua della carta e poi le offerte inglesi. Il link include il set completo e la lingua dell’offerta. Quando Cardmarket è irraggiungibile, il prezzo già salvato viene conservato. Per le carte non inglesi, Google Sheets evidenzia in azzurro tenue i prezzi inglesi e quelli la cui lingua non è verificata. I prezzi sono per singola carta e non includono la spedizione. [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) · [Cambio BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) · [Listino Cardmarket](https://www.cardmarket.com/en/YuGiOh/Data/Price-Guide)
 
 ## Diagnostica
 

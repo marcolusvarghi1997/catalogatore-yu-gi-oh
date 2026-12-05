@@ -4,10 +4,52 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock
 
+import requests
+
 from .cardmarket import quotazioni_euro
+from .stampe_prezzi import Stampa, StampaInglese, equivalenti_inglesi
 
 
 class TestCardmarket(TestCase):
+    def test_prezzi_e_link_filtrati_della_stessa_stampa_inglese(self):
+        dati = Path(self.enterContext(TemporaryDirectory()))
+        inglese = {"id": 12527118, "name": "Cassimolar", "card_sets": [
+            {"set_code": "PHHY-EN093", "set_name": "Photon Hypernova", "set_rarity": "Common"}]}
+        italiano = {"id": 12527118, "name": "Cassimolare", "name_en": "Cassimolar", "card_sets": [
+            {"set_code": "PHHY-IT093", "set_name": "Ipernova Fotonica", "set_name_en": "Photon Hypernova"}]}
+        prodotti = {"products": [{"idExpansion": 1, "idProduct": 695357, "name": "Cassimolar"}]}
+        (dati / "products_singles_3.json").write_text(json.dumps(prodotti), encoding="utf-8")
+        it = Stampa("PHHY-IT093", "Ipernova Fotonica", "Common", "IT")
+        en = Stampa("PHHY-EN093", "Photon Hypernova", "Common", "EN")
+        stampe = equivalenti_inglesi([it, en], [inglese], [italiano])
+        self.assertEqual(stampe, dict.fromkeys((it, en), StampaInglese("PHHY-EN093", "Photon Hypernova", "Cassimolar")))
+        base = "https://www.cardmarket.com/en/YuGiOh/Products/Singles/Photon-Hypernova/Cassimolar"
+        link_it, link_en = f"{base}?language=5", f"{base}?language=1"
+        offerte = """<div class="article-row"><i class="icon" title="Italian"></i>
+            <div class="price-container"><span>1,27 €</span></div></div>
+            <div class="article-row"><i class="icon" aria-label="English"></i>
+            <div class="price-container"><span>0,15 €</span></div></div>
+            <aside>0,01 €</aside>"""
+        sessione = Mock()
+        sessione.get.side_effect = lambda url, **_: Mock(url=url, text=offerte)
+        self.assertEqual(quotazioni_euro(sessione, [it, en], cache=dati, inglesi=[inglese], equivalenti=stampe),
+                         {it: ("1.27", link_it), en: ("0.15", link_en)})
+        self.assertEqual([chiamata.args[0] for chiamata in sessione.get.call_args_list], [link_it, link_en])
+
+        sessione.reset_mock()
+        sessione.get.side_effect = lambda url, **_: Mock(url=url, text=offerte if url == link_en else "")
+        self.assertEqual(quotazioni_euro(sessione, [it, en], cache=dati, inglesi=[inglese], equivalenti=stampe),
+                         {it: ("0.15", link_en), en: ("0.15", link_en)})
+        self.assertEqual([chiamata.args[0] for chiamata in sessione.get.call_args_list], [link_it, link_en])
+
+        sessione.reset_mock()
+        blocco = requests.Response()
+        blocco.status_code = 403
+        sessione.get.side_effect = requests.HTTPError(response=blocco)
+        self.assertEqual(quotazioni_euro(sessione, [it, en], cache=dati, inglesi=[inglese], equivalenti=stampe),
+                         {it: (None, link_it), en: (None, link_en)})
+        sessione.get.assert_called_once()
+
     def test_minimo_in_euro_del_set_corretto_e_riuso_dei_feed(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         catalogo = dati / "cardinfo.json"
@@ -51,7 +93,7 @@ class TestCardmarket(TestCase):
         solo_prodotto = {**prodotti, "products": [p for p in prodotti["products"] if p["idProduct"] != 102]}
         (dati / "products_singles_3.json").write_text(json.dumps(solo_prodotto), encoding="utf-8")
         self.assertEqual(quotazioni_euro(sessione, con_rarita, catalogo=catalogo, cache=dati),
-                         dict(zip(con_rarita, (("1.1", "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=101"),
+                         dict(zip(con_rarita, (("1.1", "https://www.cardmarket.com/en/YuGiOh/Products/Singles/Set-Uno/Drago"),
                                                ("", "")))))
 
         prodotti["products"].append({"idExpansion": 2, "idProduct": 202, "name": "Mago"})

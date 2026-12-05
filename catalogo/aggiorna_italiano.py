@@ -73,10 +73,10 @@ def integra_stampe(inglesi, italiane, carte_ygojson, set_ygojson):
                                          desc=testo_it.get("effect", ""), card_sets=[])
                 rarita = stampa.get("rarity", "")
                 nome_rarita, sigla = RARITA.get(rarita, (rarita.replace("-", " ").title(), ""))
-                stampe[id_].add((codice, nome_set, nome_rarita, f"({sigla})" if sigla else ""))
+                stampe[id_].add((codice, nome_set, nomi.get("en", ""), nome_rarita, f"({sigla})" if sigla else ""))
 
     for id_, riferimenti in stampe.items():
-        italiano[id_]["card_sets"] = [dict(zip(("set_code", "set_name", "set_rarity", "set_rarity_code"), stampa))
+        italiano[id_]["card_sets"] = [dict(zip(("set_code", "set_name", "set_name_en", "set_rarity", "set_rarity_code"), stampa))
                                      for stampa in sorted(riferimenti)]
     return list(italiano.values()), len({stampa[0] for riferimenti in stampe.values() for stampa in riferimenti})
 

@@ -43,23 +43,24 @@ class TCGPlayer:
             self.dati[percorso] = locale["results"]
         return self.dati[percorso]
 
-    def offerte_usd(self, codice, nome_set="", rarita=""):
+    def offerte_usd(self, codice, nome_set="", rarita="", *, nome_carta=""):
         codice = codice.strip().upper()
         if not re.fullmatch(r"[A-Z0-9]+-[A-Z0-9]+", codice):
             return []
         prefisso = codice.split("-", 1)[0]
         nome = chiave_set(nome_set)
+        nome_carta = chiave_set(nome_carta)
         rarita = chiave_set(rarita)
         offerte = []
-        for gruppo in self._dati_feed("groups"):
-            abbinato = (str(gruppo.get("abbreviation")).upper() == prefisso
-                        or (nome and chiave_set(gruppo["name"]) == nome))
-            if not abbinato:
-                continue
+        gruppi = self._dati_feed("groups")
+        selezionati = [gruppo for gruppo in gruppi if nome and chiave_set(gruppo["name"]) == nome]
+        for gruppo in selezionati or [g for g in gruppi if str(g.get("abbreviation")).upper() == prefisso]:
             id_gruppo = int(gruppo["groupId"])
             prodotti = {
                 prodotto["productId"] for prodotto in self._dati_feed(f"{id_gruppo}/products")
-                if any(campo.get("name") == "Number" and str(campo.get("value")).strip().upper() == codice
+                if (not nome_carta or nome_carta in {chiave_set(prodotto.get("name") or ""),
+                                                     chiave_set(prodotto.get("cleanName") or "")})
+                and any(campo.get("name") == "Number" and str(campo.get("value")).strip().upper() == codice
                        for campo in prodotto.get("extendedData") or [])
                 and (not rarita or any(campo.get("name") == "Rarity" and chiave_set(str(campo.get("value"))) == rarita
                                       for campo in prodotto.get("extendedData") or []))

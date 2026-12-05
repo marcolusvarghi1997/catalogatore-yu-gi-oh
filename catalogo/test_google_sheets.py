@@ -16,7 +16,7 @@ class TestScritturaGoogle(TestCase):
         google = CatalogoGoogle(sessione, "foglio-fittizio")
         dimensioni = {"rowCount": 1001}
         scheda = {"properties": {"sheetId": 7, "gridProperties": dimensioni}}
-        sessione.get.return_value.json.return_value = {"sheets": [scheda]}
+        sessione.get.return_value.json.return_value = {"properties": {"locale": "it_IT"}, "sheets": [scheda]}
         google.evidenzia_revisioni()
 
         richieste = sessione.post.call_args.kwargs["json"]["requests"]
@@ -37,16 +37,26 @@ class TestScritturaGoogle(TestCase):
         self.assertGreater(sfondo["red"], sfondo["green"])
         self.assertGreater(sfondo["blue"] - testo["red"], .4)
 
-        scheda["conditionalFormats"] = [regola, capovolta]
+        tcg, cm = [r["addConditionalFormatRule"]["rule"] for r in richieste[3:]]
+        for indice, prezzo in enumerate((tcg, cm), 6):
+            self.assertEqual(prezzo["ranges"], [{"sheetId": 7, "startRowIndex": 2,
+                                                  "startColumnIndex": indice, "endColumnIndex": indice + 1}])
+            formula, = prezzo["booleanRule"]["condition"]["values"]
+            self.assertIn(f"ISNUMBER(${chr(65 + indice)}3);", formula["userEnteredValue"])
+            self.assertIn('<>"EN"', formula["userEnteredValue"])
+            sfondo = prezzo["booleanRule"]["format"]["backgroundColorStyle"]["rgbColor"]
+            self.assertGreater(sfondo["blue"], sfondo["red"])
+        self.assertIn('REGEXMATCH($J3;"[?&]language=', cm["booleanRule"]["condition"]["values"][0]["userEnteredValue"])
+        scheda["conditionalFormats"] = [regola, capovolta, tcg, cm]
         for regola in scheda["conditionalFormats"]:
-            regola["ranges"] = [regola["ranges"][0] | {"startColumnIndex": 0, "endRowIndex": 1001}]
+            regola["ranges"] = [{"startColumnIndex": 0} | regola["ranges"][0] | {"endRowIndex": 1001}]
         google.evidenzia_revisioni()
         sessione.post.assert_called_once()
 
         dimensioni["rowCount"] = 1101
         google.evidenzia_revisioni()
         aggiornamenti = sessione.post.call_args.kwargs["json"]["requests"]
-        self.assertEqual([r["updateConditionalFormatRule"]["index"] for r in aggiornamenti], [0, 1])
+        self.assertEqual([r["updateConditionalFormatRule"]["index"] for r in aggiornamenti], [0, 1, 2, 3])
 
     def test_scheda_vuota_disponibile_per_inizializzazione(self):
         sessione = Mock()

@@ -1026,6 +1026,32 @@ class TestBot(TestCase):
         self.assertEqual(set(bot.COMANDI) - {"help", "start"},
                          {nome for _, comandi in bot.CATEGORIE.values() for nome in comandi})
 
+    def test_turing_risponde_con_i_due_conteggi_solo_nella_chat_autorizzata(self):
+        scaricate, riconosciute = self.dati / "scaricate.txt", self.dati / "riconosciute.txt"
+        scaricate.write_text("41\n", encoding="ascii")
+        riconosciute.write_text("39\n", encoding="ascii")
+        aggiornamenti = [{"update_id": id_, "message": {
+            "chat": {"id": chat, "type": "private"}, "message_id": id_, "text": "/turing",
+        }} for id_, chat in enumerate((456, 123), 1)]
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                if payload["offset"] > 2:
+                    raise KeyboardInterrupt
+                return aggiornamenti
+            if metodo == "sendMessage":
+                risposte.append(payload["text"])
+
+        with patch.object(bot, "api_telegram", side_effect=api), \
+                patch.multiple(bot, COUNT_FILE=scaricate, COUNT_SHEETS=riconosciute):
+            self.assertEqual(bot.ascolta("token-finto", 123), 0)
+            riconosciute.write_text("corrotto", encoding="ascii")
+            self.assertIn("Riconosciute su Google Sheets · Non disponibile", bot.risposta_comando("turing"))
+        risposta, = risposte
+        self.assertIn("Carte scaricate · 00041", risposta)
+        self.assertIn("Riconosciute su Google Sheets · 00039", risposta)
+
     def test_modifica_menu_identico_non_interrompe_il_bot(self):
         for descrizione in ("Bad Request: message is not modified", "Bad Request: BUTTON_URL_INVALID"):
             corpo = io.BytesIO(json.dumps({"description": descrizione}).encode())

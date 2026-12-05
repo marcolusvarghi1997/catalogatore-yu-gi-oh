@@ -33,7 +33,7 @@ from archivio.foto import (
     foto_scansione, normalizza_id_scansione, salva_foto, valida_scatola,
 )
 from archivio.stato import (
-    BLOCCO_SCANNER, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, FILE_ERRORI, FILE_STATO, PENDENTE,
+    BLOCCO_SCANNER, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, COUNT_SHEETS, FILE_ERRORI, FILE_STATO, PENDENTE,
     REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr, registra_errore, registra_evento,
     scrivi_json, tempi_scansione,
 )
@@ -1003,6 +1003,15 @@ def risposta_comando(comando):
         return stato_corrente()
     if comando == "riepilogo":
         return formatta_stato(leggi_json(FILE_STATO), riepilogo=True)
+    if comando == "turing":
+        from minimonitor.counter import MIN_DIGITS, read_count
+
+        righe = []
+        for etichetta, percorso in (("Carte scaricate", COUNT_FILE), ("Riconosciute su Google Sheets", COUNT_SHEETS)):
+            numero = read_count(percorso, None)
+            valore = "Non disponibile" if numero is None else f"{numero:0{MIN_DIGITS}d}"
+            righe.append(f"{etichetta} · {valore}")
+        return messaggio("Display Turing", "\n".join(righe))
     if comando == "ultima":
         _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
         if not righe:

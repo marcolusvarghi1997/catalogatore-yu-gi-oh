@@ -24,6 +24,7 @@ COMANDI = {
     "ciclorecupero": "Libera l’IR in due fasi, fino a 5 tentativi con solo DC e 20 con DC e stepper",
     "archiviapendente": "Archivia la sospensione. Aggiungi l’ID della scansione",
     "riepilogo": "Conteggio e tempi della sessione più recente",
+    "turing": "Mostra i due contatori del display Turing",
     "ultima": "Nome, set e identificativi dell’ultima carta catalogata",
     "pendente": "Scansione in corso o da verificare",
     "errori": "Ultimi tre errori del catalogatore",
@@ -35,7 +36,7 @@ COMANDI = {
 CATEGORIE = {
     "scansione": ("📸 Scansione", ("startscan", "stopscan", "status", "foto", "pendente")),
     "webcam": ("🎥 Webcam", ("live", "stoplive", "snapshot", "livestatus")),
-    "statistiche": ("📊 Statistiche", ("riepilogo", "ultima", "errori")),
+    "statistiche": ("📊 Statistiche", ("riepilogo", "turing", "ultima", "errori")),
     "archivio": ("🗂️ Archivio", ("catalogo", "catalogocsv", "fotocarta", "aggiornavalori")),
     "manutenzione": ("🛠️ Manutenzione", ("servo", "motore", "piattaforma", "ciclorecupero", "sincronizza", "archiviapendente")),
     "impostazioni": ("⚙️ Impostazioni", ("azzeracontatore", "azzerascatola", "azzeracatalogo",

@@ -7,7 +7,8 @@ from urllib.parse import quote
 from archivio.file_locali import DATI
 
 from .schema import (
-    COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, LINK_TCGPLAYER,
+    COLONNA_CARDMARKET, COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, DA_RIGUARDARE, ESITO,
+    LINK_CARDMARKET, LINK_TCGPLAYER,
     NUMERO, RINOMINA_COLONNE, VECCHIO_LINK, VECCHIO_PREZZO,
     leggi_catalogo, riga_catalogo, testo_cella,
     verifica_uguaglianza,
@@ -199,32 +200,52 @@ class CatalogoGoogle:
 
     def evidenzia_revisioni(self):
         risposta = self.sessione.get(
-            self.base, params={"ranges": SCHEDA, "fields": "sheets(properties(sheetId,gridProperties(rowCount)),conditionalFormats)"},
+            self.base, params={"ranges": SCHEDA, "fields": "properties(locale),sheets(properties(sheetId,gridProperties(rowCount)),conditionalFormats)"},
             timeout=15,
         )
         risposta.raise_for_status()
-        scheda = risposta.json()["sheets"][0]
+        documento = risposta.json()
+        scheda = documento["sheets"][0]
         foglio = scheda["properties"]["sheetId"]
         righe = scheda["properties"]["gridProperties"]["rowCount"]
         regione = {"sheetId": foglio, "startRowIndex": 2, "endColumnIndex": len(COLONNE)}
         nuove, aggiornamenti = [], []
-        for esito, formato in (
-            (DA_RIGUARDARE, {"backgroundColorStyle": {"rgbColor": {"red": 1, "green": 0.94, "blue": 0.55}}}),
-            ("Carta capovolta", {"backgroundColorStyle": {"rgbColor": {"red": 0.90, "green": 0.78, "blue": 0.66}},
-                                 "textFormat": {"foregroundColorStyle": {"rgbColor": {
-                                     "red": 0.22, "green": 0.13, "blue": 0.08,
-                                 }}}}),
-        ):
-            condizione = {"type": "CUSTOM_FORMULA",
-                          "values": [{"userEnteredValue": f'=${COLONNA_ESITO_A1}3="{esito}"'}]}
-            regola = {"ranges": [regione], "booleanRule": {"condition": condizione, "format": formato}}
+        regole = [
+            (f'=${COLONNA_ESITO_A1}3="{DA_RIGUARDARE}"', regione,
+             {"backgroundColorStyle": {"rgbColor": {"red": 1, "green": 0.94, "blue": 0.55}}}),
+            (f'=${COLONNA_ESITO_A1}3="Carta capovolta"', regione,
+             {"backgroundColorStyle": {"rgbColor": {"red": 0.90, "green": 0.78, "blue": 0.66}},
+              "textFormat": {"foregroundColorStyle": {"rgbColor": {"red": 0.22, "green": 0.13, "blue": 0.08}}}}),
+        ]
+        locale = documento.get("properties", {}).get("locale", "en_US").split("_")[0]
+        separatore = ";" if locale in {"it", "de", "es", "fr", "pt", "ru"} else ","
+        lingua = f'${colonna_a1(COLONNE.index("Lingua") + 1)}3'
+        non_inglese = (
+            f'IF({lingua}<>""{separatore}UPPER({lingua})<>"EN"{separatore}'
+            f'REGEXMATCH(UPPER($C3){separatore}"-(IT|I|FR|DE|ES|PT|JP|KR|RU|SC|TC)[A-Z]{{0,2}}[0-9]+$"))'
+        )
+        link = f'${colonna_a1(COLONNE.index(LINK_CARDMARKET) + 1)}3'
+        senza_filtro_locale = f'NOT(REGEXMATCH({link}{separatore}"[?&]language=([2-9]|10|11)(&|$)"))'
+        azzurro = {"backgroundColorStyle": {"rgbColor": {"red": .86, "green": .93, "blue": .99}}}
+        for colonna in (COLONNA_TCGPLAYER, COLONNA_CARDMARKET):
+            indice = COLONNE.index(colonna)
+            prezzo = f'${colonna_a1(indice + 1)}3'
+            condizioni = [f"ISNUMBER({prezzo})", non_inglese]
+            if colonna == COLONNA_CARDMARKET:
+                condizioni.append(senza_filtro_locale)
+            intervallo = regione | {"startColumnIndex": indice, "endColumnIndex": indice + 1}
+            regole.append((f"=AND({separatore.join(condizioni)})", intervallo, azzurro))
+
+        for formula, destinazione, formato in regole:
+            condizione = {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": formula}]}
+            regola = {"ranges": [destinazione], "booleanRule": {"condition": condizione, "format": formato}}
             for indice, esistente in enumerate(scheda.get("conditionalFormats", [])):
                 intervalli = esistente.get("ranges", [])
                 if esistente.get("booleanRule", {}).get("condition") != condizione or len(intervalli) != 1:
                     continue
                 intervallo = intervalli[0]
                 if {"startColumnIndex": 0} | intervallo | {"endRowIndex": righe} != (
-                    regione | {"startColumnIndex": 0, "endRowIndex": righe}
+                    {"startColumnIndex": 0} | destinazione | {"endRowIndex": righe}
                 ):
                     continue
                 if intervallo.get("endRowIndex", righe) < righe:
@@ -234,7 +255,7 @@ class CatalogoGoogle:
                 break
             else:
                 nuove.append({"addConditionalFormatRule": {"index": 0, "rule": regola}})
-                if esito == DA_RIGUARDARE:
+                if formula == regole[0][0]:
                     nuove.append({"updateCells": {
                         "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 3},
                         "rows": [{"values": [{"userEnteredValue": {"formulaValue": STATISTICHE[3]}}]}],

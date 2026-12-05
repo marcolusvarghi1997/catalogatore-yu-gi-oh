@@ -9,6 +9,7 @@ from xml.etree import ElementTree
 
 import requests
 
+from acquisizione.ocr import lingua_stampa
 from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, PROGRESSIVO_SCANSIONI, valida_scatola
 from archivio.stato import (
@@ -22,6 +23,7 @@ from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, leggi_azzeramento
 from .schema import CELLE_VALORE, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, testo_cella
 from .sincronizzazione import CatalogoSincronizzato, I_EDITABILI, I_FONTE, MANUALE
+from .stampe_prezzi import CATALOGO_EN, CATALOGO_IT, Stampa, StampaInglese, equivalenti_inglesi, leggi_carte
 from .tcgplayer import TCGPlayer
 
 
@@ -32,6 +34,8 @@ I_SET = COLONNE.index("Set")
 I_SCATOLA = COLONNE.index("Scatola")
 I_RARITA = COLONNE.index("Rarità")
 I_RARITA_POSSIBILI = COLONNE.index("Rarità possibili")
+I_LINGUA = COLONNE.index("Lingua")
+I_NOME_EN = COLONNE.index("Nome catalogo EN")
 
 
 def reset_catalogo(scatola=None):
@@ -155,9 +159,9 @@ def cambio_usd(sessione):
     raise ValueError("La BCE non ha restituito un cambio USD/EUR valido.")
 
 
-def minimo_euro(tcgplayer, codice, nome_set, cambio, rarita=""):
+def minimo_euro(tcgplayer, codice, nome_set, cambio, rarita="", nome_carta=""):
     try:
-        offerte = tcgplayer.offerte_usd(codice, nome_set, rarita)
+        offerte = tcgplayer.offerte_usd(codice, nome_set, rarita, nome_carta=nome_carta)
     except (OSError, ValueError, KeyError) as errore:
         print(f"TCGplayer · {codice} · {type(errore).__name__}")
         return None, None
@@ -174,9 +178,9 @@ def _prezzi_diversi(riga, valori):
 
 
 def _chiave_stampa(riga):
-    rarita = riga[I_RARITA].strip()
-    chiave = (riga[I_CODICE].strip().upper(), riga[I_SET])
-    return (*chiave, rarita) if rarita else chiave
+    codice = riga[I_CODICE].strip().upper()
+    lingua = riga[I_LINGUA].strip().upper() or lingua_stampa(codice)
+    return Stampa(codice, riga[I_SET], riga[I_RARITA].strip(), lingua, riga[I_NOME_EN])
 
 
 def _edizione(riga):
@@ -206,13 +210,15 @@ def aggiorna_valori(preventivi=None):
     mancanti = dict.fromkeys(chiave for chiave in da_valutare.values()
                              if None in preventivi.get(chiave, da_cercare))
     if mancanti:
+        inglesi = leggi_carte(CATALOGO_EN)
+        equivalenti = equivalenti_inglesi(mancanti, inglesi, leggi_carte(CATALOGO_IT))
         with requests.Session() as sessione:
             tcgplayer = TCGPlayer(sessione)
             cm_da_cercare = [chiave for chiave in mancanti if preventivi.get(chiave, da_cercare)[1] is None]
             cardmarket = {}
             if cm_da_cercare:
                 try:
-                    cardmarket = quotazioni_euro(sessione, cm_da_cercare)
+                    cardmarket = quotazioni_euro(sessione, cm_da_cercare, inglesi=inglesi, equivalenti=equivalenti)
                 except (OSError, ValueError, KeyError, TypeError) as errore:
                     print(f"Cardmarket non disponibile per questo aggiornamento · {type(errore).__name__}")
             cambio = None
@@ -223,15 +229,24 @@ def aggiorna_valori(preventivi=None):
                     print(f"Cambio BCE non disponibile per questo aggiornamento · {type(errore).__name__}")
             for chiave in mancanti:
                 valore, cm, link, link_cm = preventivi.get(chiave, da_cercare)
-                if valore is None and cambio is not None:
-                    valore, link = minimo_euro(tcgplayer, *chiave[:2], cambio, *chiave[2:])
+                stampa = equivalenti.get(chiave)
+                if stampa is None and chiave.lingua in ("", "EN"):
+                    stampa = StampaInglese(chiave.codice, chiave.set, chiave.nome_en)
+                if valore is None and cambio is not None and stampa is not None:
+                    valore, link = minimo_euro(tcgplayer, stampa.codice, stampa.set, cambio, chiave.rarita, stampa.nome)
                 cm, link_cm = cardmarket.get(chiave, (cm, link_cm))
                 preventivi[chiave] = valore, cm, link, link_cm
     proposte = {}
     for identificativo, chiave in da_valutare.items():
         prezzo = preventivi.get(chiave)
-        if prezzo is not None and _prezzi_diversi(righe[identificativo], prezzo):
-            proposte[identificativo] = (_edizione(righe[identificativo]), prezzo)
+        if prezzo is None:
+            continue
+        riga = righe[identificativo]
+        if prezzo[1] is None and riga[CELLE_VALORE][1]:
+            # Il link identifica la lingua del prezzo già pubblicato.
+            prezzo = (*prezzo[:3], None)
+        if _prezzi_diversi(riga, prezzo):
+            proposte[identificativo] = (_edizione(riga), prezzo)
     if not proposte:
         return 0, len(da_valutare)
     return pubblica_valori(locale, proposte), len(da_valutare)
