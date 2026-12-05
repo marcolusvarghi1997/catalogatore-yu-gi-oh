@@ -21,12 +21,12 @@ CARATTERI_SIMILI = str.maketrans({"I": "1", "L": "1", "O": "0", "S": "5", "Z": "
 CODICE_OCR = re.compile(r"\b[A-Z0-9]{2,9}-(?:[A-Z]{0,3}[0-9OILSZB]{2,4}|[A-Z]{2}SP[0-9]{1,2})\b")
 CODICE_GREZZO = re.compile(r"\b[A-Z0-9]{2,9}-[A-Z0-9]{2,7}\b")
 STATS_OCR = re.compile(r"\b(ATK|DEF)\s*[/.:]?\s*(\d{1,5}|[?∞])(?!\d)", re.IGNORECASE)
-EDIZIONI = {
-    "1STEDITION": "Prima edizione", "1EDITION": "Prima edizione", "PRIMAEDIZIONE": "Prima edizione",
-    "1EDIZIONE": "Prima edizione", "1AEDIZIONE": "Prima edizione",
-    "1OEDIZIONE": "Prima edizione",
-    "LIMITEDEDITION": "Edizione limitata", "EDIZIONELIMITATA": "Edizione limitata",
-}
+PRIME_EDIZIONI = re.compile(r"1STEDITION|1EDITION|PRIMAEDIZIONE|1EDIZIONE|1AEDIZIONE|1OEDIZIONE")
+CARATTERI_EDIZIONE = str.maketrans("L10", "IIO")
+EDIZIONI_LIMITATE = {dicitura.translate(CARATTERI_EDIZIONE) for dicitura in (
+    "LIMITEDEDITION", "EDIZIONELIMITATA", "EDITIONLIMITEE", "LIMITIERTEAUFLAGE",
+    "EDICIONLIMITADA", "EDICAOLIMITADA",
+)}
 PASSCODE_OCR = re.compile(r"(?<![A-Z0-9])[0-9]{8}(?=$|[^A-Z0-9]|1(?:ST|A|O)?(?:EDITION|EDIZIONE))")
 DISTACCO_MINIMO = .10
 MINIMO_CODICE_SET = .72
@@ -54,6 +54,19 @@ def chiave(testo):
 def parole(testo):
     ascii_testo = normalize("NFKD", testo.upper()).encode("ascii", errors="ignore").decode()
     return re.findall(r"[A-Z0-9]+", ascii_testo)
+
+
+def edizione_limitata(testo):
+    # shortcut: una dicitura per riquadro OCR, unire riquadri solo se le foto mostrano separazioni ricorrenti.
+    stampato = re.sub(r"^[0-9]{8}", "", chiave(testo))
+    return stampato.translate(CARATTERI_EDIZIONE) in EDIZIONI_LIMITATE
+
+
+def passcode_ocr(testo):
+    codici = PASSCODE_OCR.findall(testo.upper())
+    if not codici and (inizio := re.match(r"\s*([0-9]{8})", testo)) and edizione_limitata(testo):
+        return [inizio[1]]
+    return codici
 
 
 def lingua_stampa(codice):
@@ -124,7 +137,7 @@ class Riconoscitore:
             if (y < .34 or y > .66) and len(valore) >= 3 and valore in self.nomi:
                 titoli[y > .5] = max(score, titoli.get(y > .5, 0))
             if abs(y - .5) > .05 and (
-                    PASSCODE_OCR.search(testo.upper()) or "KAZUKITAKAHASHI" in valore or STATS_OCR.search(testo)):
+                    passcode_ocr(testo) or "KAZUKITAKAHASHI" in valore or STATS_OCR.search(testo)):
                 fondi[y < .5] = max(score, fondi.get(y < .5, 0))
             codice = re.sub(r"\s*[-–—]\s*", "-", testo.upper())
             if abs(y - .5) > .08 and (valore in self.stampe or (
@@ -172,7 +185,7 @@ class Riconoscitore:
                     "righe": [(testo, score) for testo, score, _, _ in uniche],
                     "titoli": [(testo, score) for testo, score, _, y in uniche if y < .42],
                     "fondo": [(testo, score) for testo, score, _, y in uniche
-                              if y >= .64 or (y >= .58 and PASSCODE_OCR.search(testo.upper()))],
+                              if y >= .64 or (y >= .58 and passcode_ocr(testo))],
                     "descrizione": [(testo, score) for testo, score, _, y in uniche
                                     if rotazione is None or y >= .50],
                     "coordinate": [[testo, x, y] for testo, _, x, y in uniche]}
@@ -252,7 +265,7 @@ class Riconoscitore:
             passcode[identita] = stampati["Confidenza passcode OCR"]
         for testo, confidenza in fondo:
             if confidenza >= .80:
-                for codice in PASSCODE_OCR.findall(testo.upper()):
+                for codice in passcode_ocr(testo):
                     identita = int(codice)
                     if identita in self.carte:
                         passcode[identita] = max(passcode.get(identita, 0), confidenza)
@@ -490,21 +503,20 @@ def evidenza(righe, corrisponde, minimo=0.70):
 
 def dati_stampati(fondo, fascia):
     passcode, fiducia_passcode = statistica_ocr([
-        (codice, score) for testo, score in fondo if score >= .73 for codice in PASSCODE_OCR.findall(testo.upper())
+        (codice, score) for testo, score in fondo if score >= .73 for codice in passcode_ocr(testo)
     ])
     codici = [(codice, score) for testo, score in fascia if score >= MINIMO_CODICE_SET
               for codice in CODICE_OCR.findall(re.sub(r"\s*[-–—]\s*", "-", testo.upper()))]
     codice_set, fiducia_set = statistica_ocr(codici)
-    edizione = ""
-    edizione_letta, fiducia_edizione = "", ""
-    for candidata in ("Prima edizione", "Edizione limitata"):
-        edizione_letta, fiducia_edizione = evidenza(fondo + fascia, lambda testo: any(
-            valore == candidata and token in re.sub(r"^[0-9]{8}", "", chiave(testo))
-            for token, valore in EDIZIONI.items()
-        ), minimo=.73)
-        if edizione_letta:
-            edizione = candidata
-            break
+    righe = fondo + fascia
+    edizione_letta, fiducia_edizione = evidenza(
+        righe, lambda testo: PRIME_EDIZIONI.search(re.sub(r"^[0-9]{8}", "", chiave(testo))), minimo=.73,
+    )
+    if edizione_letta:
+        edizione = "Prima edizione"
+    else:
+        edizione_letta, fiducia_edizione = evidenza(righe, edizione_limitata, minimo=.73)
+        edizione = "Edizione limitata" if edizione_letta else ""
     return {"Passcode": passcode, "Passcode OCR": passcode, "Confidenza passcode OCR": fiducia_passcode,
             "Codice set OCR": codice_set, "Confidenza codice set OCR": fiducia_set,
             "Edizione": edizione, "Edizione OCR": edizione_letta, "Confidenza edizione OCR": fiducia_edizione}

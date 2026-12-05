@@ -53,7 +53,9 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
             if confermato_dalla_foto or len(campi_mancanti(riletti)) < len(campi_mancanti(dati)):
                 dati, motivo_ocr = riletti, nuovo_motivo
             else:
-                dati = dict(dati, **{k: riletti[k] for k in ("Testo OCR", "Dettaglio OCR (JSON)") if k in riletti})
+                dati = dati | {campo: riletti[campo] for campo in (
+                    "Testo OCR", "Dettaglio OCR (JSON)", "Edizione", "Edizione OCR", "Confidenza edizione OCR",
+                ) if campo in riletti}
 
     if da_verificare(dati):
         dettagli = [f"Campi mancanti · {', '.join(campi_mancanti(dati))}"]

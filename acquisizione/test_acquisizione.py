@@ -29,6 +29,20 @@ class RiconoscimentoTest(TestCase):
                 self.assertEqual(dati["Edizione"], "Prima edizione")
         self.assertEqual(dati_stampati([("00123451Edition", .92)], [])["Edizione"], "")
 
+    def test_edizione_limitata_nelle_lingue_tcg_e_con_errori_ocr(self):
+        for testo in ("EDIZIONE LIMITATA", "Limited Edition", "ÉDITION LIMITÉE", "Limitierte Auflage",
+                      "EDICIÓN LIMITADA", "EDIÇÃO LIMITADA", "00123456L1M1TED ED1T10N"):
+            with self.subTest(testo=testo):
+                dati = dati_stampati([(testo, .9456)], [("LIMITED EDITION", .72)])
+                self.assertEqual(dati["Edizione"], "Edizione limitata")
+                self.assertEqual(dati["Edizione OCR"], testo)
+                self.assertEqual(dati["Confidenza edizione OCR"], .946)
+                self.assertEqual(dati["Passcode"], "00123456" if testo.startswith("00123456") else "")
+        for testo, score in (("Unlimited Edition", .99), ("Scegli una carta edizione limitata", .99),
+                             ("LIMITED EDITION", .72)):
+            with self.subTest(testo=testo):
+                self.assertEqual(dati_stampati([], [(testo, score)])["Edizione"], "")
+
     def test_senza_abbinamento_conserva_lettura_dal_fotogramma_intero(self):
         lettore = Riconoscitore.__new__(Riconoscitore)
         lettore.nomi, lettore.stampe, lettore.carte = {}, {}, {}

@@ -100,6 +100,16 @@ class ElaborazioneTest(TestCase):
         self.assertEqual((dati, motivo, retro), (self.dati, "", False))
         self.assertEqual(len(letture), 4)
 
+    def test_rilettura_conserva_edizione_anche_se_la_carta_resta_incompleta(self):
+        prima = {"Nome carta": "Kuriboh", "Passcode": "01234567"}
+        edizione = {"Edizione": "Edizione limitata", "Edizione OCR": "LIMITED EDITION", "Confidenza edizione OCR": .95}
+        self.riconoscitore.riconosci.side_effect = [prima, prima | edizione]
+
+        dati, _, motivo, _ = elaborazione.riconosci_carta(self.riconoscitore, self.fotogrammi, self.area)
+
+        self.assertEqual(dati, prima | edizione)
+        self.assertIn("Campi mancanti · Codice set", motivo)
+
     def test_rilettura_conferma_un_nome_diverso_anche_se_il_set_resta_mancante(self):
         prima = {"Nome carta": "Majestic Red Dragon", "Passcode": "67030233"}
         riletta = {"Nome carta": "Blue-Eyes Twin Burst Dragon", "Passcode": "02129638",

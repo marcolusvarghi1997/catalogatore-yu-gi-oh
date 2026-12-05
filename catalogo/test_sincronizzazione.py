@@ -1,17 +1,19 @@
+import csv
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from acquisizione.ocr import dati_stampati
 from archivio.stato import leggi_json
 
 from .correzioni import CAMPI_OCR, MANUALE
 from .google_sheets import CatalogoGoogle
 from .locale import CatalogoLocale
 from .schema import (
-    CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_ORIGINALI, COLONNE_PRECEDENTI, DA_RIGUARDARE, ESITO,
-    campi_mancanti, riga_catalogo, riga_da_dati,
+    CELLE_VALORE, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_LEGACY_EDIZIONE, COLONNE_ORIGINALI,
+    COLONNE_PRECEDENTI, DA_RIGUARDARE, ESITO, campi_mancanti, riga_catalogo, riga_da_dati,
 )
 from . import sincronizzazione
 from .sincronizzazione import CatalogoSincronizzato
@@ -168,7 +170,7 @@ class TestSincronizzazione(TestCase):
     def test_cambio_set_corregge_le_altre_chiavi_e_riprende_dopo_errore_csv(self):
         precedente = self.riga.copy()
         precedente[2:6] = ["SDK-EN001", "04674609", "Common", "Common"]
-        precedente[COLONNE.index("Edizione")] = "Prima edizione"
+        precedente[COLONNE.index(COLONNA_EDIZIONE)] = "Prima edizione"
         precedente[CELLE_VALORE] = ["0.25", "0.35", "https://example.test/tcg", "https://example.test/cardmarket"]
         self.locale.scrivi({self.id_scansione: precedente})
         aggiornata = precedente.copy()
@@ -178,7 +180,7 @@ class TestSincronizzazione(TestCase):
             self.catalogo.sincronizza()
         self.assertEqual(self.locale.leggi()[1][self.id_scansione], precedente)
         self.assertEqual(online[1:6], ["Drago Bianco", "LOB-EN001", "89631139", "", "Rare, Ultra Rare"])
-        self.assertEqual(online[COLONNE.index("Edizione")], "")
+        self.assertEqual(online[COLONNE.index(COLONNA_EDIZIONE)], "")
         self.assertEqual(online[CELLE_VALORE], ["", "", "", ""])
         self.assertEqual(self.catalogo.sincronizza(), 1)
         self.assertEqual(self.locale.leggi()[1][self.id_scansione], online)
@@ -228,6 +230,25 @@ class TestSincronizzazione(TestCase):
             self.catalogo.sincronizza()
         self.assertEqual(self.locale.leggi()[1][nuovo][1], "Drago Bianco")
         self.google.scrivi.assert_not_called()
+
+    def test_pubblica_edizione_ocr_e_conserva_la_prima_edizione_nel_csv_migrato(self):
+        indice_edizione = COLONNE.index(COLONNA_EDIZIONE)
+        precedente = self.riga.copy()
+        precedente[indice_edizione] = "Prima edizione"
+        with self.locale.percorso.open("w", encoding="utf-8-sig", newline="") as file:
+            csv.writer(file, delimiter=";").writerows((COLONNE_LEGACY_EDIZIONE, precedente))
+        self.google.leggi.return_value = COLONNE, {self.id_scansione: precedente}
+        dati = dati_stampati([], [("Limitierte Auflage", .95)]) | {
+            "ID scansione": "000002", "Nome carta": "Kuriboh", "Codice set": "PROVA-DE001", CODICE_CARTA: "40640057",
+        }
+
+        self.assertEqual(self.catalogo.sincronizza(pendente=dati), 2)
+
+        intestazioni, righe = self.locale.leggi()
+        self.assertEqual(intestazioni, COLONNE)
+        self.assertEqual(righe[self.id_scansione][indice_edizione], "Prima edizione")
+        self.assertEqual(righe["000002"][indice_edizione], "Edizione limitata")
+        self.google.scrivi.assert_called_once_with(3, [righe["000002"]])
 
     def test_riscrive_le_righe_legacy_con_le_intestazioni_riordinate(self):
         riga_legacy = [self.id_scansione, "2026-12-03", "SCT02", "Mago Nero", "LOB-EN001", "04674609"]

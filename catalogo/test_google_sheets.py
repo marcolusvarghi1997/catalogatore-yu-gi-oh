@@ -7,7 +7,10 @@ from unittest.mock import Mock, call, patch, sentinel
 from google.auth.exceptions import DefaultCredentialsError
 
 from .google_sheets import CatalogoGoogle, ETICHETTA_STATISTICHE, STATISTICHE, id_foglio_configurato
-from .schema import CELLE_VALORE, COLONNE, COLONNE_CON_CARDMARKET, COLONNE_LEGACY_RARITA, ESITO, riga_catalogo
+from .schema import (
+    CELLE_VALORE, COLONNA_EDIZIONE, COLONNE, COLONNE_CON_CARDMARKET, COLONNE_LEGACY_EDIZIONE,
+    COLONNE_LEGACY_RARITA, ESITO, riga_catalogo, riga_da_dati,
+)
 
 
 class TestScritturaGoogle(TestCase):
@@ -221,6 +224,27 @@ class TestScritturaGoogle(TestCase):
         ])
         self.assertEqual(catalogo._intervallo(2, 2).split(":")[0], "'Carte'!A3")
         self.assertFalse(catalogo.migra(COLONNE))
+
+    def test_migrazione_rinomina_edizione_senza_spostare_o_riscrivere_le_sue_celle(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        statistiche = [0 if valore.startswith("=") else valore for valore in STATISTICHE]
+        precedente = riga_da_dati({"ID scansione": "000001", "Edizione": "Prima edizione"})
+        sessione.get.return_value.json.return_value = {"values": [statistiche, list(COLONNE_LEGACY_EDIZIONE), precedente]}
+
+        intestazioni, righe = catalogo.leggi()
+        self.assertEqual(righe["000001"], precedente)
+        self.assertTrue(catalogo.migra(intestazioni))
+
+        richieste = sessione.post.call_args.kwargs["json"]["requests"]
+        self.assertFalse(any("moveDimension" in richiesta or "insertDimension" in richiesta for richiesta in richieste))
+        aggiornamenti = [r["updateCells"] for r in richieste if "updateCells" in r]
+        self.assertEqual(len(aggiornamenti), 1)
+        self.assertEqual(len(aggiornamenti[0]["rows"]), 2)
+        indice_edizione = COLONNE_LEGACY_EDIZIONE.index("Edizione")
+        self.assertEqual(aggiornamenti[0]["rows"][1]["values"][indice_edizione],
+                         {"userEnteredValue": {"stringValue": COLONNA_EDIZIONE}})
 
     def test_migrazione_compila_esiti_e_conserva_solo_il_prezzo_della_fonte_corrispondente(self):
         sessione = Mock()

@@ -4,14 +4,17 @@ from itertools import chain
 
 from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti, chiave, lingua_stampa
 
-from .schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_VALORE, campi_mancanti, riga_da_dati, testo_cella
+from .schema import (
+    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE,
+    campi_mancanti, riga_da_dati, testo_cella,
+)
 
 
 MANUALE = "Modifica manuale"
 CAMPI_OCR = tuple(campo for campo in COLONNE if "OCR" in campo) + ("Fonte riconoscimento",)
 CAMPI_EDITABILI = CAMPI_RICONOSCIMENTO + ("Rarità",)
 CAMPI_DERIVATI = tuple(campo for campo in COLONNE if campo not in (
-    "ID scansione", "Data e ora", "Scatola", "Edizione", "Durata (s)", "File foto",
+    "ID scansione", "Data e ora", "Scatola", COLONNA_EDIZIONE, "Durata (s)", "File foto",
     *CAMPI_EDITABILI, *CAMPI_OCR, *COLONNE_VALORE,
 ))
 
@@ -131,8 +134,8 @@ def correggi(catalogo, prima, dopo):
     if cambiati and stampa_cambiata:
         if precedenti["Rarità"] == dati["Rarità"]:
             dati["Rarità"] = derivati.get("Rarità", "")
-        if precedenti["Edizione"] == dati["Edizione"]:
-            dati["Edizione"] = ""
+        if precedenti[COLONNA_EDIZIONE] == dati[COLONNA_EDIZIONE]:
+            dati[COLONNA_EDIZIONE] = ""
     rarita = chiave(dati["Rarità"])
     codici = {stampa.get("set_rarity_code", "") for stampa in stampe
               if rarita and chiave(stampa.get("set_rarity", "")) == rarita}

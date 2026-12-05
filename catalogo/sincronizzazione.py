@@ -10,11 +10,11 @@ from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, car
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, I_SCATOLA, RESET_IN_CORSO, CatalogoLocale
 from .schema import (
-    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_VALORE, DA_COMPLETARE, DA_RIGUARDARE, ESITO, METADATI_SCANSIONE,
-    campi_mancanti, riga_da_dati, segnaposto_revisione, verifica_uguaglianza,
+    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE, DA_COMPLETARE, DA_RIGUARDARE,
+    ESITO, METADATI_SCANSIONE, campi_mancanti, riga_da_dati, segnaposto_revisione, verifica_uguaglianza,
 )
 
-CORREGGIBILI = (*CAMPI_EDITABILI, *CAMPI_DERIVATI, *CAMPI_OCR, *COLONNE_VALORE, "Edizione")
+CORREGGIBILI = (*CAMPI_EDITABILI, *CAMPI_DERIVATI, *CAMPI_OCR, *COLONNE_VALORE, COLONNA_EDIZIONE)
 I_EDITABILI = tuple(COLONNE.index(campo) for campo in CAMPI_EDITABILI)
 I_FONTE = COLONNE.index("Fonte riconoscimento")
 I_ESITO = COLONNE.index(ESITO)
