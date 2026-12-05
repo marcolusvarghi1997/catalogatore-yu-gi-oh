@@ -58,7 +58,19 @@ class DirettaTest(TestCase):
                 patch.object(webcam_windows, "ffmpeg_esegui", return_value=Mock(stdout=b"\xff\xd8jpeg")) as ffmpeg:
             self.assertEqual(live.snapshot(), b"\xff\xd8jpeg")
             usb.assert_not_called()
-            self.assertIn(live.rtsp, ffmpeg.call_args.args[0])
+        comando = ffmpeg.call_args.args[0]
+        self.assertIn(live.rtsp, comando)
+        self.assertNotIn("-vf", comando)
+
+    def test_snapshot_senza_diretta_applica_la_stessa_rotazione_della_live(self):
+        live = diretta.Diretta("bot", 42)
+        ingresso = ["ffmpeg", "-f", "dshow", "-i", "video=USB"]
+        with patch.object(webcam_windows, "eseguibile", return_value="ffmpeg"), \
+                patch.object(webcam_windows, "ingresso_webcam", return_value=(ingresso, "USB", "1920x1080", 30)), \
+                patch.object(webcam_windows, "ffmpeg_esegui", return_value=Mock(stdout=b"\xff\xd8jpeg")) as ffmpeg:
+            self.assertEqual(live.snapshot(), b"\xff\xd8jpeg")
+        comando = ffmpeg.call_args.args[0]
+        self.assertEqual(comando[:len(ingresso) + 2], ingresso + ["-vf", diretta.FILTRO_ORIENTAMENTO])
 
     @skipUnless(os.name == "nt", "Richiede i Job Object di Windows.")
     def test_la_chiusura_del_gruppo_termina_i_processi_della_diretta(self):

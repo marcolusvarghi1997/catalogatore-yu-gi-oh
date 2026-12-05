@@ -16,7 +16,9 @@ from urllib.parse import parse_qsl
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
-from acquisizione.webcam_windows import SILENZIOSO, errore_webcam, eseguibile, ingresso_webcam, snapshot
+from acquisizione.webcam_windows import (
+    FILTRO_ORIENTAMENTO, SILENZIOSO, errore_webcam, eseguibile, ingresso_webcam, snapshot,
+)
 from telegram.terminali import mostra_log, processi_legati_al_bot
 
 SITO = Path(__file__).with_name("live.html")
@@ -235,7 +237,7 @@ class Diretta:
                     progresso = cartella / "progresso"
                     encoder = avvia_processo(ingresso + [
                         "-loglevel", "info", "-stats_period", "2",
-                        "-an", "-vf", "hflip,vflip", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast",
+                        "-an", "-vf", FILTRO_ORIENTAMENTO, "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast",
                         "-tune", "zerolatency",
                         "-pix_fmt", "yuv420p", "-g", str(max(1, fps // 2)), "-b:v", "3500k", "-maxrate", "5000k",
                         "-bufsize", "1500k", "-progress", str(progresso), "-f", "rtsp", "-rtsp_transport", "tcp", rtsp,

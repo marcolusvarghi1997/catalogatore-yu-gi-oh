@@ -9,6 +9,7 @@ from archivio.file_locali import DATI, RADICE
 
 CONFIG = DATI / "webcam.json"
 SILENZIOSO = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+FILTRO_ORIENTAMENTO = "hflip,vflip"
 
 
 def eseguibile(nome, *alternativi):
@@ -79,6 +80,7 @@ def snapshot(rtsp=None):
                     "-rtsp_transport", "tcp", "-i", rtsp]
     else:
         ingresso, _, _, _ = ingresso_webcam(ffmpeg)
+        ingresso = ingresso + ["-vf", FILTRO_ORIENTAMENTO]
     uscita = ffmpeg_esegui(ingresso + ["-an", "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2",
                                      "-f", "image2pipe", "pipe:1"]).stdout
     if not uscita.startswith(b"\xff\xd8"):
