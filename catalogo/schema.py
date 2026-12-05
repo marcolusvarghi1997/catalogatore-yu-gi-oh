@@ -29,19 +29,31 @@ CODICE_CARTA = "Codice univoco carta"
 CAMPI_RICONOSCIMENTO = ("Nome carta", "Codice set", CODICE_CARTA)
 ESITO = "Esito riconoscimento"
 DA_RIGUARDARE = "DA RIGUARDARE"
+DA_COMPLETARE = "Da completare"
 METADATI_SCANSIONE = ("ID scansione", "Data e ora", "Scatola", "Durata (s)", "File foto")
 COLONNA_CARDMARKET = "Prezzo Cardmarket (€)"
-COLONNE_VALORE = ("Valore carta (€)", COLONNA_CARDMARKET, "Link riferimento valore")
+COLONNA_TCGPLAYER = "Prezzo TCGplayer (€)"
+LINK_TCGPLAYER = "Link TCGplayer"
+LINK_CARDMARKET = "Link Cardmarket"
+COLONNE_VALORE = (COLONNA_TCGPLAYER, COLONNA_CARDMARKET, LINK_TCGPLAYER, LINK_CARDMARKET)
 PRIME_COLONNE = ("ID scansione", "Nome carta", "Codice set", CODICE_CARTA)
-COLONNE_CON_CARDMARKET = PRIME_COLONNE + COLONNE_VALORE + ("Esito riconoscimento",) + tuple(
+VECCHIO_PREZZO = "Valore carta (€)"
+VECCHIO_LINK = "Link riferimento valore"
+COLONNE_CON_CARDMARKET = PRIME_COLONNE + (VECCHIO_PREZZO, COLONNA_CARDMARKET, VECCHIO_LINK, ESITO) + tuple(
     colonna for colonna in COLONNE_LEGACY if colonna not in PRIME_COLONNE and colonna != "Passcode"
 )
 COLONNE_PRECEDENTI = tuple(colonna for colonna in COLONNE_CON_CARDMARKET if colonna != COLONNA_CARDMARKET)
 COLONNE_RARITA = ("Rarità", "Rarità possibili")
-COLONNE = PRIME_COLONNE + COLONNE_RARITA + tuple(
+COLONNE_LEGACY_RARITA = PRIME_COLONNE + COLONNE_RARITA + tuple(
     colonna for colonna in COLONNE_CON_CARDMARKET[len(PRIME_COLONNE):] if colonna not in COLONNE_RARITA
 )
-SCHEMI_CATALOGO = (COLONNE_ORIGINALI, COLONNE_LEGACY, COLONNE_PRECEDENTI, COLONNE_CON_CARDMARKET, COLONNE)
+RINOMINA_COLONNE = {"Passcode": CODICE_CARTA, VECCHIO_PREZZO: COLONNA_TCGPLAYER, VECCHIO_LINK: LINK_TCGPLAYER}
+COLONNE = PRIME_COLONNE + COLONNE_RARITA + COLONNE_VALORE + tuple(
+    colonna for colonna in COLONNE_LEGACY_RARITA
+    if colonna not in (*PRIME_COLONNE, *COLONNE_RARITA, VECCHIO_PREZZO, COLONNA_CARDMARKET, VECCHIO_LINK)
+)
+SCHEMI_CATALOGO = (COLONNE_ORIGINALI, COLONNE_LEGACY, COLONNE_PRECEDENTI, COLONNE_CON_CARDMARKET,
+                  COLONNE_LEGACY_RARITA, COLONNE)
 CELLE_VALORE = slice(COLONNE.index(COLONNE_VALORE[0]), COLONNE.index(COLONNE_VALORE[-1]) + 1)
 COLONNE_NUMERICHE = {
     "Livello / rango / link", "ATK", "DEF", "Scala Pendulum", "Confidenza OCR",
@@ -101,7 +113,19 @@ def riga_da_dati(dati):
     codice = dati.get(CODICE_CARTA, dati.get("Passcode", ""))
     if isinstance(codice, (int, float)) and 0 <= codice < 100_000_000 and int(codice) == codice:
         codice = f"{int(codice):08d}"
-    return [identificativo] + [testo_cella(codice if colonna == CODICE_CARTA else dati.get(colonna), colonna)
+    dati = dati | {CODICE_CARTA: codice}
+    if VECCHIO_PREZZO in dati:
+        link = str(dati.get(VECCHIO_LINK) or "")
+        if link.startswith(("https://www.tcgplayer.com/", "https://tcgplayer.com/")):
+            dati.update({COLONNA_TCGPLAYER: dati[VECCHIO_PREZZO], LINK_TCGPLAYER: link})
+    if not dati.get(ESITO):
+        if carta_capovolta(dati):
+            dati[ESITO] = "Carta capovolta"
+        elif dati.get("Fonte riconoscimento") == "Modifica manuale":
+            dati[ESITO] = "Modifica manuale"
+        else:
+            dati[ESITO] = DA_COMPLETARE if campi_mancanti(dati) else "Riconosciuta"
+    return [identificativo] + [testo_cella(dati.get(colonna), colonna)
                              for colonna in COLONNE[1:]]
 
 

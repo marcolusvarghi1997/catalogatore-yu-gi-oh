@@ -232,7 +232,10 @@ class TestBot(TestCase):
             esito = bot.archivia_foto_con_pulsante("99:token-finto", 123, foto, scelta["callback_data"].partition(":")[2])
             bot.inoltra_archiviazioni("99:token-finto", 123)
         self.assertIsNone(esito)
-        google.completa.assert_called_once_with(2, {2: "Blue-Eyes Twin Burst Dragon", 3: "LDS2-EN005", 4: "02129638"})
+        esito = bot.COLONNE.index(bot.ESITO) + 1
+        fonte = bot.COLONNE.index("Fonte riconoscimento") + 1
+        google.completa.assert_called_once_with(2, {2: "Blue-Eyes Twin Burst Dragon", 3: "LDS2-EN005", 4: "02129638",
+                                                  esito: "Modifica manuale", fonte: "Modifica manuale"})
         self.assertEqual(locale.leggi()[1]["000139"][1:4], ["Blue-Eyes Twin Burst Dragon", "LDS2-EN005", "02129638"])
         api.assert_called_once_with("99:token-finto", "deleteMessage", {"chat_id": 123, "message_id": 81})
 
@@ -330,7 +333,10 @@ class TestBot(TestCase):
                 patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), \
                 patch.object(bot, "inoltra_foto", side_effect=inoltro_lento):
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
-        google.completa.assert_called_once_with(2, {2: "Kuriboh", 4: "12345678"})
+        esito = bot.COLONNE.index(bot.ESITO) + 1
+        fonte = bot.COLONNE.index("Fonte riconoscimento") + 1
+        google.completa.assert_called_once_with(2, {2: "Kuriboh", 4: "12345678",
+                                                  esito: "Modifica manuale", fonte: "Modifica manuale"})
         self.assertEqual(google.leggi.call_count, 2)
         self.assertEqual(locale.leggi()[1], online)
         self.assertEqual([metodo for metodo, _ in chiamate].count("deleteMessage"), 1)
@@ -697,7 +703,7 @@ class TestBot(TestCase):
             controlla.side_effect = bot.protocollo.ErroreESP32("IR_BLOCKED")
             controllo.manutenzione("piattaforma", None, False)
             controllo.manutenzione("ciclorecupero", None, False)
-        self.assertIn("30 tentativi. Motori fermi", controllo.avvisi.pop())
+        self.assertIn("25 tentativi. Motori fermi", controllo.avvisi.pop())
         self.assertIn("IR ancora occupato dopo l’apertura", controllo.avvisi.pop())
         self.assertEqual(controlla.call_count, 6)
 
@@ -1224,8 +1230,11 @@ class TestBot(TestCase):
             self.assertIn(dato, risposte[2])
         self.assertEqual(rimossi, {3, 4, 5, 6, 7, 41, 42, 51, 52})
         self.assertFalse(list(bot.REGISTRO_CARTE_CHAT.glob("*.pulizia")))
-        self.assertEqual(google.completa.call_args_list, [call(2, {3: "LOB-EN001"}),
-                                                          call(3, {2: "Mago Nero", 4: "04674609"})])
+        esiti = {bot.COLONNE.index(campo) + 1: "Modifica manuale"
+                 for campo in (bot.ESITO, "Fonte riconoscimento")}
+        self.assertEqual(google.completa.call_args_list, [
+            call(2, {3: "LOB-EN001"} | esiti), call(3, {2: "Mago Nero", 4: "04674609"} | esiti),
+        ])
         self.assertEqual(locale.leggi()[1], online)
 
     def test_foto_invia_un_jpeg_solo_su_richiesta_diretta_della_chat_privata(self):
@@ -1373,7 +1382,8 @@ class TestBot(TestCase):
         self.assertEqual(cancellazioni[0], 2)
         self.assertCountEqual(cancellazioni, [2, 5, 50, 2])
         self.assertIn("/azzeraconferma a0b1c2", risposte[1])
-        self.assertIn("tutte le foto dello scanner", risposte[1])
+        for elemento in ("file CSV", "le foto", "le code di scansione", "carte sospese", "Contatori e ID"):
+            self.assertIn(elemento, risposte[1])
         self.assertEqual(sum("Conferma non valida" in risposta for risposta in risposte), 3)
 
     def test_invio_foto_archiviata_con_id_e_scatola_libera(self):

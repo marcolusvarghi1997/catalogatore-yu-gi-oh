@@ -9,7 +9,7 @@ from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, car
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
 from .schema import (
-    CODICE_CARTA, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, METADATI_SCANSIONE,
+    CODICE_CARTA, COLONNE, COLONNE_VALORE, DA_COMPLETARE, DA_RIGUARDARE, ESITO, METADATI_SCANSIONE,
     campi_mancanti, riga_da_dati, segnaposto_revisione, verifica_uguaglianza,
 )
 
@@ -78,7 +78,9 @@ class CatalogoSincronizzato:
                                          ignora=COLONNE_VALORE)
                 else:
                     finali[identificativo] = riga
-            if intestazioni_locali != COLONNE or list(correnti.items()) != list(finali.items()):
+            if (finali or intestazioni_locali) and (
+                intestazioni_locali != COLONNE or list(correnti.items()) != list(finali.items())
+            ):
                 self.locale.scrivi(finali)
         return totale
 
@@ -149,7 +151,7 @@ class CatalogoSincronizzato:
                 _, locali = self.locale.leggi()
                 riga = dict(zip(COLONNE, locali[identificativo]))
                 campi = campi_da_aggiungere(riga)
-            if campi and riga[ESITO] == DA_RIGUARDARE and not campi_mancanti(riga | campi):
+            if campi and riga[ESITO] in {DA_RIGUARDARE, DA_COMPLETARE} and not campi_mancanti(riga | campi):
                 campi = campi | {ESITO: MANUALE, "Fonte riconoscimento": MANUALE}
             if identificativo in online:
                 aggiornamenti = {}

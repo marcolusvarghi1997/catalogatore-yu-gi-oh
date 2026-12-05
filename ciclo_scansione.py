@@ -385,6 +385,8 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
         collegamento.aggiorna_coda = aggiorna_coda
         stato, ir = collegamento.stato()
         sessione.aggiorna(esp32=[stato, ir], porta_esp32=porta_seriale)
+        if collegamento.versione != protocollo.VERSIONE_PROTOCOLLO:
+            raise protocollo.ErroreESP32(f"Carica il firmware ESP32 con protocollo {protocollo.VERSIONE_PROTOCOLLO}.")
         if stato != "IDLE":
             raise protocollo.ErroreESP32(f"ESP32 in stato {stato}. Verifica il ciclo in corso.")
         esito = 0

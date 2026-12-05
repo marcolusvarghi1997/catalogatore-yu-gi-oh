@@ -33,8 +33,9 @@ from archivio.foto import (
     normalizza_id_scansione, valida_scatola,
 )
 from archivio.stato import (
-    BLOCCO_SCANNER, COUNT_FILE, FILE_ERRORI, FILE_STATO, PENDENTE, RICHIESTA_ARRESTO,
-    blocco_esclusivo, lavori_ocr, registra_errore, registra_evento, scrivi_json,
+    BLOCCO_SCANNER, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, FILE_ERRORI, FILE_STATO, PENDENTE,
+    REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr, registra_errore, registra_evento,
+    scrivi_json,
 )
 
 from catalogo.correzioni import opzioni_completamento
@@ -55,9 +56,6 @@ from telegram.terminali import esegui_in_terminale
 CURSORE = DATI / "telegram_cursore.json"
 CONFIG = DATI / "telegram.json"
 BLOCCO_BOT = DATI / "telegram.lock"
-CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
-CODA_ARCHIVIAZIONI = DATI / "telegram_archiviazioni"
-REGISTRO_CARTE_CHAT = DATI / "telegram_carte_chat"
 BLOCCO_CARTE_CHAT = Lock()
 CICLI_MANUTENZIONE = {
     "servo": "SERVO_CYCLE", "motore": "DC_PULSE", "piattaforma": "RECOVER",
@@ -582,7 +580,7 @@ def stato_corrente(recupero=None):
         foglio = stato.get("foglio", foglio)
     componenti = "\n".join((
         "Componenti", f"ESP32 · {esp32}", f"IR · {ir_stato}",
-        f"Motore DC · {motore({'FEED', 'STEPPER_OVERRUN', 'DC_OVERRUN', 'RECOVERY_FEED', 'MANUAL_DC'})}",
+        f"Motore DC · {motore({'FEED', 'STEPPER_OVERRUN', 'DC_OVERRUN', 'RECOVERY_DC', 'RECOVERY_FEED', 'MANUAL_DC'})}",
         f"Motore passo-passo · {motore({'FEED', 'STEPPER_OVERRUN', 'RECOVERY_FEED'})}",
         f"Servo piattaforma · {servo}", f"Fotocamera · {fotocamera}", f"Display Turing · {display}",
         f"CSV · {'presente' if FILE_CATALOGO.is_file() else 'assente'}",
@@ -1030,7 +1028,8 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
             invio.send(messaggio("Recupero automatico riuscito", "IR libero. La scansione continua."))
         else:
             invio.send(messaggio("Recupero automatico avviato",
-                                  f"IR occupato. Lo scanner tenta di liberarlo, fino a {protocollo.RECUPERO_MAX} tentativi."))
+                                  f"IR occupato. Fino a {protocollo.RECUPERO_SOLO_DC_MAX} tentativi con solo DC, poi "
+                                  f"al massimo {protocollo.RECUPERO_MAX} con DC e stepper."))
 
     with invio:
         precedente = None
@@ -1243,7 +1242,8 @@ class ControlloScansione:
 
                     righe = reset_catalogo(scatola)
                     if scatola is None:
-                        esito = f"Archivio e foto eliminati. CSV e Google Sheets azzerati. Righe rimosse · {righe}"
+                        self.preventivi.clear()
+                        esito = (f"CSV, foto e code eliminati. Google Sheets e contatori azzerati. Righe rimosse · {righe}")
                     else:
                         esito = (f"Scatola · {scatola}\nScansioni rimosse · {righe}\n"
                                  "Cancellata dal CSV, da Google Sheets e dall’archivio foto. Contatore a zero.")
@@ -1261,7 +1261,8 @@ class ControlloScansione:
                 if comando == "piattaforma" and str(errore) == "IR_BLOCKED":
                     dettaglio = "IR ancora occupato dopo l’apertura e chiusura della piattaforma."
                 elif comando == "ciclorecupero" and str(errore) == "IR_BLOCKED":
-                    dettaglio = f"IR ancora occupato dopo {protocollo.RECUPERO_MAX} tentativi. Motori fermi."
+                    dettaglio = (f"IR ancora occupato dopo {protocollo.RECUPERO_SOLO_DC_MAX + protocollo.RECUPERO_MAX} "
+                                 "tentativi. Motori fermi.")
                 elif comando in {"azzerascatola", "azzeracatalogo"} and not isinstance(errore, ValueError):
                     istruzione = f"/{comando} {argomento}" if argomento else f"/{comando}"
                     dettaglio = f"Per riprovare, invia {istruzione} e conferma con il nuovo codice."
@@ -1561,8 +1562,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         nonlocal richiesta_reset
         codice = token_hex(3)
         if scatola is None:
-            dettaglio = ("Saranno eliminate tutte le righe del CSV e della scheda Carte in Google Sheets, "
-                         "tutte le foto dello scanner, la coda foto di Telegram e le scansioni sospese già archiviate.")
+            dettaglio = ("Saranno eliminati il file CSV, tutte le righe della scheda Carte in Google Sheets, "
+                         "le foto, le code di scansione e le carte sospese. Contatori e ID ripartiranno da zero.")
         else:
             dettaglio = (f"Scatola · {scatola}\nSaranno eliminate tutte le sue righe dal CSV e dalla scheda Carte "
                          "in Google Sheets, le foto archiviate, i relativi invii in coda e le sospensioni archiviate.")

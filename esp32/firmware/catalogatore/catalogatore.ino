@@ -1,5 +1,4 @@
 #include <Arduino.h>
-#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -15,9 +14,12 @@ constexpr uint8_t HALF_STEPS[] = {0b0001, 0b0011, 0b0010, 0b0110,
 constexpr uint32_t WATCHDOG_MS = 2000;
 constexpr uint32_t CLEAR_MS = 1000;
 constexpr uint32_t CLEAR_STABLE_MS = 250;
-constexpr int PROTOCOL_VERSION = 7;
+constexpr int PROTOCOL_VERSION = 8;
 constexpr int MANUAL_DC_DUTY = 600;
 constexpr uint32_t MANUAL_DC_MS = 500;
+constexpr int RECOVERY_DC_DUTY = 600;
+constexpr int RECOVERY_DC_ATTEMPTS = 5;
+constexpr int RECOVERY_BOTH_MAX = 20;
 constexpr int SECOND_PHOTO_DEG = 60;
 constexpr int FINAL_PHOTO_DEG = 80;
 
@@ -31,10 +33,12 @@ struct Settings {
 Settings settings{};
 
 enum Phase { IDLE, INITIAL_HOME, DC_START, FEED, STEPPER_OVERRUN, DC_OVERRUN,
-             RECOVERY_FEED, RECOVERY_PAUSE, WAIT_CAPTURE, RETAKE_POSITION, WAIT_RETAKE_CAPTURE,
+             RECOVERY_START, RECOVERY_DC, RECOVERY_FEED, RECOVERY_PAUSE,
+             WAIT_CAPTURE, RETAKE_POSITION, WAIT_RETAKE_CAPTURE,
              EJECT_OPEN, EJECT_HOME, WAIT_CLEAR, MANUAL_DC };
 const char *const PHASE_NAMES[] = {"IDLE", "HOMING", "DC_START", "FEED", "STEPPER_OVERRUN",
-                                   "DC_OVERRUN", "RECOVERY_FEED", "RECOVERY_PAUSE", "CAPTURE",
+                                   "DC_OVERRUN", "RECOVERY_START", "RECOVERY_DC",
+                                   "RECOVERY_FEED", "RECOVERY_PAUSE", "CAPTURE",
                                    "RETAKE_POSITION", "RETAKE_CAPTURE", "EJECT_OPEN", "EJECT_HOME", "WAIT_CLEAR", "MANUAL_DC"};
 Phase phase = IDLE;
 bool dcPwmReady = false;
@@ -179,7 +183,7 @@ void startRecoveryAttempt(uint32_t now) {
     waitingForClear = false;
     ++recoveryAttempt;
     Serial.printf("RECOVERING %d\n", recoveryAttempt);
-    enter(DC_START, now);
+    enter(RECOVERY_START, now);
 }
 
 void startCycle(uint32_t now) {
@@ -210,7 +214,7 @@ void configure(const char *args) {
         !inRange(next.stepOverrunMs, 0, 30000) || !inRange(next.dcOverrunMs, 0, 30000) ||
         !inRange(next.detectMs, 100, 120000) || !inRange(next.polarity, LOW, HIGH) ||
         !inRange(next.recoveryDuty, 0, 1000) || !inRange(next.recoveryStepUs, 1000, 1000000) ||
-        !inRange(next.recoveryMs, 1, 30000) || !inRange(next.recoveryMax, 1, 100) ||
+        !inRange(next.recoveryMs, 1, 30000) || !inRange(next.recoveryMax, 1, RECOVERY_BOTH_MAX) ||
         !inRange(next.recoveryPauseMs, 0, 30000) || !inRange(next.closedDeg, 0, 270) ||
         !inRange(next.openDeg, FINAL_PHOTO_DEG + 1, 270) || next.closedDeg >= SECOND_PHOTO_DEG ||
         !inRange(next.servoMs, 0, 30000) ||
@@ -406,21 +410,18 @@ void loop() {
             }
             break;
         case DC_START: {
-            const bool recovering = recoveryAttempt != 0;
-            if (recovering && !irBlocked()) {
-                enter(RECOVERY_PAUSE, now);
+            if (irBlocked()) {
+                startRecoveryAttempt(now);
             } else if (elapsed >= static_cast<uint32_t>(settings.dcStartMs)) {
                 digitalWrite(DC_IN1, HIGH);
-                if (!setDcDuty(recovering ? settings.recoveryDuty : settings.boostDuty)) {
+                if (!setDcDuty(settings.boostDuty)) {
                     break;
                 }
-                lastStep = nowUs - (recovering ? settings.recoveryStepUs : settings.stepUs);
-                enter(recovering ? RECOVERY_FEED : FEED, now);
-                if (!recovering) {
-                    dcBoost = true;
-                    dcStartedAt = now;
-                    Serial.println("FEEDING");
-                }
+                lastStep = nowUs - settings.stepUs;
+                enter(FEED, now);
+                dcBoost = true;
+                dcStartedAt = now;
+                Serial.println("FEEDING");
             }
             break;
         }
@@ -453,25 +454,38 @@ void loop() {
                 }
             }
             break;
-        case RECOVERY_FEED:
-            if (!irBlocked() || elapsed >= static_cast<uint32_t>(settings.recoveryMs)) {
+        case RECOVERY_START:
+        case RECOVERY_DC:
+        case RECOVERY_FEED: {
+            const bool clear = !irBlocked();
+            if (clear || (phase != RECOVERY_START && elapsed >= static_cast<uint32_t>(settings.recoveryMs))) {
                 stopStepper();
                 stopDc();
                 if (dcPwmReady) {
+                    waitingForClear = clear;
+                    clearSince = now;
                     enter(RECOVERY_PAUSE, now);
                 } else {
                     fail("DC_PWM");
                 }
-            } else {
+            } else if (phase == RECOVERY_START && elapsed >= static_cast<uint32_t>(settings.dcStartMs)) {
+                const bool dcOnly = recoveryAttempt <= RECOVERY_DC_ATTEMPTS;
+                digitalWrite(DC_IN1, HIGH);
+                if (setDcDuty(dcOnly ? RECOVERY_DC_DUTY : settings.recoveryDuty)) {
+                    lastStep = nowUs - settings.recoveryStepUs;
+                    enter(dcOnly ? RECOVERY_DC : RECOVERY_FEED, now);
+                }
+            } else if (phase == RECOVERY_FEED) {
                 stepWhenDue(nowUs, settings.recoveryStepUs);
             }
             break;
+        }
         case RECOVERY_PAUSE:
             // Conferma l'IR libero a motori fermi, anche all'ultimo tentativo.
             if (irStableClear(now)) {
                 finishRecovery(now);
             } else if (!waitingForClear && elapsed >= static_cast<uint32_t>(settings.recoveryPauseMs)) {
-                if (recoveryAttempt >= settings.recoveryMax) {
+                if (recoveryAttempt >= RECOVERY_DC_ATTEMPTS + settings.recoveryMax) {
                     fail("IR_BLOCKED");
                 } else {
                     startRecoveryAttempt(now);
@@ -515,7 +529,7 @@ void loop() {
                 Serial.println("DONE");
                 break;
             }
-            if (elapsed >= CLEAR_MS) {
+            if (!waitingForClear && elapsed >= CLEAR_MS) {
                 recoveryEndsCycle = true;
                 startRecoveryAttempt(now);
             }

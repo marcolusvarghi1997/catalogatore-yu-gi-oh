@@ -98,7 +98,12 @@ def quotazioni_euro(sessione, chiavi, *, catalogo=DATI / "cardinfo.json", cache=
     esito = {}
     for chiave in chiavi:
         campi = ("low",) if len(chiave) > 2 and chiave[2] else ("low", "low-foil")
-        minimo = min((prezzi[id_, campo] for id_ in ids_per_carta.get(chiave, ())
+        minimo = min(((prezzi[id_, campo], id_) for id_ in ids_per_carta.get(chiave, ())
                       for campo in campi if (id_, campo) in prezzi), default=None)
-        esito[chiave] = testo_cella(minimo, COLONNA_CARDMARKET)
+        if minimo is None:
+            esito[chiave] = "", ""
+        else:
+            prezzo, prodotto = minimo
+            esito[chiave] = (testo_cella(prezzo, COLONNA_CARDMARKET),
+                            f"https://www.cardmarket.com/en/YuGiOh/Products?idProduct={prodotto}")
     return esito

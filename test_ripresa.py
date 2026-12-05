@@ -42,6 +42,18 @@ class RipresaTest(TestCase):
         self.assertEqual(collegamento.leggi_stato("STATUS 5 IDLE 1"), ("IDLE", 1))
         self.assertEqual(collegamento.leggi_stato("STATUS 6 MANUAL_DC 0"), ("MANUAL_DC", 0))
         self.assertEqual(collegamento.leggi_stato("STATUS 7 RECOVERY_PAUSE 1"), ("RECOVERY_PAUSE", 1))
+        self.assertEqual(collegamento.leggi_stato("STATUS 8 RECOVERY_DC 0"), ("RECOVERY_DC", 0))
+        self.assertEqual(collegamento.versione, protocollo.VERSIONE_PROTOCOLLO)
+
+    def test_configurazione_recupero_limita_i_tentativi_con_stepper(self):
+        protocollo = operazioni.protocollo
+        collegamento = Mock()
+        protocollo.configura_esp32(collegamento, 0)
+        comando, *parametri = collegamento.invia.call_args.args[0].split()
+        self.assertEqual(comando, "CONFIG")
+        self.assertEqual(len(parametri), 20)
+        self.assertEqual(parametri[11], "20")
+        self.assertAlmostEqual(protocollo.tempo_massimo_recupero(), 110)
 
     def test_ciclo_recupero_segna_la_prossima_foto_se_ir_era_occupato(self):
         ciclo = operazioni.protocollo.CICLO_RECUPERO_IR

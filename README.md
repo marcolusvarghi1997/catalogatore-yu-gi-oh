@@ -2,13 +2,13 @@
 
 ![Dallo scanner ESP32 con telefono Android al riconoscimento OCR, al catalogo e al bot Telegram](docs/banner.webp)
 
-Catalogatore per Windows che controlla uno scanner ESP32, fotografa le carte con un telefono Android via USB e le riconosce con OCR locale. Salva le scansioni in CSV e le sincronizza con Google Sheets. Da Telegram puoi avviare le scansioni, vedere la webcam in diretta e correggere i riconoscimenti. Il catalogo riporta le quotazioni di TCGplayer, Trading Card Mint e Cardmarket.
+Catalogatore per Windows che controlla uno scanner ESP32, fotografa le carte con un telefono Android via USB e le riconosce con OCR locale. Salva le scansioni in CSV e le sincronizza con Google Sheets. Da Telegram puoi avviare le scansioni, vedere la webcam in diretta e correggere i riconoscimenti. Il catalogo mostra prezzi in euro e link distinti per TCGplayer e Cardmarket.
 
 [Pagina del progetto](https://marcolusvarghi1997.github.io/catalogatore-yu-gi-oh/)
 
 ## Installazione
 
-Servono Windows, Python 3.12 a 64 bit, un telefono Android 6 o superiore con fotocamera posteriore, un cavo USB dati e uno scanner ESP32. Il display Turing è facoltativo. Con Arduino IDE e il core ESP32, carica lo [sketch del catalogatore](esp32/firmware/catalogatore/catalogatore.ino). Le assegnazioni dei pin sono all’inizio dello sketch.
+Servono Windows, Python 3.12 a 64 bit, un telefono Android 6 o superiore con fotocamera posteriore, un cavo USB dati e uno scanner ESP32. Il display Turing è facoltativo.
 
 Esegui questi comandi in PowerShell dalla cartella del progetto.
 
@@ -21,6 +21,18 @@ Invoke-WebRequest 'https://db.ygoprodeck.com/api/v7/cardinfo.php?language=it' -O
 ```
 
 Il catalogo inglese serve per riconoscimento e quotazioni. Quello italiano aggiunge i nomi e i testi localizzati. [API YGOPRODeck](https://ygoprodeck.com/api-guide/)
+
+### Firmware ESP32
+
+Con il bot fermo, apri lo [sketch del catalogatore](esp32/firmware/catalogatore/catalogatore.ino) in Arduino IDE con il core ESP32. Seleziona **ESP32 Dev Module** e la porta dell’adattatore **CH340**, quindi carica lo sketch. Le assegnazioni dei pin sono all’inizio dello sketch. Con Arduino CLI e il core `esp32:esp32` già installato, puoi caricarlo dalla cartella del progetto con questi comandi, sostituendo `COM4` con la porta dello scanner.
+
+```powershell
+arduino-cli compile --fqbn esp32:esp32:esp32 --output-dir build/firmware esp32/firmware/catalogatore
+arduino-cli upload --fqbn esp32:esp32:esp32 --port COM4 --input-dir build/firmware esp32/firmware/catalogatore
+.\.venv\Scripts\python.exe scanner.py --stato-esp32 --port COM4
+```
+
+Il firmware attuale risponde `STATUS 8 IDLE <livello IR>` al comando seriale `STATUS` a 115200 baud. Il catalogatore richiede il protocollo 8 per le scansioni e per `/ciclorecupero`.
 
 ### Fotocamera Android via USB
 
@@ -47,7 +59,7 @@ L’app imposta lo zoom 2× già durante la messa a fuoco e seleziona il JPEG pi
    ```
 
 3. Prepara `risorse/retro-tcg.jpg` fotografando il retro di una carta TCG, dritto e ben illuminato. Il riferimento usa un’immagine quadrata con la carta centrata tra il 15,5% e l’84,5% della larghezza e fasce bianche ai lati. Per calibrare il ritaglio e il controllo della piattaforma vuota, acquisisci un PNG con il telefono montato e la piattaforma a 60°. Imposta il ritaglio in `dati/area_android_60.json` come array `[sinistra, alto, destra, basso]` con coordinate da 0 a 1. Salva il 64% centrale del ritaglio della piattaforma vuota, ridimensionato a 32 × 32 pixel, in `risorse/piattaforma-vuota-android.png`.
-4. Esegui `.\.venv\Scripts\python.exe scanner.py --sincronizza` per inizializzare le intestazioni del foglio e il CSV. Avvia `Avvia catalogatore.cmd` e invia `/status` al bot dalla chat privata.
+4. Esegui `.\.venv\Scripts\python.exe scanner.py --sincronizza` per inizializzare o migrare le intestazioni del foglio. Il CSV viene creato alla prima scansione o quando il foglio contiene già carte. Avvia `Avvia catalogatore.cmd` e invia `/status` al bot dalla chat privata.
 
 Windows apre una console per Telegram, OCR, Google Sheets e display Turing. Acquisizione, aggiornamento prezzi e strumenti della diretta o della calibrazione aprono la propria console quando partono. Il file `dati/catalogatore.log` registra apertura e chiusura delle scansioni e gli esiti OCR con data, ora, secondi e fuso. Per arrestare il programma usa `Ctrl+C` nella console **Telegram**. Durante una scansione invia prima `/stopscan` e attendi la fine del ciclo.
 
@@ -74,12 +86,12 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/catalogocsv` | Invia nella chat privata una copia aggiornata del CSV locale come allegato. |
 | `/puliscichat` | Cerca i messaggi da cancellare negli ultimi 500 ID della chat privata, incluso il comando. Telegram consente la cancellazione entro 48 ore. |
 | `/sincronizza` | Allinea CSV e Google Sheets e completa eventuali salvataggi interrotti. |
-| `/azzeracatalogo` | Genera un codice valido per 5 minuti da inviare con `/azzeraconferma`. Dopo la conferma, elimina tutte le righe della scheda Carte e del CSV, le foto dello scanner, la coda foto di Telegram e le scansioni sospese già archiviate. Conserva le intestazioni. |
+| `/azzeracatalogo` | Richiede l’azzeramento completo. Invia `/azzeraconferma CODICE` entro 5 minuti per eliminare il CSV, svuotare la scheda Carte, eliminare foto, code e scansioni sospese e azzerare contatori e progressivo. |
 | `/pendente`, `/archiviapendente ID` | Consultano e archiviano una scansione sospesa. |
 | `/servo` | Fa completare al servomotore un ciclo di apertura e chiusura. |
 | `/motore` | Fa girare il motore DC al 60% PWM per 0,5 secondi, poi lo ferma. |
 | `/piattaforma` | Apre e richiude la piattaforma e controlla che il sensore IR sia libero. |
-| `/ciclorecupero` | Prova a liberare l’IR con il motore DC e lo stepper, fino a 30 tentativi. Entrambi si fermano appena l’IR si libera. |
+| `/ciclorecupero` | Prova a liberare l’IR con massimo 5 tentativi di solo motore DC al 60%, seguiti, se serve, da massimo 20 con DC e stepper. |
 
 Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Telegram apre automaticamente la risposta al messaggio del bot. Inserisci i valori entro cinque minuti. Il bot elimina la domanda quando il flusso passa alla successiva. Dopo la calibrazione rimuove anche **Apri calibrazione**. Per **Foto** e **Manutenzione** ricevi direttamente l’esito.
 
@@ -87,13 +99,15 @@ Usa **❌** sotto un messaggio del bot per eliminarlo. Per le foto delle carte d
 
 Per cancellare una scatola, ferma prima la scansione. Se la cancellazione si interrompe, ripeti `/azzerascatola` con lo stesso codice scatola e conferma con il nuovo codice ricevuto.
 
+Per ripartire da un archivio vuoto, ferma la scansione e usa `/azzeracatalogo` nella chat privata. La scheda **Carte** conserva intestazioni, formattazione e totali a zero. La scansione successiva riparte da `000001`. Restano disponibili configurazione, calibrazione, file di riferimento, registri operativi e cronologia della chat Telegram. Se l’azzeramento si interrompe, la sincronizzazione si ferma fino al prossimo `/azzeracatalogo` confermato.
+
 Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e totale, rispondi **sì** per catalogare anche la prima carta oppure **no** per usarla solo per calibrare. Il bot fotografa a 60°, scarica la carta e invia **Apri calibrazione**. Trascina il rettangolo intorno all’intera carta e salva entro cinque minuti. L’editor propone il ritaglio precedente, se disponibile. Le scansioni successive partono dopo la conferma. La Mini App usa `cloudflared` e verifica i dati firmati della chat autorizzata per accedere allo scatto. Da terminale si apre l’editor locale Windows.
 
 Il display Turing mostra in bianco le carte scaricate nella scatola e in turchese le carte catalogate. Il conteggio in turchese include sia quelle con nome, codice set e codice univoco, sia quelle segnate **🟨 Da riguardare**. La differenza tra i due conteggi indica quante carte scaricate aspettano ancora un esito. Quando compili una carta già segnata, resta conteggiata una sola volta. Una carta usata soltanto per calibrare viene scaricata e resta fuori dai conteggi della scatola.
 
 Al termine dello scarico, Telegram indica l’ora, il motivo, il numero di carte scaricate e l’eventuale coda OCR. Se l’invio fallisce, il bot conserva l’avviso su disco e riprova. Il motivo resta visibile in `/riepilogo`.
 
-Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Il DC e lo stepper si fermano al primo segnale di IR libero e il firmware conferma lo sblocco a motori fermi. Se l’IR resta occupato, ogni tentativo ha un limite di 4 secondi e il recupero termina dopo 30 tentativi. Telegram segnala l’esito e invia il JPEG della prima carta dopo lo sblocco. `/ciclorecupero` esegue lo stesso recupero da **Manutenzione**, a scanner fermo, con il firmware ESP32 con protocollo 7. Puoi anche scrivere `/ciclo recupero`. `/archiviapendente ID` richiede che il sensore IR sia libero.
+Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Prova fino a 5 volte con il solo motore DC al 60%. Se l’IR resta occupato, prova fino a 20 volte con il DC al 65% e lo stepper. Ogni tentativo dura fino a 4 secondi a motori avviati. Appena l’IR si libera, i motori si fermano e il firmware aspetta 250 ms di segnale stabile prima di riprendere il ciclo. Se l’IR resta occupato al termine dei tentativi, i motori restano fermi e il bot segnala il blocco. Telegram invia il JPEG della prima carta dopo lo sblocco. `/ciclorecupero` esegue lo stesso recupero da **Manutenzione**, a scanner fermo. Puoi anche scrivere `/ciclo recupero`. `/archiviapendente ID` richiede che il sensore IR sia libero.
 
 ## Webcam USB e diretta Telegram
 
@@ -111,7 +125,9 @@ Il video in diretta è ruotato di 180° per compensare il montaggio capovolto de
 
 ## Catalogo e acquisizione
 
-Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la scheda Carte. Le statistiche sopra le intestazioni si aggiornano a partire dalle righe del catalogo. Dopo ogni inserimento Google Sheets adatta le colonne al contenuto. Le prime colonne sono **ID scansione**, **Nome carta**, **Codice set**, **Codice univoco carta**, **Rarità** e **Rarità possibili**. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
+Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la scheda Carte. La prima riga mostra scansioni, carte riconosciute e totali separati per fonte. Il foglio usa Arial 10 e larghezze fisse per le prime colonne, così le etichette dei totali restano leggibili. Le prime colonne sono **ID scansione**, **Nome carta**, **Codice set**, **Codice univoco carta**, **Rarità** e **Rarità possibili**. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
+
+**Esito riconoscimento** indica se una carta è **Riconosciuta**, **Da completare**, **Carta capovolta**, **Modifica manuale** o **DA RIGUARDARE**. L’allineamento compila gli esiti mancanti anche per le righe esistenti.
 
 Per ogni carta lo scanner acquisisce la sequenza a 40°, 60° e 80°. Aspetta 1,5 secondi dopo ogni cambio di inclinazione e almeno 1,5 secondi dopo l’ultimo scatto prima dello scarico. Durante l’alimentazione normale il motore DC usa un PWM fisso al 30%. Prima dello scarico salva i JPEG nella coda su disco `dati/ocr_pendente/`. Il processo OCR legge le carte già scaricate e registra i risultati nel CSV anche a scanner fermo. Il bot sincronizza Google Sheets in un processo separato. `/pendente` mostra quanti lavori restano.
 
@@ -137,16 +153,24 @@ id: 46986414
 
 In caso di interruzione, `/pendente` mostra lo stato della carta sospesa e l’eventuale JPEG di recupero in `dati/`.
 
-Se correggi il nome, il codice set o il codice univoco direttamente in Google Sheets, il bot ricalcola i campi collegati, contrassegna i dati OCR come **Modifica manuale** e riallinea il CSV. Usa **Rarità possibili** per scegliere una variante nella colonna **Rarità**. Il bot controlla il foglio ogni 20 secondi e rinnova le quotazioni ogni 12 ore. Un cambio di rarità aggiorna la ricerca per tutte le fonti. **Valore carta (€)** è il minimo delle offerte confrontabili per la stampa. [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) · [Trading Card Mint](https://www.tradingcardmint.com/) · [Cambio BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html)
+Se correggi il nome, il codice set o il codice univoco direttamente in Google Sheets, il bot ricalcola i campi collegati, contrassegna i dati OCR come **Modifica manuale** e riallinea il CSV. Usa **Rarità possibili** per scegliere una variante nella colonna **Rarità**. Il bot controlla il foglio ogni 20 secondi e rinnova le quotazioni ogni 12 ore. Un cambio di rarità aggiorna la ricerca per entrambe le fonti. Usa `/aggiornavalori` per un aggiornamento manuale.
 
-**Prezzo Cardmarket (€)** usa il minimo giornaliero per la stampa. La cella resta vuota quando Cardmarket non permette di distinguere la rarità selezionata. I prezzi si riferiscono alla singola carta, spedizione esclusa. [Listino Cardmarket](https://www.cardmarket.com/en/Magic/Data/Price-Guide)
+Le colonne sono **Prezzo TCGplayer (€)**, **Prezzo Cardmarket (€)**, **Link TCGplayer**, **Link Cardmarket**. TCGplayer usa il minimo della stampa convertito con il cambio BCE. Cardmarket usa il minimo giornaliero del prodotto abbinato. Quando manca una quotazione o la rarità è ambigua, prezzo e link di quella fonte restano vuoti. I prezzi sono per singola carta e non includono la spedizione. La migrazione conserva le vecchie quotazioni TCGplayer con un link TCGplayer e rimuove i precedenti riferimenti ad altri negozi dalla nuova colonna. [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) · [Cambio BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) · [Listino Cardmarket](https://www.cardmarket.com/en/YuGiOh/Data/Price-Guide)
 
 ## Diagnostica
 
 - `scanner.py --dispositivi` elenca le porte senza aprirle. L’adattatore ESP32 CH340 `1A86:7523` viene individuato automaticamente se è l’unico rilevato.
 - `scanner.py --stato-esp32`, `scanner.py --prova-foto dati/prova.png` e `scanner.py --verifica-foglio` verificano separatamente seriale, Android USB e accesso Google Sheets.
-- Lo sketch usa il protocollo 7. I protocolli 5 e 6 restano compatibili con le scansioni. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
+- `scanner.py --stato-esp32` legge lo stato e l’IR a motori fermi. I firmware con protocollo 5–7 sono riconosciuti dalla diagnostica. Per usare lo scanner con il recupero in due fasi, carica il firmware con protocollo 8. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
 
 ## Test
 
 Esegui `.\.venv\Scripts\python.exe -B -m unittest discover` dalla cartella del progetto. Le prove verificano separatamente riconoscimento, ciclo con periferiche simulate, persistenza CSV, sincronizzazione Sheets e comandi Telegram. Dopo l’installazione, controlla il menu Telegram e la scheda Carte. Per il collaudo con l’hardware, usa `/foto` e poi prova una carta, controlla la riga in entrambi gli archivi e richiedi il JPEG con il suo ID.
+
+Con Zig installato, puoi riprodurre la regressione del firmware con IR, GPIO e PWM simulati. Il test copre le due fasi del recupero, la conferma di IR libero, i rimbalzi del sensore, lo stop e il ritorno al ciclo normale.
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+zig c++ -std=c++17 -I esp32/firmware/test esp32/firmware/test/recupero.cpp -o build/recupero-test.exe
+.\build\recupero-test.exe
+```

@@ -12,8 +12,9 @@ import requests
 from archivio.file_locali import riprova_permesso, scrivi_atomico
 from archivio.foto import CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, PROGRESSIVO_SCANSIONI, valida_scatola
 from archivio.stato import (
-    BLOCCO_OCR, CARTELLA_OCR, COUNT_FILE, FILE_STATO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
-    blocco_esclusivo, lavori_ocr, scrivi_json,
+    BLOCCO_OCR, CARTELLA_OCR, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, FILE_STATO,
+    FOTO_DOPO_RECUPERO, PENDENTE, REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr,
+    scrivi_json,
 )
 
 from .cardmarket import quotazioni_euro
@@ -22,7 +23,6 @@ from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, leggi_azzeram
 from .schema import CELLE_VALORE, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, testo_cella
 from .sincronizzazione import CatalogoSincronizzato, I_EDITABILI, I_FONTE, MANUALE
 from .tcgplayer import TCGPlayer
-from .trading_card_mint import TradingCardMint
 
 
 BCE = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
@@ -64,7 +64,9 @@ def _reset_catalogo(locale, scatola):
     foto, coda = dati / "foto", dati / CARTELLA_CODA_FOTO.name
     ocr = dati / CARTELLA_OCR
     bersaglio_foto = foto / scatola if scatola is not None else foto
-    if any(cartella.resolve() != cartella for cartella in (foto, coda, ocr, bersaglio_foto)):
+    code_telegram = tuple(dati / coda.name for coda in (CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, REGISTRO_CARTE_CHAT))
+    cartelle = (foto, coda, ocr, *code_telegram) if scatola is None else (bersaglio_foto,)
+    if any(cartella.resolve() != cartella for cartella in (foto, coda, *cartelle)):
         raise ValueError("L’archivio foto contiene un percorso reindirizzato.")
     if scatola is not None and lavori_ocr(dati / PENDENTE.name):
         raise ValueError("Ci sono scansioni in attesa di OCR. Riprendile prima di azzerare una scatola.")
@@ -102,7 +104,8 @@ def _reset_catalogo(locale, scatola):
 
     with locale.transazione():
         if scatola is None:
-            locale.scrivi({})
+            riprova_permesso(locale.percorso.unlink, missing_ok=True)
+            locale.percorso.with_suffix(".sincronizzato").unlink(missing_ok=True)
             locale.azzeramenti_scatole.unlink(missing_ok=True)
             for file in (PROGRESSIVO_SCANSIONI, FILE_STATO, RICHIESTA_ARRESTO, PENDENTE, FOTO_DOPO_RECUPERO):
                 (dati / file.name).unlink(missing_ok=True)
@@ -116,7 +119,6 @@ def _reset_catalogo(locale, scatola):
                 if json.loads(stato.read_bytes()).get("scatola") == scatola:
                     scrivi_atomico(dati / COUNT_FILE.name, lambda file: file.write(b"0\n"))
                     riprova_permesso(stato.unlink)
-        cartelle = (foto, coda, ocr) if scatola is None else (bersaglio_foto,)
         for cartella in cartelle:
             with suppress(FileNotFoundError):
                 rmtree(cartella)
@@ -151,16 +153,14 @@ def cambio_usd(sessione):
     raise ValueError("La BCE non ha restituito un cambio USD/EUR valido.")
 
 
-def minimo_euro(tcgplayer, mint, codice, nome_set, cambio, rarita=""):
+def minimo_euro(tcgplayer, codice, nome_set, cambio, rarita=""):
     try:
-        offerte_tcg = tcgplayer.offerte_usd(codice, nome_set, rarita)
+        offerte = tcgplayer.offerte_usd(codice, nome_set, rarita)
     except (OSError, ValueError, KeyError) as errore:
         print(f"TCGplayer · {codice} · {type(errore).__name__}")
-        offerte_tcg = None
-    offerte_mint = mint.offerte_usd(codice, rarita)
-    offerte = (offerte_tcg or []) + (offerte_mint or [])
+        return None, None
     if not offerte:
-        return (None, None) if offerte_tcg is None or offerte_mint is None else ("", "")
+        return (None, None) if offerte is None else ("", "")
     prezzo, link = min(offerte)
     euro = (prezzo / cambio).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return testo_cella(max(Decimal("0.01"), euro), COLONNE_VALORE[0]), link
@@ -178,7 +178,7 @@ def _chiave_stampa(riga):
 
 
 def _edizione(riga):
-    return (*_chiave_stampa(riga), *(riga[indice] for indice in I_EDITABILI))
+    return (*_chiave_stampa(riga), *(riga[indice] for indice in I_EDITABILI), riga[COLONNE.index("Data e ora")])
 
 
 def _valutabile(riga):
@@ -200,16 +200,12 @@ def aggiorna_valori(preventivi=None):
     da_valutare = {identificativo: _chiave_stampa(riga)
                    for identificativo, riga in righe.items() if _valutabile(riga)}
     preventivi = {} if preventivi is None else preventivi
-    for chiave, valori in preventivi.items():
-        if len(valori) == 2:
-            valore, link = valori
-            preventivi[chiave] = valore, None, link
-    da_cercare = (None, None, None)
+    da_cercare = (None,) * len(COLONNE_VALORE)
     mancanti = dict.fromkeys(chiave for chiave in da_valutare.values()
                              if None in preventivi.get(chiave, da_cercare))
     if mancanti:
         with requests.Session() as sessione:
-            tcgplayer, mint = TCGPlayer(sessione), TradingCardMint(sessione)
+            tcgplayer = TCGPlayer(sessione)
             cm_da_cercare = [chiave for chiave in mancanti if preventivi.get(chiave, da_cercare)[1] is None]
             cardmarket = {}
             if cm_da_cercare:
@@ -224,10 +220,11 @@ def aggiorna_valori(preventivi=None):
                 except (OSError, ValueError, ArithmeticError, ElementTree.ParseError) as errore:
                     print(f"Cambio BCE non disponibile per questo aggiornamento · {type(errore).__name__}")
             for chiave in mancanti:
-                valore, cm, link = preventivi.get(chiave, da_cercare)
+                valore, cm, link, link_cm = preventivi.get(chiave, da_cercare)
                 if valore is None and cambio is not None:
-                    valore, link = minimo_euro(tcgplayer, mint, *chiave[:2], cambio, *chiave[2:])
-                preventivi[chiave] = valore, cardmarket.get(chiave, cm), link
+                    valore, link = minimo_euro(tcgplayer, *chiave[:2], cambio, *chiave[2:])
+                cm, link_cm = cardmarket.get(chiave, (cm, link_cm))
+                preventivi[chiave] = valore, cm, link, link_cm
     proposte = {}
     for identificativo, chiave in da_valutare.items():
         prezzo = preventivi.get(chiave)

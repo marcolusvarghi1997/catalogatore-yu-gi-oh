@@ -2,7 +2,7 @@ from time import monotonic, sleep
 
 import serial
 BAUD = 115200
-VERSIONE_PROTOCOLLO = "7"
+VERSIONE_PROTOCOLLO = "8"
 CICLO_RECUPERO_IR = "RECOVERY_CYCLE"
 INTERVALLO_PING = 0.4
 ID_USB = (0x1A86, 0x7523)
@@ -19,10 +19,12 @@ TIMEOUT = 10              # Attesa massima per rilevare una carta
 IR_ATTIVO = 0             # Livello D0 quando l'IR è occupato
 
 # Recupero dell'IR (tempi in secondi)
-RECUPERO_DC = 0.65        # PWM DC da 0.0 a 1.0
+RECUPERO_SOLO_DC = 0.60   # PWM della prima fase, fisso nel firmware
+RECUPERO_SOLO_DC_MAX = 5  # Tentativi della prima fase, fissi nel firmware
+RECUPERO_DC = 0.65        # PWM DC nella fase con stepper
 RECUPERO_STEPPER = 0.1    # Intervallo tra passi
 RECUPERO_DURATA = 4.0     # Massimo per ogni tentativo a motori avviati
-RECUPERO_MAX = 30         # Numero massimo di tentativi
+RECUPERO_MAX = 20         # Massimo dei tentativi con DC e stepper
 RECUPERO_PAUSA = 0.1      # Pausa a motori fermi tra tentativi
 IR_LIBERO_STABILE = 0.25  # Conferma dell'IR libero a motori fermi nel firmware
 
@@ -81,7 +83,7 @@ class Collegamento:
         campi = riga.split()
         if len(campi) != 4 or campi[0] != "STATUS":
             return None
-        if campi[1] not in {"5", "6", VERSIONE_PROTOCOLLO}:
+        if campi[1] not in {"5", "6", "7", VERSIONE_PROTOCOLLO}:
             raise ErroreESP32(
                 f"Protocollo {campi[1]}. Carica il nuovo catalogatore.ino "
                 f"sull'ESP32 per usare il protocollo {VERSIONE_PROTOCOLLO}."
@@ -132,9 +134,16 @@ class Collegamento:
             elif riga == "STEPPER_STOPPED":
                 print(f"Stepper fermo. DC ancora attivo per {RITARDO_DC:g} s.")
             elif riga.startswith("RECOVERING "):
-                tentativo = riga.split(maxsplit=1)[1]
-                print(f"IR occupato. Tentativo di recupero {tentativo}/{RECUPERO_MAX}, "
-                      f"DC al {RECUPERO_DC:.1%}.")
+                numero = riga.removeprefix("RECOVERING ")
+                if not numero.isdigit():
+                    continue
+                tentativo = int(numero)
+                if tentativo <= RECUPERO_SOLO_DC_MAX:
+                    print(f"IR occupato. Tentativo {tentativo}/{RECUPERO_SOLO_DC_MAX} "
+                          f"con solo DC al {RECUPERO_SOLO_DC:.0%}.")
+                else:
+                    print(f"IR occupato. Tentativo {tentativo - RECUPERO_SOLO_DC_MAX}/{RECUPERO_MAX} "
+                          f"con DC al {RECUPERO_DC:.0%} e stepper.")
             elif riga == "IR_CLEAR":
                 print("IR liberato.")
         raise ErroreESP32(f"Tempo scaduto in attesa di {evento}.")
@@ -159,7 +168,10 @@ def configura_esp32(collegamento, polarita):
 
 
 def tempo_massimo_recupero():
-    return RECUPERO_MAX * (PAUSA_AVVIO_DC + RECUPERO_DURATA + max(RECUPERO_PAUSA, IR_LIBERO_STABILE))
+    # L'IR può liberarsi alla fine della pausa e tornare occupato appena prima della conferma.
+    return (RECUPERO_SOLO_DC_MAX + RECUPERO_MAX) * (
+        PAUSA_AVVIO_DC + RECUPERO_DURATA + RECUPERO_PAUSA + IR_LIBERO_STABILE
+    )
 
 
 def conferma_ir_libero(collegamento, polarita):

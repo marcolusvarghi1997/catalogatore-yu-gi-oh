@@ -7,7 +7,8 @@ from urllib.parse import quote
 from archivio.file_locali import DATI
 
 from .schema import (
-    CODICE_CARTA, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, NUMERO,
+    COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, LINK_TCGPLAYER,
+    NUMERO, RINOMINA_COLONNE, VECCHIO_LINK, VECCHIO_PREZZO,
     leggi_catalogo, riga_catalogo, testo_cella,
     verifica_uguaglianza,
 )
@@ -15,11 +16,6 @@ from .schema import (
 
 SCHEDA = "'Carte'"
 ETICHETTA_STATISTICHE = "Scansioni"
-STATISTICHE = (
-    ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "Carte riconosciute",
-    f'=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*(J3:J<>"{DA_RIGUARDARE}"))',
-    "Valore totale (€)", "=SUM(G3:G)", "Totale Cardmarket (€)", "=SUM(H3:H)",
-)
 FILE_ID_FOGLIO = DATI / "foglio-id.txt"
 
 
@@ -44,6 +40,15 @@ def colonna_a1(numero):
     return lettere
 
 
+COLONNA_ESITO_A1 = colonna_a1(COLONNE.index(ESITO) + 1)
+STATISTICHE = (
+    ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "Carte riconosciute",
+    f'=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
+    f'({COLONNA_ESITO_A1}3:{COLONNA_ESITO_A1}<>"{DA_RIGUARDARE}"))',
+    "Totale TCGplayer (€)", "=SUM(G3:G)", "Totale Cardmarket (€)", "=SUM(H3:H)",
+)
+
+
 def valore_google(valore, colonna):
     if colonna in COLONNE_NUMERICHE and NUMERO.fullmatch(valore):
         numero = float(valore)
@@ -60,6 +65,7 @@ class CatalogoGoogle:
         self.griglia = None
         self.preambolo = 0
         self.statistiche_valide = False
+        self.celle_migrazione = []
 
     @classmethod
     def da_ambiente(cls):
@@ -104,9 +110,20 @@ class CatalogoGoogle:
             for valore, atteso in zip(righe[0], STATISTICHE)
         ))
         righe = righe[self.preambolo:]
+        self.celle_migrazione = []
         if not righe:
             return (), {}
-        return tuple(righe[0]), leggi_catalogo(righe, "Google Sheets")
+        intestazioni = tuple(righe[0])
+        catalogo = leggi_catalogo(righe, "Google Sheets")
+        for numero, (valori, riga) in enumerate(zip(righe[1:], catalogo.values(), strict=True), 2):
+            originali = dict(zip(intestazioni, valori))
+            for vecchio, colonna in ((ESITO, ESITO), (VECCHIO_PREZZO, COLONNA_TCGPLAYER),
+                                     (VECCHIO_LINK, LINK_TCGPLAYER)):
+                indice = COLONNE.index(colonna)
+                prima = testo_cella(originali.get(vecchio), colonna)
+                if prima != riga[indice] and (colonna == ESITO or vecchio in originali):
+                    self.celle_migrazione.append((numero, indice, riga[indice]))
+        return intestazioni, catalogo
 
     def verifica_intestazioni(self):
         righe = self._valori(f"{SCHEDA}!1:2")
@@ -115,11 +132,11 @@ class CatalogoGoogle:
         leggi_catalogo(righe[:1], "Google Sheets")
 
     def migra(self, intestazioni):
-        if intestazioni == COLONNE and self.statistiche_valide:
+        if intestazioni == COLONNE and self.statistiche_valide and not self.celle_migrazione:
             return False
         self._riserva(2)
         foglio = self.griglia["sheetId"]
-        ordine = [CODICE_CARTA if colonna == "Passcode" else colonna for colonna in intestazioni]
+        ordine = [RINOMINA_COLONNE.get(colonna, colonna) for colonna in intestazioni]
         ordine.extend(colonna for colonna in COLONNE if colonna not in ordine)
         richieste = []
         for destinazione, colonna in enumerate(COLONNE):
@@ -144,13 +161,27 @@ class CatalogoGoogle:
                 "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 0},
                 "rows": righe, "fields": "userEnteredValue",
             }},
-            self._richiesta_larghezze(),
+            {"repeatCell": {"range": {"sheetId": foglio}, "cell": {"userEnteredFormat": {
+                "textFormat": {"fontFamily": "Arial", "fontSize": 10},
+            }}, "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)"}},
+            {"repeatCell": {"range": {"sheetId": foglio, "startColumnIndex": COLONNE.index(LINK_TCGPLAYER),
+                                      "endColumnIndex": COLONNE.index(LINK_TCGPLAYER) + 2},
+                            "cell": {"userEnteredFormat": {"wrapStrategy": "CLIP"}},
+                            "fields": "userEnteredFormat.wrapStrategy"}},
         ])
+        for numero, indice, valore in self.celle_migrazione:
+            cella = {"userEnteredValue": {"stringValue": valore}} if valore else {}
+            richieste.append({"updateCells": {
+                "start": {"sheetId": foglio, "rowIndex": numero, "columnIndex": indice},
+                "rows": [{"values": [cella]}], "fields": "userEnteredValue",
+            }})
+        richieste.extend(self._richieste_larghezze())
         risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": richieste})
         risposta.raise_for_status()
         self.griglia = None
         self.preambolo = 1
         self.statistiche_valide = True
+        self.celle_migrazione = []
         return True
 
     def evidenzia_revisioni(self):
@@ -161,9 +192,8 @@ class CatalogoGoogle:
         risposta.raise_for_status()
         scheda = risposta.json()["sheets"][0]
         foglio = scheda["properties"]["sheetId"]
-        colonna = colonna_a1(COLONNE.index(ESITO) + 1)
         condizione = {"type": "CUSTOM_FORMULA",
-                      "values": [{"userEnteredValue": f'=${colonna}3="{DA_RIGUARDARE}"'}]}
+                      "values": [{"userEnteredValue": f'=${COLONNA_ESITO_A1}3="{DA_RIGUARDARE}"'}]}
         regione = {"sheetId": foglio, "startRowIndex": 2, "endColumnIndex": len(COLONNE)}
         if any(regola.get("booleanRule", {}).get("condition") == condizione
                and regola.get("ranges") == [regione] for regola in scheda.get("conditionalFormats", [])):
@@ -241,15 +271,19 @@ class CatalogoGoogle:
         )
         risposta.raise_for_status()
 
-    def _richiesta_larghezze(self):
-        return {"autoResizeDimensions": {"dimensions": {
-            "sheetId": self.griglia["sheetId"], "dimension": "COLUMNS",
-            "startIndex": 0, "endIndex": len(COLONNE),
-        }}}
+    def _richieste_larghezze(self):
+        colonne = {"sheetId": self.griglia["sheetId"], "dimension": "COLUMNS"}
+        return [{"autoResizeDimensions": {"dimensions": colonne | {
+            "startIndex": 11, "endIndex": len(COLONNE),
+        }}}] + [{"updateDimensionProperties": {
+            "range": colonne | {"startIndex": inizio, "endIndex": fine},
+            "properties": {"pixelSize": larghezza}, "fields": "pixelSize",
+        }} for inizio, fine, larghezza in ((0, 1, 120), (1, 2, 280), (2, 3, 170), (3, 4, 160),
+                                           (4, 5, 170), (5, 6, 190), (6, 8, 205), (8, 10, 340), (10, 11, 180))]
 
     def _adatta_larghezze(self):
         risposta = self.sessione.post(
-            self.base + ":batchUpdate", json={"requests": [self._richiesta_larghezze()]}, timeout=15,
+            self.base + ":batchUpdate", json={"requests": self._richieste_larghezze()}, timeout=15,
         )
         risposta.raise_for_status()
 
@@ -319,8 +353,7 @@ class CatalogoGoogle:
         risposta = self.sessione.post(
             self.base + ":batchUpdate",
             json={"requests": [{"updateCells": {"range": rettangolo, "rows": [],
-                                               "fields": "userEnteredValue"}},
-                               self._richiesta_larghezze()]},
+                                               "fields": "userEnteredValue"}}] + self._richieste_larghezze()},
             timeout=15,
         )
         risposta.raise_for_status()
@@ -344,7 +377,7 @@ class CatalogoGoogle:
                                     "startIndex": indice, "endIndex": indice + 1})
         risposta = self.sessione.post(self.base + ":batchUpdate", timeout=60, json={
             "requests": [{"deleteDimension": {"range": intervallo}} for intervallo in intervalli]
-            + [self._richiesta_larghezze()],
+            + self._richieste_larghezze(),
         })
         risposta.raise_for_status()
         self.griglia = None

@@ -111,7 +111,7 @@ class TestSincronizzazione(TestCase):
             self.catalogo.sincronizza()
 
     def test_conserva_modifica_rarita_durante_la_scrittura_e_invalida_i_prezzi(self):
-        self.riga[CELLE_VALORE] = ["0.02", "0.14", "https://example.test/prezzo"]
+        self.riga[CELLE_VALORE] = ["0.02", "0.14", "https://example.test/tcg", "https://example.test/cardmarket"]
         self.locale.scrivi({self.id_scansione: self.riga})
         aggiornata = self.riga.copy()
         aggiornata[1:4] = ["Drago Bianco", "LOB-EN001", "89631139"]
@@ -121,7 +121,7 @@ class TestSincronizzazione(TestCase):
         self.assertEqual(self.catalogo.sincronizza(), 1)
         riga, = self.locale.leggi()[1].values()
         self.assertEqual(riga, online)
-        self.assertEqual(riga[CELLE_VALORE], ["", "", ""])
+        self.assertEqual(riga[CELLE_VALORE], ["", "", "", ""])
         self.assertEqual(riga[indice], "Rare")
         self.assertEqual(riga[COLONNE.index("Codice rarità")], "R")
         self.assertEqual(riga[COLONNE.index("Rarità possibili")], "Rare, Ultra Rare")
@@ -142,7 +142,7 @@ class TestSincronizzazione(TestCase):
         precedente = self.riga.copy()
         precedente[2:6] = ["SDK-EN001", "04674609", "Common", "Common"]
         precedente[COLONNE.index("Edizione")] = "Prima edizione"
-        precedente[CELLE_VALORE] = ["0.25", "0.35", "https://example.test/precedente"]
+        precedente[CELLE_VALORE] = ["0.25", "0.35", "https://example.test/tcg", "https://example.test/cardmarket"]
         self.locale.scrivi({self.id_scansione: precedente})
         aggiornata = precedente.copy()
         aggiornata[2] = "LOB-EN001"
@@ -152,7 +152,7 @@ class TestSincronizzazione(TestCase):
         self.assertEqual(self.locale.leggi()[1][self.id_scansione], precedente)
         self.assertEqual(online[1:6], ["Drago Bianco", "LOB-EN001", "89631139", "", "Rare, Ultra Rare"])
         self.assertEqual(online[COLONNE.index("Edizione")], "")
-        self.assertEqual(online[CELLE_VALORE], ["", "", ""])
+        self.assertEqual(online[CELLE_VALORE], ["", "", "", ""])
         self.assertEqual(self.catalogo.sincronizza(), 1)
         self.assertEqual(self.locale.leggi()[1][self.id_scansione], online)
         self.google.scrivi_celle.assert_called_once()
@@ -210,7 +210,7 @@ class TestSincronizzazione(TestCase):
         self.assertEqual(canonica[COLONNE.index("Scatola")], "SCT02")
 
     def test_migra_catalogo_con_prezzi_senza_riscrivere_righe_esistenti(self):
-        riga_vecchia = [self.id_scansione, "Mago Nero", "", "", "1.25", "https://example.test/prezzo", "Esito"]
+        riga_vecchia = [self.id_scansione, "Mago Nero", "", "", "1.25", "https://www.tcgplayer.com/product/42", "Esito"]
         canonica = riga_catalogo(riga_vecchia, COLONNE_PRECEDENTI)
         self.google.leggi.return_value = COLONNE_PRECEDENTI, {self.id_scansione: canonica}
         self.locale.percorso.write_text(
@@ -220,7 +220,16 @@ class TestSincronizzazione(TestCase):
         self.google.migra.assert_called_once_with(COLONNE_PRECEDENTI)
         self.google.scrivi.assert_not_called()
         self.assertEqual(self.locale.leggi(), (COLONNE, {self.id_scansione: canonica}))
-        self.assertEqual(canonica[CELLE_VALORE], ["1.25", "", "https://example.test/prezzo"])
+        self.assertEqual(canonica[CELLE_VALORE], ["1.25", "", "https://www.tcgplayer.com/product/42", ""])
+
+    def test_sincronizzazione_a_vuoto_non_ricrea_il_csv_appena_azzerato(self):
+        self.locale.percorso.unlink()
+        self.google.leggi.return_value = COLONNE, {}
+        self.assertEqual(self.catalogo.sincronizza(), 0)
+        self.assertFalse(self.locale.percorso.exists())
+        self.google.leggi.return_value = COLONNE, {self.id_scansione: self.riga}
+        self.assertEqual(self.catalogo.sincronizza(), 1)
+        self.assertEqual(self.locale.leggi()[1], {self.id_scansione: self.riga})
 
     def test_completamento_si_puo_riprovare_dopo_un_errore_di_scrittura_csv(self):
         id_ = self.id_scansione

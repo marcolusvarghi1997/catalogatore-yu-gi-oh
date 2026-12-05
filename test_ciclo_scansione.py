@@ -61,10 +61,16 @@ class ArrestoScansioneTest(unittest.TestCase):
         sessione.dati = {"scatola": "SCT01", "totale_previsto": None}
         with patch.object(ciclo, "CatalogoLocale") as locale, \
                 patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
-                patch.object(ciclo, "fotografa"), patch.object(ciclo, "CollegamentoWindows") as collegamento, \
+                patch.object(ciclo, "fotografa") as fotografa, patch.object(ciclo, "CollegamentoWindows") as collegamento, \
                 patch.object(ciclo, "scansione") as scansione, patch.object(ciclo, "arresta") as arresta:
             collegamento.return_value.stato.return_value = ("IDLE", 1)
             locale.return_value.stato_scatola.return_value = 0, 0
+            collegamento.return_value.versione = "7"
+            with self.assertRaisesRegex(ciclo.protocollo.ErroreESP32, "protocollo 8"):
+                ciclo.esegui("COM1", sessione, catalogo=["catalogo.json"],
+                             ir_active=0, once=False, locale=True, segnala=Mock(), arresto_richiesto=lambda: False)
+            fotografa.assert_not_called()
+            collegamento.return_value.versione = ciclo.protocollo.VERSIONE_PROTOCOLLO
             with self.assertRaisesRegex(OSError, "Display scollegato"):
                 ciclo.esegui("COM1", sessione, catalogo=["catalogo.json"],
                              ir_active=0, once=False, locale=True, segnala=Mock(), arresto_richiesto=lambda: False,
@@ -81,6 +87,7 @@ class ArrestoScansioneTest(unittest.TestCase):
                 patch.object(ciclo, "CollegamentoWindows") as collegamento, \
                 patch.object(ciclo, "scansione", return_value=True) as scansione, patch.object(ciclo, "arresta") as arresta:
             collegamento.return_value.stato.return_value = ("IDLE", 1)
+            collegamento.return_value.versione = ciclo.protocollo.VERSIONE_PROTOCOLLO
             locale.return_value.stato_scatola.return_value = 0, 0
             esito = ciclo.esegui("COM1", sessione, catalogo=["catalogo.json"],
                                 ir_active=0, once=False, locale=True, segnala=Mock(),
@@ -105,6 +112,7 @@ class ArrestoScansioneTest(unittest.TestCase):
                 patch.object(ciclo.Sessione, "lcd") as lcd, patch.object(ciclo, "scansione", side_effect=una_carta) as scan:
             locale.return_value.stato_scatola.return_value = 100, 200
             collegamento.return_value.stato.return_value = ("IDLE", 1)
+            collegamento.return_value.versione = ciclo.protocollo.VERSIONE_PROTOCOLLO
             opzioni = dict(catalogo=[], ir_active=0, once=False,
                            locale=True, segnala=Mock(), arresto_richiesto=lambda: False)
             self.assertEqual(ciclo.esegui("COM1", sessione, **opzioni), 0)
@@ -123,6 +131,7 @@ class ArrestoScansioneTest(unittest.TestCase):
                     patch.object(ciclo, "fotografa"), patch.object(ciclo, "CollegamentoWindows") as collegamento, \
                     patch.object(ciclo, "scansione", return_value=acquisita) as scansione, patch.object(ciclo, "arresta"):
                 collegamento.return_value.stato.return_value = ("IDLE", 1)
+                collegamento.return_value.versione = ciclo.protocollo.VERSIONE_PROTOCOLLO
                 locale.return_value.stato_scatola.return_value = 0, 0
                 self.assertEqual(ciclo.esegui("COM1", Mock(dati={"scatola": "SCT01", "carte": 0, "totale_previsto": None}),
                                              catalogo=[], ir_active=0, once=True, locale=True, segnala=Mock(),
@@ -161,7 +170,7 @@ class TentativiFotoTest(unittest.TestCase):
         self.vuota = self.enterContext(patch.object(ciclo, "piattaforma_vuota", return_value=False))
         self.fotografa = self.enterContext(patch.object(ciclo, "fotografa"))
         self.sessione = ciclo.Sessione("SCT01", None)
-        self.collegamento = Mock(recupero=False)
+        self.collegamento = Mock(recupero=False, versione=ciclo.protocollo.VERSIONE_PROTOCOLLO)
         self.collegamento.stato.return_value = ("IDLE", 1)
         self.foglio = Mock()
         self.scatti = dict(zip((40, 60, 80), map(self.foto, ("red", "blue", "green"))))

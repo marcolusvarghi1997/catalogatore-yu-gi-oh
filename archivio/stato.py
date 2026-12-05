@@ -19,6 +19,9 @@ PENDENTE = DATI / "scansione_pendente.json"
 CARTELLA_OCR = "ocr_pendente"
 COUNT_FILE = DATI / "conteggio.txt"
 FOTO_DOPO_RECUPERO = DATI / "foto_dopo_recupero_ir"
+CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
+CODA_ARCHIVIAZIONI = DATI / "telegram_archiviazioni"
+REGISTRO_CARTE_CHAT = DATI / "telegram_carte_chat"
 
 
 def lavori_ocr(pendente):

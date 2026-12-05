@@ -137,6 +137,10 @@ class ManutenzioneTest(unittest.TestCase):
         locale.scrivi({identificativo: riga})
         foto = dati / "foto" / "SCT02" / f"SCT02_20261203-120000_ND_{identificativo}.jpg"
         coda = dati / "telegram_foto"
+        code_telegram = [dati / cartella.name for cartella in (
+            manutenzione.CODA_ARCHIVIAZIONI, manutenzione.CODA_FINE_SCANSIONI, manutenzione.REGISTRO_CARTE_CHAT,
+        )]
+        sincronizzato = locale.percorso.with_suffix(".sincronizzato")
         sospesa = dati / f"scansione_pendente.{identificativo}.json"
         calibrazione = dati / "area_android_60.json"
         cursore = dati / "telegram_cursore.json"
@@ -146,7 +150,10 @@ class ManutenzioneTest(unittest.TestCase):
         )]
         foto.parent.mkdir(parents=True)
         coda.mkdir()
+        for cartella in code_telegram:
+            cartella.mkdir()
         for file in (foto, coda / f"{foto.name}.da_inviare", coda / f"{foto.name}.inviata",
+                     *(cartella / "registro.json" for cartella in code_telegram), sincronizzato,
                      sospesa, calibrazione, cursore, *stato):
             file.touch()
         conteggio = dati / manutenzione.COUNT_FILE.name
@@ -170,11 +177,17 @@ class ManutenzioneTest(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     manutenzione.reset_catalogo()
             self.assertTrue(marker.exists())
+            self.assertFalse(locale.percorso.exists())
+            self.assertFalse(sincronizzato.exists())
+            self.assertTrue(foto.is_file())
+            self.assertTrue(all(cartella.is_dir() for cartella in code_telegram))
             self.assertEqual(manutenzione.reset_catalogo(), 1)
         self.assertFalse(marker.exists())
-        self.assertEqual(locale.leggi(), (COLONNE, {}))
+        self.assertEqual(locale.leggi(), ((), {}))
         self.assertFalse((dati / "foto").exists())
         self.assertFalse(coda.exists())
+        self.assertTrue(all(not cartella.exists() for cartella in code_telegram))
+        self.assertFalse(sincronizzato.exists())
         self.assertFalse(sospesa.exists())
         self.assertTrue(all(not file.exists() for file in stato))
         self.assertEqual(conteggio.read_text(encoding="utf-8").strip(), "0")
@@ -184,19 +197,17 @@ class ManutenzioneTest(unittest.TestCase):
     def test_sceglie_prezzo_minimo_e_link_della_stessa_offerta(self):
         tcgplayer = Mock()
         tcgplayer.offerte_usd.return_value = [(Decimal("0.04"), "https://example.test/tcg")]
-        link = "https://example.test/mint"
-        mint = Mock()
-        mint.offerte_usd.return_value = [(Decimal("0.02"), link)]
-        self.assertEqual(manutenzione.minimo_euro(tcgplayer, mint, "DUNE-EN058", "Duelist Nexus",
-                                                  Decimal("1.1")), ("0.02", link))
+        link = "https://example.test/tcg"
+        self.assertEqual(manutenzione.minimo_euro(tcgplayer, "DUNE-EN058", "Duelist Nexus",
+                                                  Decimal("1.1")), ("0.04", link))
         tcgplayer.offerte_usd.side_effect = TimeoutError
-        self.assertEqual(manutenzione.minimo_euro(tcgplayer, mint, "DUNE-EN058", "Duelist Nexus",
-                                                  Decimal("1.1")), ("0.02", link))
+        self.assertEqual(manutenzione.minimo_euro(tcgplayer, "DUNE-EN058", "Duelist Nexus",
+                                                  Decimal("1.1")), (None, None))
 
     def test_scansione_scrive_durante_ricerca_e_pubblicazione_dei_prezzi(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         locale = CatalogoLocale(dati / "catalogo_locale.csv")
-        prezzo = ("0.02", "0.15", "https://example.test/prezzo")
+        prezzo = ("0.02", "0.15", "https://example.test/tcg", "https://example.test/cm")
         primo, secondo = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
         locale.registra({"ID scansione": primo, "Codice set": "LOB-EN001"})
         locale.registra({"ID scansione": secondo})
@@ -225,7 +236,7 @@ class ManutenzioneTest(unittest.TestCase):
         with patch.object(manutenzione.CatalogoGoogle, "da_ambiente", return_value=google), \
                 patch.object(manutenzione, "cambio_usd", return_value=Decimal("1")), \
                 patch.object(manutenzione, "minimo_euro", side_effect=preventivo), \
-                patch.object(manutenzione, "quotazioni_euro", return_value={("LOB-EN001", ""): "0.15"}), \
+                patch.object(manutenzione, "quotazioni_euro", return_value={("LOB-EN001", ""): ("0.15", prezzo[3])}), \
                 manutenzione.blocco_esclusivo(scanner), ThreadPoolExecutor(max_workers=2) as esecutore:
             lavoro = esecutore.submit(manutenzione.aggiorna_valori)
             try:
@@ -246,38 +257,75 @@ class ManutenzioneTest(unittest.TestCase):
         _, righe = locale.leggi()
         self.assertEqual(list(righe), [secondo, primo, "cccccccccccc", "dddddddddddd"])
         self.assertEqual(righe[primo][CELLE_VALORE], list(prezzo))
-        self.assertEqual(righe[secondo][CELLE_VALORE], ["", "", ""])
+        self.assertEqual(righe[secondo][CELLE_VALORE], ["", "", "", ""])
 
     def test_offerte_ritirate_svuotano_prezzo_e_link_solo_con_risposte_complete(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         locale = CatalogoLocale(dati / "catalogo_locale.csv")
         identificativo, codice, nome_set = "aaaaaaaaaaaa", "DUNE-EN058", "Duelist Nexus"
         locale.registra({"ID scansione": identificativo, "Codice set": codice, "Set": nome_set,
-                         "Valore carta (€)": "1.25", "Link riferimento valore": "https://example.test/prezzo"})
+                         "Prezzo TCGplayer (€)": "1.25", "Link TCGplayer": "https://example.test/tcg",
+                         "Prezzo Cardmarket (€)": "2.25", "Link Cardmarket": "https://example.test/cm"})
         tcgplayer = Mock()
         tcgplayer.offerte_usd.return_value = []
-        mint = Mock()
-        mint.offerte_usd.side_effect = [[], None]
-        prezzo = manutenzione.minimo_euro(tcgplayer, mint, codice, nome_set, Decimal("1"))
-        self.assertEqual(prezzo, ("", ""))
-        self.assertEqual(manutenzione.minimo_euro(tcgplayer, mint, codice, nome_set, Decimal("1")), (None, None))
+        self.assertEqual(manutenzione.minimo_euro(tcgplayer, codice, nome_set, Decimal("1")), ("", ""))
+        tcgplayer.offerte_usd.side_effect = TimeoutError
+        self.assertEqual(manutenzione.minimo_euro(tcgplayer, codice, nome_set, Decimal("1")), (None, None))
+        riga = locale.leggi()[1][identificativo]
+        self.assertTrue(manutenzione._prezzi_diversi(riga, (None, "", None, "")))
+        self.assertTrue(manutenzione._prezzi_diversi(riga, ("", None, "", None)))
 
         google = Mock()
         google.leggi.return_value = locale.leggi()
         with patch.object(manutenzione, "FILE_CATALOGO", locale.percorso), \
                 patch.object(manutenzione.CatalogoGoogle, "da_ambiente", return_value=google), \
+                patch.object(manutenzione, "quotazioni_euro", return_value={(codice, nome_set): ("", "")}), \
+                patch.object(manutenzione, "cambio_usd", return_value=Decimal("1")), \
+                patch.object(manutenzione, "minimo_euro", return_value=("", "")), \
                 patch.object(manutenzione, "pubblica_valori", return_value=1) as pubblica:
-            self.assertEqual(manutenzione.aggiorna_valori({(codice, nome_set): ("", "", "")}), (1, 1))
+            self.assertEqual(manutenzione.aggiorna_valori({(codice, nome_set): ("", "", "", "")}), (1, 1))
         pubblica.assert_called_once()
         proposta, valori = pubblica.call_args.args[1][identificativo]
         self.assertEqual(proposta[:2], (codice, nome_set))
-        self.assertEqual(valori, ("", "", ""))
+        self.assertEqual(valori, ("", "", "", ""))
+
+    def test_pubblicazione_cancella_solo_la_coppia_della_fonte_disponibile(self):
+        identificativo = "aaaaaaaaaaaa"
+        proposte = ((None, "", None, ""), ("", None, "", None))
+        attesi = (("1.25", "", "https://example.test/tcg", ""),
+                  ("", "2.25", "", "https://example.test/cm"))
+
+        for valori, celle_attese in zip(proposte, attesi, strict=True):
+            with self.subTest(valori=valori):
+                dati = Path(self.enterContext(TemporaryDirectory()))
+                locale = CatalogoLocale(dati / "catalogo_locale.csv")
+                _, riga = locale.registra({
+                    "ID scansione": identificativo, "Codice set": "DUNE-EN058", "Set": "Duelist Nexus",
+                    "Prezzo TCGplayer (€)": "1.25", "Link TCGplayer": "https://example.test/tcg",
+                    "Prezzo Cardmarket (€)": "2.25", "Link Cardmarket": "https://example.test/cm",
+                })
+                online = {identificativo: riga.copy()}
+                google = Mock()
+                google.leggi.side_effect = lambda: (COLONNE, {id_: card.copy() for id_, card in online.items()})
+
+                def scrivi(aggiornamenti):
+                    for numero, proposta in aggiornamenti.items():
+                        online[identificativo][CELLE_VALORE] = [
+                            vecchio if nuovo is None else nuovo
+                            for nuovo, vecchio in zip(proposta, online[identificativo][CELLE_VALORE], strict=True)
+                        ]
+
+                google.scrivi_valori.side_effect = scrivi
+                proposta = (manutenzione._edizione(riga), valori)
+                self.assertEqual(manutenzione._pubblica_valori(locale, google, {identificativo: proposta}), 1)
+                self.assertEqual(locale.leggi()[1][identificativo][CELLE_VALORE], list(celle_attese))
+                self.assertEqual(online[identificativo][CELLE_VALORE], list(celle_attese))
 
     def test_migra_e_aggiorna_cardmarket_anche_con_bce_irraggiungibile(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         locale = CatalogoLocale(dati / "catalogo_locale.csv")
         identificativo, codice, nome_set = "aaaaaaaaaaaa", "DUNE-EN058", "Duelist Nexus"
-        link = "https://example.test/prezzo"
+        link = "https://www.tcgplayer.com/product/123456"
         valori = dict(zip(COLONNE_PRECEDENTI[:6], (identificativo, "Emergency!", codice, "", "1.25", link)))
         valori["Set"] = nome_set
         with locale.percorso.open("w", encoding="utf-8-sig", newline="") as file:
@@ -301,15 +349,16 @@ class ManutenzioneTest(unittest.TestCase):
                             BLOCCO_PUBBLICAZIONE=dati / "prezzi.lock"), \
                 patch.object(manutenzione.CatalogoGoogle, "da_ambiente", return_value=google), \
                 patch.object(manutenzione, "cambio_usd", side_effect=TimeoutError), \
-                patch.object(manutenzione, "quotazioni_euro", return_value={(codice, nome_set): "0.15"}):
+                patch.object(manutenzione, "quotazioni_euro", return_value={(codice, nome_set): ("0.15", "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=101")}):
             self.assertEqual(manutenzione.aggiorna_valori(preventivi), (1, 1))
 
         google.migra.assert_called_once_with(COLONNE_PRECEDENTI)
-        google.scrivi_valori.assert_called_once_with({2: (None, "0.15", None)})
-        self.assertEqual(preventivi, {(codice, nome_set): (None, "0.15", None)})
+        cm_link = "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=101"
+        google.scrivi_valori.assert_called_once_with({2: (None, "0.15", None, cm_link)})
+        self.assertEqual(preventivi, {(codice, nome_set): (None, "0.15", None, cm_link)})
         intestazioni, righe = locale.leggi()
         self.assertEqual(intestazioni, COLONNE)
-        self.assertEqual(righe[identificativo][CELLE_VALORE], ["1.25", "0.15", link])
+        self.assertEqual(righe[identificativo][CELLE_VALORE], ["1.25", "0.15", link, cm_link])
 
         with patch.multiple(manutenzione, FILE_CATALOGO=locale.percorso,
                             BLOCCO_PUBBLICAZIONE=dati / "prezzi.lock"), \
@@ -320,7 +369,7 @@ class ManutenzioneTest(unittest.TestCase):
             google.leggi.return_value = locale.leggi()
             self.assertEqual(manutenzione.aggiorna_valori(preventivi), (1, 1))
         cardmarket.assert_not_called()
-        self.assertEqual(locale.leggi()[1][identificativo][CELLE_VALORE], ["1", "0.15", link])
+        self.assertEqual(locale.leggi()[1][identificativo][CELLE_VALORE], ["1", "0.15", link, cm_link])
 
     def test_preventivo_precedente_non_fa_scalare_le_celle_della_riga(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
@@ -329,19 +378,19 @@ class ManutenzioneTest(unittest.TestCase):
         _, riga = locale.registra({"ID scansione": "1", "Codice set": codice, "Scatola": "BOX01"})
         google = Mock()
         google.leggi.return_value = locale.leggi()
-        preventivi = {(codice, ""): ("0.46", link)}
+        preventivi = {(codice, ""): ("0.46", None, link, None)}
         with patch.multiple(manutenzione, FILE_CATALOGO=locale.percorso,
                             BLOCCO_PUBBLICAZIONE=dati / "prezzi.lock"), \
                 patch.object(manutenzione.CatalogoGoogle, "da_ambiente", return_value=google), \
                 patch.object(manutenzione, "quotazioni_euro", side_effect=TimeoutError), \
                 patch.object(manutenzione, "cambio_usd") as cambio:
             self.assertEqual(manutenzione.aggiorna_valori(preventivi), (1, 1))
-        google.scrivi_valori.assert_called_once_with({2: ("0.46", None, link)})
+        google.scrivi_valori.assert_called_once_with({2: ("0.46", None, link, None)})
         cambio.assert_not_called()
         aggiornata = locale.leggi()[1][riga[0]]
         self.assertEqual(len(aggiornata), len(COLONNE))
         self.assertEqual(aggiornata[COLONNE.index("Scatola")], "BOX01")
-        self.assertEqual(aggiornata[CELLE_VALORE], ["0.46", "", link])
+        self.assertEqual(aggiornata[CELLE_VALORE], ["0.46", "", link, ""])
 
     def test_azzeramento_durante_la_ricerca_non_riapplica_vecchi_prezzi(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
@@ -370,7 +419,7 @@ class ManutenzioneTest(unittest.TestCase):
         google.scrivi_valori.assert_not_called()
         _, righe = locale.leggi()
         self.assertEqual(list(righe), [nuovo])
-        self.assertEqual(righe[nuovo][CELLE_VALORE], ["", "", ""])
+        self.assertEqual(righe[nuovo][CELLE_VALORE], ["", "", "", ""])
 
     def test_rarita_modificata_durante_la_pubblicazione_invalida_i_prezzi_in_entrambi_i_cataloghi(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
@@ -380,8 +429,8 @@ class ManutenzioneTest(unittest.TestCase):
         online = riga.copy()
         google = Mock()
         google.leggi.side_effect = lambda: (COLONNE, {id_: online.copy()})
-        vecchio = ("1", "2", "https://example.test/rare")
-        nuovo = ("3", "4", "https://example.test/ultra")
+        vecchio = ("1", "2", "https://example.test/rare-tcg", "https://example.test/rare-cm")
+        nuovo = ("3", "4", "https://example.test/ultra-tcg", "https://example.test/ultra-cm")
         preventivi = {(codice, set_, "Rare"): vecchio, (codice, set_, "Ultra Rare"): nuovo}
 
         def pubblica(aggiornamenti):
@@ -401,7 +450,7 @@ class ManutenzioneTest(unittest.TestCase):
                 patch("catalogo.sincronizzazione.carica_catalogo", return_value=catalogo):
             self.assertEqual(manutenzione.aggiorna_valori(preventivi), (0, 1))
             self.assertEqual(locale.leggi()[1][id_], online)
-            self.assertEqual(online[CELLE_VALORE], ["", "", ""])
+            self.assertEqual(online[CELLE_VALORE], ["", "", "", ""])
             self.assertEqual(manutenzione.aggiorna_valori(preventivi), (1, 1))
         self.assertEqual(locale.leggi()[1][id_][CELLE_VALORE], list(nuovo))
         self.assertEqual(online[CELLE_VALORE], list(nuovo))
