@@ -7,6 +7,11 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
+from catalogo.aggiorna_italiano import integra_stampe
+from catalogo.correzioni import opzioni_completamento
+from catalogo.locale import CatalogoLocale
+from catalogo.schema import COLONNE
+
 from . import fotocamera_android as android
 from .area import area_pixel, leggi_area, salva_area
 from .ocr import OCRDaVerificare, Riconoscitore, dati_stampati
@@ -113,9 +118,11 @@ class RiconoscimentoTest(TestCase):
                 leggibili = [(frammento, .92) for frammento in frammenti]
                 lettura = {"angolo": 60, "righe": leggibili, "titoli": [], "fondo": [], "descrizione": leggibili}
                 dati = lettore.riconosci([lettura])
-                self.assertEqual(dati["Nome carta"], "Kuriboh")
+                lingua, nome = ("IT", "Kuriboh IT") if frammenti == italiano else ("EN", "Kuriboh")
+                self.assertEqual((dati["Lingua"], dati["Nome carta"], dati["Testo carta"]),
+                                 (lingua, nome, " ".join(frammenti)))
                 self.assertEqual(dati["Fonte riconoscimento"], "OCR + descrizione")
-                self.assertEqual([dati[campo] for campo in ("Codice set", "Lingua", "Set", "Rarità")], [""] * 4)
+                self.assertEqual([dati[campo] for campo in ("Codice set", "Set", "Rarità")], [""] * 3)
                 self.assertEqual(json.loads(dati["Dettaglio OCR (JSON)"])[0]["descrizione"][0], list(leggibili[0]))
                 titoli = [("Kuriboh", .91), ("Dark Magician", .92)]
                 dati = lettore.riconosci([dict(lettura, titoli=titoli)])
@@ -192,9 +199,71 @@ class RiconoscimentoTest(TestCase):
     def test_stampa_simile_accetta_un_errore_ocr_senza_inventare_un_altra_stampa(self):
         lettore = Riconoscitore.__new__(Riconoscitore)
         stampa = {"set_code": "DUNE-EN038"}
-        carta = {"card_sets": [stampa]}
-        self.assertEqual(lettore._stampa_probabile(carta, [("DUNE-ENO38", .95)]), [stampa])
-        self.assertEqual(lettore._stampa_probabile(carta, [("DUNE-ENSP1", .99)]), [])
+        self.assertEqual(lettore._stampa_probabile([stampa], [("DUNE-ENO38", .95)]), [stampa])
+        self.assertEqual(lettore._stampa_probabile([stampa], [("DUNE-ENSP1", .99)]), [])
+
+    def test_importa_e_riconosce_le_stampe_italiane_con_i_loro_codici(self):
+        carta = {"id": 46986414, "name": "Dark Magician", "desc": "English text",
+                 "card_sets": [{"set_code": "LOB-EN005"}]}
+        tradotta = dict(carta, name="Mago Nero", desc="Testo italiano")
+        carte = [{"id": "mago", "passwords": ["46986414"], "externalIDs": {"ygoprodeck": {"id": 46986420}},
+                  "text": {"en": {"name": "Dark Magician"}, "it": {"name": "Mago Nero"}}}]
+        set_ = {"name": {"en": "Legend of Blue Eyes White Dragon", "it": "La Leggenda del Drago Bianco Occhi Blu"},
+                "locales": {"it": {"prefix": "LDD-I"}}, "contents": [
+                    {"locales": ["en"], "cards": [{"card": "mago", "suffix": "005", "rarity": "ultra"}]},
+                    {"locales": ["it"], "cards": [{"card": "mago", "suffix": "003", "rarity": "ultra"}]},
+                ]}
+        italiane, codici = integra_stampe([carta], [tradotta], carte, [set_])
+        self.assertEqual(codici, 1)
+        cartella = Path(self.enterContext(TemporaryDirectory()))
+        percorsi = [cartella / nome for nome in ("cardinfo.json", "cardinfo-it.json")]
+        for percorso, dati in zip(percorsi, ([carta], italiane)):
+            percorso.write_text(json.dumps({"data": dati}), encoding="utf-8")
+        lettore = Riconoscitore(percorsi)
+        self.assertNotIn("LDDI005", lettore.stampe)
+        for codice, lingua, nome, testo in (("LDD-I003", "IT", "Mago Nero", "Testo italiano"),
+                                           ("LOB-EN005", "EN", "Dark Magician", "English text")):
+            with self.subTest(codice=codice):
+                dati = lettore.riconosci([{"righe": [(codice, .99)], "titoli": [], "fondo": []}])
+                self.assertEqual((dati["Codice set"], dati["Lingua"], dati["Nome carta"], dati["Testo carta"]),
+                                 (codice, lingua, nome, testo))
+                opzioni = opzioni_completamento(lettore, {"Codice set": codice})
+                self.assertEqual(opzioni["46986414", codice]["Nome carta"], nome)
+
+        for nome, lingua, incompatibile in (("Mago Nero", "IT", "LOB-EN005"),
+                                           ("Dark Magician", "EN", "LDD-I003")):
+            with self.subTest(nome=nome):
+                titoli = [(nome, .99)]
+                righe = [*titoli, (incompatibile, .99)]
+                dati = lettore.riconosci([{"righe": righe, "titoli": titoli, "fondo": []}])
+                self.assertEqual((dati["Nome carta"], dati["Lingua"], dati["Codice set"], dati["Codice set OCR"]),
+                                 (nome, lingua, "", incompatibile))
+                opzioni = opzioni_completamento(lettore, dati | {"Codice univoco carta": "46986414"})
+                self.assertNotIn(("46986414", incompatibile), opzioni)
+
+    def test_il_testo_distingue_la_lingua_quando_il_titolo_coincide(self):
+        cartella = Path(self.enterContext(TemporaryDirectory()))
+        percorsi = [cartella / nome for nome in ("cardinfo.json", "cardinfo-it.json")]
+        descrizioni = ("Destroy all monsters your opponent controls.",
+                       "Distruggi tutti i mostri controllati dal tuo avversario.")
+        for percorso, descrizione in zip(percorsi, descrizioni):
+            percorso.write_text(json.dumps({"data": [{"id": 12580477, "name": "Raigeki", "desc": descrizione}]}),
+                                encoding="utf-8")
+        lettore = Riconoscitore(percorsi)
+        titoli = [("Raigeki", .99)]
+        self.enterContext(patch("catalogo.locale.RESET_IN_CORSO", cartella / "reset.json"))
+        csv = CatalogoLocale(cartella / "catalogo.csv")
+        for id_, (lingua, descrizione) in enumerate(zip(("EN", "IT"), descrizioni), start=1):
+            with self.subTest(lingua=lingua):
+                testo = [(descrizione, .98)] if lingua == "EN" else [
+                    ("Distruggi tutti i mostri", .98), ("controllati dal tuo avversario.", .97)]
+                dati = lettore.riconosci([{"righe": titoli + testo, "titoli": titoli, "fondo": [], "descrizione": testo}])
+                csv.registra(dati | {"ID scansione": id_})
+                salvata = dict(zip(COLONNE, csv.leggi()[1][f"{id_:06d}"]))
+                self.assertEqual((salvata["Nome carta"], salvata["Lingua"], salvata["Testo carta"]),
+                                 ("Raigeki", lingua, descrizione))
+        dati = lettore.riconosci([{"righe": titoli, "titoli": titoli, "fondo": []}])
+        self.assertEqual((dati["Nome carta"], dati["Lingua"], dati["Testo carta"]), ("Raigeki", "", ""))
 
     def test_compila_la_stampa_unica_anche_senza_codice_letto(self):
         carta = {"id": 12345678, "name": "Kuriboh", "card_sets": [
