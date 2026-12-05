@@ -109,7 +109,7 @@ class TestBot(TestCase):
                     dati = invia.call_args.kwargs["data"]
                     tastiera = json.loads(dati.get("reply_markup", "{}")).get("inline_keyboard", [])
                     self.assertEqual([riga[0]["text"] for riga in tastiera],
-                                     attesi + ["Compila a mano", "📥 Archivia con dato mancante", "🟨 Da riguardare", "❌"])
+                                     [*attesi, "Compila a mano", "📥 Archivia con dato mancante", "🟨 Da riguardare"])
                     self.assertIn("Scegli · " if attesi else "Manca · ", dati["caption"])
                     self.assertNotIn("Rispondi", dati["caption"])
                     self.assertTrue(all(len(riga[0]["callback_data"].encode()) <= 64 for riga in tastiera))
@@ -125,8 +125,18 @@ class TestBot(TestCase):
             {"update_id": i, "message": {"chat": chat, "message_id": i, "date": 100, **comando}}
             for i, comando in enumerate(comandi, 1)
         ]
+        locale = self.prepara_pulsanti()
+        jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{
+            "Nome carta": "Kuriboh", "Codice set": "PRV-EN001", "Passcode": "12345678",
+        })
+        prima = locale.percorso.read_bytes()
+        _, opzioni = bot.verifica_foto("000001", jpeg.name)
+        with patch.object(bot.requests, "post") as invia, jpeg.open("rb") as file:
+            bot.invia_foto("99:token-finto", 123, jpeg.name, file, "ID scansione · 000001", **opzioni)
+        markup = json.loads(invia.call_args.kwargs["data"]["reply_markup"])
+        self.assertEqual(markup["inline_keyboard"][0], [{"text": "❌", "callback_data": "elimina"}])
         bot_proprio = {"chat": chat, "from": {"id": 99, "is_bot": True}, "message_id": 400, "date": 100,
-                       "reply_markup": {"inline_keyboard": [[{"text": "❌", "callback_data": "elimina"}]]}}
+                       "photo": [{"file_id": "foto"}], "caption": "ID scansione · 000001", "reply_markup": markup}
         bot_precedente = dict(bot_proprio, message_id=401, reply_markup={"inline_keyboard": [
             [{"text": "❌", "style": "danger", "callback_data": "elimina:1"}],
         ]})
@@ -172,6 +182,8 @@ class TestBot(TestCase):
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
 
         self.assertEqual(cancellati, [400, 401, 3, 5])
+        self.assertEqual(locale.percorso.read_bytes(), prima)
+        self.assertTrue(jpeg.is_file())
         self.assertEqual(len(risposte), 5)
         self.assertTrue(any("Webcam non disponibile" in testo for testo in risposte))
         self.assertTrue(any("Operazione conclusa" in testo for testo in risposte))
@@ -241,7 +253,8 @@ class TestBot(TestCase):
             self.assertEqual(payload["message_id"], 81)
             tastiera = payload["reply_markup"]
             self.assertEqual([riga[0]["text"] for riga in tastiera["inline_keyboard"][:2]], ["ALT-EN003", "ALT-EN004"])
-            mancante = tastiera["inline_keyboard"][-3][0]["callback_data"].partition(":")[2]
+            self.assertFalse(bot.pulsante_presente(payload, "elimina"))
+            mancante = tastiera["inline_keyboard"][-2][0]["callback_data"].partition(":")[2]
             esito = bot.archivia_foto_con_pulsante("99:token-finto", 123, dict(foto, reply_markup=tastiera), mancante)
             bot.inoltra_archiviazioni("99:token-finto", 123)
         self.assertIsNone(esito)
@@ -397,7 +410,7 @@ class TestBot(TestCase):
                 self.assertIsNone(bot.archivia_foto_con_pulsante("99:token-finto", 123, foto, scelta))
                 bot.inoltra_archiviazioni("99:token-finto", 123)
         self.assertEqual([c.args[1] for c in api.call_args_list], ["editMessageCaption"] * 2)
-        self.assertEqual(api.call_args.args[2]["reply_markup"], bot.tastiera_elimina(tastiera))
+        self.assertEqual(api.call_args.args[2]["reply_markup"], tastiera)
 
     def test_rifiuto_di_una_foto_non_blocca_la_successiva(self):
         locale = self.prepara_pulsanti()
@@ -437,12 +450,16 @@ class TestBot(TestCase):
         self.assertTrue(all(nome.isascii() and nome.isalnum() for nome in bot.COMANDI))
         pulsanti = bot.tastiera("manutenzione")["inline_keyboard"]
         self.assertEqual([riga[0]["text"] for riga in pulsanti],
-                         ["/servo", "/motore", "/piattaforma", "/sincronizza", "/archiviapendente", "← Categorie"])
-        self.assertEqual(pulsanti[2][0]["callback_data"], "esegui:piattaforma")
+                         ["/servo", "/motore", "/piattaforma", "/ciclorecupero", "/sincronizza",
+                          "/archiviapendente", "← Categorie"])
+        self.assertEqual(pulsanti[3][0]["callback_data"], "esegui:ciclorecupero")
         privato = {"chat": {"id": 123, "type": "private"}}
         for testo in ("/piattaforma", "/recupera", "/recupera_piattaforma"):
             self.assertEqual(bot.comando_autorizzato({**privato, "text": testo}, 123), ("piattaforma", None))
+        for testo in ("/ciclorecupero", "/ciclo recupero", "/ciclo_recupero"):
+            self.assertEqual(bot.comando_autorizzato({**privato, "text": testo}, 123), ("ciclorecupero", None))
         self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/piattaforma altro"}, 123))
+        self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/ciclo altro"}, 123))
 
     def test_foto_retro_archiviata_senza_opzioni_anche_se_riaperta(self):
         foto = self.dati / "foto" / "SCT01" / "SCT01_20261202-100000_RETRO_aaaaaaaaaaaa.jpg"
@@ -513,7 +530,7 @@ class TestBot(TestCase):
                 with patch.object(bot, "api_telegram") as api:
                     self.assertEqual(bot.chiedi_compilazione_foto(token, chat_id, {"message_id": 81}, scelta), "")
                 payload = api.call_args.args[2]
-                self.assertEqual(payload["reply_markup"], bot.tastiera_elimina())
+                self.assertEqual(payload["reply_markup"], {"force_reply": True})
                 self.assertEqual(payload["reply_parameters"]["message_id"], 81)
                 ricevuto = {"reply_to_message": {"from": {"id": 99, "is_bot": True},
                                                  "text": payload["text"]}}
@@ -634,17 +651,22 @@ class TestBot(TestCase):
         controllo = bot.ControlloScansione()
         with patch.object(bot, "PENDENTE", self.dati / "pendente.json"), \
                 patch("operazioni_scanner.controlla_esp32") as controlla:
-            for comando, ciclo in (("servo", "SERVO_CYCLE"), ("motore", "DC_PULSE"), ("piattaforma", "RECOVER")):
+            cicli = (("servo", "SERVO_CYCLE"), ("motore", "DC_PULSE"), ("piattaforma", "RECOVER"),
+                     ("ciclorecupero", "RECOVERY_CYCLE"))
+            for comando, ciclo in cicli:
                 with self.subTest(comando=comando):
                     controllo.manutenzione(comando, None, False)
                     self.assertEqual(controlla.call_args.kwargs["ciclo"], ciclo)
                     self.assertEqual(controlla.call_args.kwargs["recupera"], comando == "piattaforma")
                     self.assertIn("Operazione conclusa", controllo.avvisi[-1])
+            self.assertIn("Motore DC e stepper fermi", controllo.avvisi.pop())
             self.assertIn("sensore IR è libero", controllo.avvisi.pop())
             controlla.side_effect = bot.protocollo.ErroreESP32("IR_BLOCKED")
             controllo.manutenzione("piattaforma", None, False)
+            controllo.manutenzione("ciclorecupero", None, False)
+        self.assertIn("30 tentativi. Motori fermi", controllo.avvisi.pop())
         self.assertIn("IR ancora occupato dopo l’apertura", controllo.avvisi.pop())
-        self.assertEqual(controlla.call_count, 4)
+        self.assertEqual(controlla.call_count, 6)
 
     def test_problemi_temporanei_o_di_chat_lasciano_la_foto_in_coda(self):
         foto = self.dati / "foto" / "SCT01"
@@ -959,7 +981,7 @@ class TestBot(TestCase):
             ("/startscan", None), ("SCT0 120", 31), ("SCT02 0", 32), ("box7a auto", 33),
             ("forse", 34), ("sì", 35),
         ]
-        risposte, cancellati = [], []
+        risposte, cancellati, risposte_chiuse = [], [], []
 
         def scansione_pronta(*_args, eseguito):
             self.assertEqual(cancellati, [])
@@ -979,6 +1001,9 @@ class TestBot(TestCase):
                 return {"message_id": 30 + len(risposte)}
             if metodo == "deleteMessage":
                 cancellati.append(payload["message_id"])
+            if metodo == "editMessageReplyMarkup":
+                self.assertEqual(payload["reply_markup"], bot.tastiera_elimina())
+                risposte_chiuse.append(payload["message_id"])
 
         controllo = bot.ControlloScansione()
         with patch.object(bot, "ControlloScansione", return_value=controllo), \
@@ -988,11 +1013,12 @@ class TestBot(TestCase):
             self.assertEqual(bot.ascolta("token-finto", 123), 0)
 
         self.assertCountEqual(cancellati, [2, 3, 4, 5, 6, 7])
+        self.assertEqual(risposte_chiuse, [31, 32, 33, 34, 35])
         self.assertIn("SCT02 120", risposte[0]["text"])
         self.assertIn("Usa cinque lettere o cifre", risposte[1]["text"])
         self.assertIn("numero intero positivo", risposte[2]["text"])
         for risposta in risposte:
-            self.assertEqual(risposta["reply_markup"], bot.tastiera_elimina())
+            self.assertEqual(risposta["reply_markup"], {"force_reply": True})
         self.assertIn("Scatola · BOX7A", risposte[3]["text"])
         self.assertIn("Prima carta", risposte[3]["text"])
         avvia.assert_called_once_with("BOX7A", None, ("token-finto", 123, True), eseguito=ANY)
@@ -1087,7 +1113,7 @@ class TestBot(TestCase):
 
         avvia.assert_called_once_with("azzerascatola", "BOX7A", eseguito=ANY)
         self.assertIn("Scatola · BOX7B", risposte[0]["text"])
-        self.assertEqual(risposte[1]["reply_markup"], bot.tastiera_elimina())
+        self.assertEqual(risposte[1]["reply_markup"], {"force_reply": True})
         for testo in ("Scatola · BOX7A", "Google Sheets", "foto archiviate", "/azzeraconferma a0b1c2"):
             self.assertIn(testo, risposte[2]["text"])
         self.assertIn("Conferma non valida", risposte[3]["text"])

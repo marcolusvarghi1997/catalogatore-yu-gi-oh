@@ -2,7 +2,8 @@ from time import monotonic, sleep
 
 import serial
 BAUD = 115200
-VERSIONE_PROTOCOLLO = "6"
+VERSIONE_PROTOCOLLO = "7"
+CICLO_RECUPERO_IR = "RECOVERY_CYCLE"
 INTERVALLO_PING = 0.4
 ID_USB = (0x1A86, 0x7523)
 
@@ -17,12 +18,13 @@ RITARDO_DC = 0.8          # DC ancora in moto dopo lo stop dello stepper
 TIMEOUT = 10              # Attesa massima per rilevare una carta
 IR_ATTIVO = 0             # Livello D0 quando l'IR è occupato
 
-# Recupero automatico dell'IR (tempi in secondi)
+# Recupero dell'IR (tempi in secondi)
 RECUPERO_DC = 0.65        # PWM DC da 0.0 a 1.0
 RECUPERO_STEPPER = 0.1    # Intervallo tra passi
 RECUPERO_DURATA = 4.0     # Massimo per ogni tentativo a motori avviati
 RECUPERO_MAX = 30         # Numero massimo di tentativi
 RECUPERO_PAUSA = 0.1      # Pausa a motori fermi tra tentativi
+IR_LIBERO_STABILE = 0.25  # Conferma dell'IR libero a motori fermi nel firmware
 
 # Piattaforma (angoli in gradi, tempi in secondi)
 ANGOLO_MIN = 40           # Piattaforma chiusa
@@ -79,7 +81,7 @@ class Collegamento:
         campi = riga.split()
         if len(campi) != 4 or campi[0] != "STATUS":
             return None
-        if campi[1] not in {"5", VERSIONE_PROTOCOLLO}:
+        if campi[1] not in {"5", "6", VERSIONE_PROTOCOLLO}:
             raise ErroreESP32(
                 f"Protocollo {campi[1]}. Carica il nuovo catalogatore.ino "
                 f"sull'ESP32 per usare il protocollo {VERSIONE_PROTOCOLLO}."
@@ -157,7 +159,7 @@ def configura_esp32(collegamento, polarita):
 
 
 def tempo_massimo_recupero():
-    return RECUPERO_MAX * (PAUSA_AVVIO_DC + RECUPERO_DURATA) + (RECUPERO_MAX - 1) * RECUPERO_PAUSA
+    return RECUPERO_MAX * (PAUSA_AVVIO_DC + RECUPERO_DURATA + max(RECUPERO_PAUSA, IR_LIBERO_STABILE))
 
 
 def conferma_ir_libero(collegamento, polarita):
@@ -172,7 +174,7 @@ def conferma_ir_libero(collegamento, polarita):
             libero_da = None
         elif libero_da is None:
             libero_da = ora
-        elif ora - libero_da >= 0.25:
+        elif ora - libero_da >= IR_LIBERO_STABILE:
             return
         if ora >= fine:
             raise ErroreESP32("IR_BLOCKED")
@@ -181,6 +183,7 @@ def conferma_ir_libero(collegamento, polarita):
 
 def ciclo_manutenzione(collegamento, polarita, comando):
     collegamento.invia(comando)
-    collegamento.attendi("DONE", 2 * TEMPO_SERVO + TEMPO_APERTURA + 5)
-    if comando == "RECOVER":
+    durata = tempo_massimo_recupero() if comando == CICLO_RECUPERO_IR else 2 * TEMPO_SERVO + TEMPO_APERTURA
+    collegamento.attendi("DONE", durata + 5)
+    if comando in ("RECOVER", CICLO_RECUPERO_IR):
         conferma_ir_libero(collegamento, polarita)

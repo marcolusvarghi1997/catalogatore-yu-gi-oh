@@ -187,9 +187,9 @@ def scarica_carta(collegamento, ir_active):
         if not collegamento.recupero:
             raise protocollo.ErroreESP32("IR ancora occupato dopo lo scarico. Carica il nuovo catalogatore.ino "
                                         "per il recupero automatico senza riaprire la piattaforma. "
-                                        "Usa /recupera per sbloccare lo scanner.") from errore
+                                        "Usa /piattaforma per controllare lo scarico.") from errore
         raise protocollo.ErroreESP32("IR ancora occupato dopo il recupero automatico. "
-                                    "Usa /recupera per un nuovo ciclo.") from errore
+                                    "Usa /ciclorecupero per un nuovo ciclo.") from errore
     protocollo.conferma_ir_libero(collegamento, ir_active)
     collegamento.concluso_recupero()
 
@@ -217,7 +217,7 @@ def carica_carta(collegamento, sessione, pendente):
         if str(errore) == "IR_BLOCKED":
             FOTO_DOPO_RECUPERO.touch()
             raise protocollo.ErroreESP32("IR ancora occupato dopo il recupero automatico. "
-                                        "Usa /recupera per un nuovo ciclo.") from errore
+                                        "Usa /ciclorecupero per un nuovo ciclo.") from errore
         raise
 
     pendente["fase"] = "carta sulla piattaforma"

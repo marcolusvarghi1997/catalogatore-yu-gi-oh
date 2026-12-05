@@ -61,9 +61,9 @@ def controlla_esp32(porta, polarita=None, *, recupera=False, ciclo=None, segnala
         attiva = polarita_pendente(pendente, predefinita)
         if recupera and polarita is not None and pendente and "ir_active" not in pendente:
             scrivi_json(PENDENTE, dict(pendente, ir_active=attiva))
-        diagnostica_esp32(porta, attiva, ciclo="RECOVER" if recupera else ciclo,
-                          segnala=segnala, telemetria=telemetria)
-        if recupera:
+        _, ir = diagnostica_esp32(porta, attiva, ciclo="RECOVER" if recupera else ciclo,
+                                  segnala=segnala, telemetria=telemetria)
+        if recupera or (ciclo == protocollo.CICLO_RECUPERO_IR and ir == attiva):
             FOTO_DOPO_RECUPERO.touch()
 
 

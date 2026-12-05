@@ -15,7 +15,7 @@ constexpr uint8_t HALF_STEPS[] = {0b0001, 0b0011, 0b0010, 0b0110,
 constexpr uint32_t WATCHDOG_MS = 2000;
 constexpr uint32_t CLEAR_MS = 1000;
 constexpr uint32_t CLEAR_STABLE_MS = 250;
-constexpr int PROTOCOL_VERSION = 6;
+constexpr int PROTOCOL_VERSION = 7;
 constexpr int MANUAL_DC_DUTY = 600;
 constexpr uint32_t MANUAL_DC_MS = 500;
 constexpr int SECOND_PHOTO_DEG = 60;
@@ -42,7 +42,7 @@ bool dcBoost = false;
 bool servoAttached = false;
 bool homed = false;
 bool platformOnly = false;
-bool recoveryAfterEject = false;
+bool recoveryEndsCycle = false;
 bool waitingForClear = false;
 int recoveryAttempt = 0;
 int captureAngle = 0;
@@ -167,7 +167,7 @@ void finishRecovery(uint32_t now) {
         return;
     }
     Serial.println("IR_CLEAR");
-    if (recoveryAfterEject) {
+    if (recoveryEndsCycle) {
         enter(IDLE, now);
         Serial.println("DONE");
     } else {
@@ -176,6 +176,7 @@ void finishRecovery(uint32_t now) {
 }
 
 void startRecoveryAttempt(uint32_t now) {
+    waitingForClear = false;
     ++recoveryAttempt;
     Serial.printf("RECOVERING %d\n", recoveryAttempt);
     enter(DC_START, now);
@@ -294,7 +295,8 @@ void command(const char *line) {
     }
     const bool platform = strcmp(line, "RECOVER") == 0 || strcmp(line, "SERVO_CYCLE") == 0;
     const bool motor = strcmp(line, "DC_PULSE") == 0;
-    if (platform || motor || strcmp(line, "BEGIN") == 0) {
+    const bool recovery = strcmp(line, "RECOVERY_CYCLE") == 0;
+    if (platform || motor || recovery || strcmp(line, "BEGIN") == 0) {
         if (phase != IDLE) {
             Serial.println("ERR STATE");
             return;
@@ -312,10 +314,16 @@ void command(const char *line) {
             return;
         }
         platformOnly = platform;
-        recoveryAfterEject = false;
+        recoveryEndsCycle = recovery;
         waitingForClear = false;
         recoveryAttempt = 0;
-        if (platformOnly) {
+        if (recovery) {
+            if (irBlocked()) {
+                startRecoveryAttempt(now);
+            } else {
+                enter(RECOVERY_PAUSE, now);
+            }
+        } else if (platformOnly) {
             startEjection(now);
         } else if (homed) {
             startCycle(now);
@@ -397,9 +405,11 @@ void loop() {
                 }
             }
             break;
-        case DC_START:
-            if (elapsed >= static_cast<uint32_t>(settings.dcStartMs)) {
-                const bool recovering = recoveryAttempt != 0;
+        case DC_START: {
+            const bool recovering = recoveryAttempt != 0;
+            if (recovering && !irBlocked()) {
+                enter(RECOVERY_PAUSE, now);
+            } else if (elapsed >= static_cast<uint32_t>(settings.dcStartMs)) {
                 digitalWrite(DC_IN1, HIGH);
                 if (!setDcDuty(recovering ? settings.recoveryDuty : settings.boostDuty)) {
                     break;
@@ -413,6 +423,7 @@ void loop() {
                 }
             }
             break;
+        }
         case FEED:
             if (irBlocked()) {
                 enter(STEPPER_OVERRUN, now);
@@ -443,27 +454,28 @@ void loop() {
             }
             break;
         case RECOVERY_FEED:
-            if (irStableClear(now)) {
-                finishRecovery(now);
-            } else if (elapsed >= static_cast<uint32_t>(settings.recoveryMs)) {
+            if (!irBlocked() || elapsed >= static_cast<uint32_t>(settings.recoveryMs)) {
                 stopStepper();
                 stopDc();
-                if (!dcPwmReady) {
-                    fail("DC_PWM");
-                } else if (recoveryAttempt == settings.recoveryMax) {
-                    fail("IR_BLOCKED");
-                } else {
+                if (dcPwmReady) {
                     enter(RECOVERY_PAUSE, now);
+                } else {
+                    fail("DC_PWM");
                 }
             } else {
                 stepWhenDue(nowUs, settings.recoveryStepUs);
             }
             break;
         case RECOVERY_PAUSE:
+            // Conferma l'IR libero a motori fermi, anche all'ultimo tentativo.
             if (irStableClear(now)) {
                 finishRecovery(now);
-            } else if (elapsed >= static_cast<uint32_t>(settings.recoveryPauseMs)) {
-                startRecoveryAttempt(now);
+            } else if (!waitingForClear && elapsed >= static_cast<uint32_t>(settings.recoveryPauseMs)) {
+                if (recoveryAttempt >= settings.recoveryMax) {
+                    fail("IR_BLOCKED");
+                } else {
+                    startRecoveryAttempt(now);
+                }
             }
             break;
         case RETAKE_POSITION:
@@ -504,7 +516,7 @@ void loop() {
                 break;
             }
             if (elapsed >= CLEAR_MS) {
-                recoveryAfterEject = true;
+                recoveryEndsCycle = true;
                 startRecoveryAttempt(now);
             }
             break;

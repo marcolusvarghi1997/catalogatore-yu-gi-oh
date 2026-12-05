@@ -59,7 +59,10 @@ CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
 CODA_ARCHIVIAZIONI = DATI / "telegram_archiviazioni"
 REGISTRO_CARTE_CHAT = DATI / "telegram_carte_chat"
 BLOCCO_CARTE_CHAT = Lock()
-CICLI_MANUTENZIONE = {"servo": "SERVO_CYCLE", "motore": "DC_PULSE", "piattaforma": "RECOVER"}
+CICLI_MANUTENZIONE = {
+    "servo": "SERVO_CYCLE", "motore": "DC_PULSE", "piattaforma": "RECOVER",
+    "ciclorecupero": protocollo.CICLO_RECUPERO_IR,
+}
 INTERVALLO_VALORI = 12 * 60 * 60
 INTERVALLO_NUOVE_CARTE = 60
 DURATA_AGGIORNAMENTI_TELEGRAM = 24 * 60 * 60
@@ -351,7 +354,7 @@ def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None):
         file.seek(0)
     metodo, campo = ("sendDocument", "document") if grande else ("sendPhoto", "photo")
     dati = {"chat_id": chat_id, "caption": didascalia, "parse_mode": "HTML",
-            "reply_markup": json.dumps(tastiera_elimina(tastiera), ensure_ascii=False)}
+            "reply_markup": json.dumps(tastiera or tastiera_elimina(), ensure_ascii=False)}
     return requests.post(
         f"https://api.telegram.org/bot{token}/{metodo}",
         data=dati,
@@ -595,6 +598,8 @@ def comando_autorizzato(messaggio, chat_id):
         nome = trovato[1].replace("_", "")
         if nome in {"recupera", "recuperapiattaforma"}:
             nome = "piattaforma"
+        if nome == "ciclo" and trovato[2] == "recupero":
+            return "ciclorecupero", None
         if nome in (COMANDI.keys() | CATEGORIE.keys()) and (trovato[2] is None or nome in PARAMETRI_COMANDI
                                 or (nome == "start" and re.fullmatch(r"[A-Za-z0-9_.,-]+", trovato[2]))):
             return nome, trovato[2]
@@ -712,7 +717,7 @@ def chiedi_compilazione_foto(token, chat_id, foto, scelta):
                                              f"Campi mancanti · {campi}",
                                              "Rispondi a questo messaggio con il valore oppure usa nome:, set: e id: su righe separate."),
         "parse_mode": "HTML", "reply_parameters": {"message_id": foto["message_id"]},
-        "reply_markup": tastiera_elimina(),
+        "reply_markup": {"force_reply": True},
     })
     memorizza_messaggi(registro_carta(chat_id, riga), foto, inviato)
     return ""
@@ -730,7 +735,7 @@ def sfoglia_foto(token, chat_id, foto, scelta):
         return "Questa foto non corrisponde più alla scansione nel catalogo."
     _, opzioni = verifica_foto(identificativo, nome, int(pagina), riga=riga)
     api_telegram(token, "editMessageReplyMarkup", {"chat_id": chat_id, "message_id": foto["message_id"],
-                                                  "reply_markup": tastiera_elimina(opzioni.get("tastiera"))})
+                                                  "reply_markup": opzioni.get("tastiera") or tastiera_elimina()})
     return ""
 
 
@@ -842,7 +847,7 @@ def inoltra_archiviazioni(token, chat_id):
                 if not dati["rimossa"]:
                     api_telegram(token, "editMessageCaption", dict(
                         destinazione, caption=didascalia, parse_mode="HTML",
-                        reply_markup=tastiera_elimina(opzioni.get("tastiera")),
+                        reply_markup=opzioni["tastiera"],
                     ))
                     percorso.unlink()
                     continue
@@ -1205,8 +1210,9 @@ class ControlloScansione:
                     "piattaforma": "Piattaforma richiusa. Il sensore IR è libero.",
                     "servo": "Ciclo del servomotore completato.",
                     "motore": "Motore DC fermo dopo il ciclo al 60% PWM per 0,5 s.",
+                    "ciclorecupero": "Sensore IR libero. Motore DC e stepper fermi.",
                 }[comando]
-                if comando == "piattaforma" and (pendente := leggi_json(PENDENTE)):
+                if comando in {"piattaforma", "ciclorecupero"} and (pendente := leggi_json(PENDENTE)):
                     esito += f"\nScansione sospesa · {pendente['id']}. Usa /pendente per i dettagli."
             elif comando == "archiviapendente":
                 from operazioni_scanner import archivia_pendente
@@ -1241,6 +1247,8 @@ class ControlloScansione:
                     return
                 if comando == "piattaforma" and str(errore) == "IR_BLOCKED":
                     dettaglio = "IR ancora occupato dopo l’apertura e chiusura della piattaforma."
+                elif comando == "ciclorecupero" and str(errore) == "IR_BLOCKED":
+                    dettaglio = f"IR ancora occupato dopo {protocollo.RECUPERO_MAX} tentativi. Motori fermi."
                 elif comando in {"azzerascatola", "azzeracatalogo"} and not isinstance(errore, ValueError):
                     istruzione = f"/{comando} {argomento}" if argomento else f"/{comando}"
                     dettaglio = f"Per riprovare, invia {istruzione} e conferma con il nuovo codice."
@@ -1493,9 +1501,9 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             except (OSError, ValueError) as errore:
                 registra_problema("Cancellazione del comando non accodata", errore)
 
-    def invia(testo, *, menu=None, modifica=None, risponde_a=None):
+    def invia(testo, *, menu=None, modifica=None, risponde_a=None, chiedi_risposta=False):
         payload = {"chat_id": chat_id, "text": testo, "parse_mode": "HTML",
-                   "reply_markup": tastiera_elimina(menu)}
+                   "reply_markup": {"force_reply": True} if chiedi_risposta else tastiera_elimina(menu)}
         if risponde_a is not None:
             payload["reply_parameters"] = {"message_id": risponde_a}
         if modifica is None:
@@ -1528,14 +1536,14 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                               esempio)
         else:
             testo = messaggio(f"Parametri /{comando}", errore, PARAMETRI_COMANDI[comando])
-        inviato = invia(testo)
+        inviato = invia(testo, chiedi_risposta=True)
         richiesta_parametri = inviato["message_id"], comando, scatola, monotonic() + 300, messaggi
 
     def chiedi_carta_calibrazione(scatola, totale, messaggi):
         nonlocal richiesta_parametri
         testo = messaggio("Prima carta per calibrare il ritaglio", f"Scatola · {scatola}",
                           "Rispondi sì per catalogarla nella scatola oppure no per usarla solo per calibrare.")
-        inviato = invia(testo)
+        inviato = invia(testo, chiedi_risposta=True)
         richiesta_parametri = (inviato["message_id"], "salva_calibrazione", (scatola, totale),
                                monotonic() + 300, messaggi)
 
@@ -1872,6 +1880,11 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                             # Una risposta persa non deve rieseguire un comando con effetti.
                             salva_cursore(update=offset, update_salvato_il=int(time()))
                         esegui_comando(comando, argomento, risposta, ricevuto)
+                        if risposta and diretto_e_recente(ricevuto):
+                            with suppress(OSError, ValueError):
+                                api_telegram(token, "editMessageReplyMarkup", {
+                                    "chat_id": chat_id, "message_id": risposta[0], "reply_markup": tastiera_elimina(),
+                                })
                         if cursore.get("update", 0) < offset:
                             salva_cursore(update=offset, update_salvato_il=int(time()))
                         continue

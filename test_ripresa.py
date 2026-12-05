@@ -25,20 +25,33 @@ class RipresaTest(TestCase):
 
     def test_manutenzione_isola_i_comandi_e_verifica_ir_solo_per_il_recupero(self):
         protocollo = operazioni.protocollo
-        for comando in ("SERVO_CYCLE", "DC_PULSE", "RECOVER"):
+        for comando in ("SERVO_CYCLE", "DC_PULSE", "RECOVER", protocollo.CICLO_RECUPERO_IR):
             with self.subTest(comando=comando):
                 collegamento = Mock()
                 with patch.object(protocollo, "conferma_ir_libero") as conferma:
                     protocollo.ciclo_manutenzione(collegamento, 1, comando)
                 collegamento.invia.assert_called_once_with(comando)
                 self.assertEqual(collegamento.attendi.call_args.args[0], "DONE")
-                if comando == "RECOVER":
+                if comando in ("RECOVER", protocollo.CICLO_RECUPERO_IR):
                     conferma.assert_called_once_with(collegamento, 1)
                 else:
                     conferma.assert_not_called()
+                if comando == protocollo.CICLO_RECUPERO_IR:
+                    self.assertGreater(collegamento.attendi.call_args.args[1], protocollo.tempo_massimo_recupero())
         collegamento = protocollo.Collegamento(Mock())
         self.assertEqual(collegamento.leggi_stato("STATUS 5 IDLE 1"), ("IDLE", 1))
         self.assertEqual(collegamento.leggi_stato("STATUS 6 MANUAL_DC 0"), ("MANUAL_DC", 0))
+        self.assertEqual(collegamento.leggi_stato("STATUS 7 RECOVERY_PAUSE 1"), ("RECOVERY_PAUSE", 1))
+
+    def test_ciclo_recupero_segna_la_prossima_foto_se_ir_era_occupato(self):
+        ciclo = operazioni.protocollo.CICLO_RECUPERO_IR
+        operazioni.controlla_esp32("COM4", ciclo=ciclo)
+        self.assertFalse(operazioni.FOTO_DOPO_RECUPERO.exists())
+        self.esp32.return_value = ("IDLE", operazioni.protocollo.IR_ATTIVO)
+        operazioni.controlla_esp32("COM4", ciclo=ciclo)
+        self.assertTrue(operazioni.FOTO_DOPO_RECUPERO.is_file())
+        self.esp32.assert_called_with("COM4", operazioni.protocollo.IR_ATTIVO, ciclo=ciclo, segnala=print,
+                                     telemetria=None)
 
     def test_archivia_quando_trova_la_stessa_carta_e_ir_libero(self):
         prima = self.pendente.read_bytes()

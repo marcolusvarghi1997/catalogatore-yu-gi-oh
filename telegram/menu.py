@@ -21,6 +21,7 @@ COMANDI = {
     "servo": "Esegui un ciclo completo del servomotore",
     "motore": "Aziona il motore DC al 60% PWM per 0,5 s",
     "piattaforma": "Apri e richiudi la piattaforma, poi verifica l’IR",
+    "ciclorecupero": "Libera l’IR con motore DC e stepper, fino a 30 tentativi",
     "archiviapendente": "Archivia la sospensione. Aggiungi l’ID della scansione",
     "riepilogo": "Conteggio e tempi della sessione più recente",
     "ultima": "Nome, set e identificativi dell’ultima carta catalogata",
@@ -36,7 +37,7 @@ CATEGORIE = {
     "webcam": ("🎥 Webcam", ("live", "stoplive", "snapshot", "livestatus")),
     "statistiche": ("📊 Statistiche", ("riepilogo", "ultima", "errori")),
     "archivio": ("🗂️ Archivio", ("catalogo", "catalogocsv", "fotocarta", "aggiornavalori")),
-    "manutenzione": ("🛠️ Manutenzione", ("servo", "motore", "piattaforma", "sincronizza", "archiviapendente")),
+    "manutenzione": ("🛠️ Manutenzione", ("servo", "motore", "piattaforma", "ciclorecupero", "sincronizza", "archiviapendente")),
     "impostazioni": ("⚙️ Impostazioni", ("azzeracontatore", "azzerascatola", "azzeracatalogo",
                                       "azzeraconferma", "puliscichat")),
 }
