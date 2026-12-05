@@ -45,8 +45,9 @@ class TestScritturaGoogle(TestCase):
             self.assertIn(f"ISNUMBER(${chr(65 + indice)}3);", formula["userEnteredValue"])
             self.assertIn('<>"EN"', formula["userEnteredValue"])
             sfondo = prezzo["booleanRule"]["format"]["backgroundColorStyle"]["rgbColor"]
-            self.assertGreater(sfondo["blue"], sfondo["red"])
-        self.assertIn('REGEXMATCH($J3;"[?&]language=', cm["booleanRule"]["condition"]["values"][0]["userEnteredValue"])
+            self.assertEqual(sfondo, {"red": 1, "green": .945, "blue": .89})
+        self.assertIn('REGEXMATCH($J3;"[?&]language=1(&|$)")',
+                      cm["booleanRule"]["condition"]["values"][0]["userEnteredValue"])
         scheda["conditionalFormats"] = [regola, capovolta, tcg, cm]
         for regola in scheda["conditionalFormats"]:
             regola["ranges"] = [{"startColumnIndex": 0} | regola["ranges"][0] | {"endRowIndex": 1001}]

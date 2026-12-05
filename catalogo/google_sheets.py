@@ -225,16 +225,16 @@ class CatalogoGoogle:
             f'REGEXMATCH(UPPER($C3){separatore}"-(IT|I|FR|DE|ES|PT|JP|KR|RU|SC|TC)[A-Z]{{0,2}}[0-9]+$"))'
         )
         link = f'${colonna_a1(COLONNE.index(LINK_CARDMARKET) + 1)}3'
-        senza_filtro_locale = f'NOT(REGEXMATCH({link}{separatore}"[?&]language=([2-9]|10|11)(&|$)"))'
-        azzurro = {"backgroundColorStyle": {"rgbColor": {"red": .86, "green": .93, "blue": .99}}}
+        filtro_inglese = f'REGEXMATCH({link}{separatore}"[?&]language=1(&|$)")'
+        arancione = {"backgroundColorStyle": {"rgbColor": {"red": 1, "green": .945, "blue": .89}}}
         for colonna in (COLONNA_TCGPLAYER, COLONNA_CARDMARKET):
             indice = COLONNE.index(colonna)
             prezzo = f'${colonna_a1(indice + 1)}3'
             condizioni = [f"ISNUMBER({prezzo})", non_inglese]
             if colonna == COLONNA_CARDMARKET:
-                condizioni.append(senza_filtro_locale)
+                condizioni.append(filtro_inglese)
             intervallo = regione | {"startColumnIndex": indice, "endColumnIndex": indice + 1}
-            regole.append((f"=AND({separatore.join(condizioni)})", intervallo, azzurro))
+            regole.append((f"=AND({separatore.join(condizioni)})", intervallo, arancione))
 
         for formula, destinazione, formato in regole:
             condizione = {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": formula}]}
