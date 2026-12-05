@@ -752,8 +752,7 @@ def sfoglia_foto(token, chat_id, foto, scelta):
     pagina, _, impronta = resto.partition(":")
     if not re.fullmatch(r"[0-9]{1,6}", pagina) or not pulsante_della_foto(token, foto, identificativo, f"sfoglia:{scelta}"):
         return "Pagina non disponibile per questa foto."
-    _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
-    riga = dict(zip(COLONNE, righe.get(identificativo, ())))
+    riga = riga_foto(identificativo)
     nome = riga.get("File foto", "")
     if not nome or impronta_carta(riga) != impronta:
         return "Questa foto non corrisponde più alla scansione nel catalogo."

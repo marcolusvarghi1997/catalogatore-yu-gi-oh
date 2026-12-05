@@ -312,6 +312,38 @@ class TestBot(TestCase):
         self.assertEqual(locale.percorso.read_bytes(), prima)
         self.assertTrue(jpeg.is_file())
 
+    def test_avanti_e_indietro_sulla_bozza_con_la_stessa_impronta(self):
+        token, chat_id = "99:token-finto", 123
+        locale = self.prepara_pulsanti()
+        nome = "SCT01_000033.jpg"
+        bozza = bot.bozza_foto(nome)
+        riga = {"ID scansione": "000033", "File foto": nome, "Data e ora": "2026-12-05T15:48:49+01:00",
+                "Nome carta": "Mago Nero", "Passcode": "87654321"}
+        bot.scrivi_json(bozza, riga)
+
+        with patch.object(bot, "OPZIONI_PER_PAGINA", 2), patch.object(bot, "api_telegram") as api:
+            _, opzioni = bot.verifica_foto("000033", nome)
+            prima = opzioni["tastiera"]
+            foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
+                    "caption": "ID scansione · 000033", "reply_markup": prima}
+            avanti = prima["inline_keyboard"][2][0]["callback_data"].partition(":")[2]
+            self.assertEqual(bot.sfoglia_foto(token, chat_id, foto, avanti), "")
+            payload = api.call_args.args[2]
+            self.assertEqual(payload["message_id"], 81)
+            seconda = payload["reply_markup"]
+            self.assertEqual([riga[0]["text"] for riga in seconda["inline_keyboard"][:2]],
+                             ["ALT-EN003", "ALT-EN004"])
+
+            indietro = seconda["inline_keyboard"][2][0]["callback_data"].partition(":")[2]
+            self.assertEqual(bot.sfoglia_foto(token, chat_id, dict(foto, reply_markup=seconda), indietro), "")
+            self.assertEqual(api.call_args.args[2]["reply_markup"], prima)
+
+            bot.scrivi_json(bozza, dict(riga, **{"Data e ora": "2026-12-05T16:00:00+01:00"}))
+            self.assertIn("non corrisponde", bot.sfoglia_foto(token, chat_id, foto, avanti))
+            self.assertEqual(api.call_count, 2)
+
+        self.assertNotIn("000033", locale.leggi()[1])
+
     def test_pulsante_rimuove_solo_il_messaggio_della_foto_prima_di_salvarla(self):
         locale = self.prepara_pulsanti()
         jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Codice set": "PRV-EN001"})
