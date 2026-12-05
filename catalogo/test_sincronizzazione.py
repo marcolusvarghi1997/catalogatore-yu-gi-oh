@@ -64,7 +64,9 @@ class TestSincronizzazione(TestCase):
             return True
 
         self.google.scrivi_celle.side_effect = scrivi
+        self.assertEqual(self.locale.catalogate_scatola("BOX01"), 0)
         self.catalogo.segna_da_riguardare(self.id_scansione, nome_foto)
+        self.assertEqual(self.locale.catalogate_scatola("BOX01"), 1)
         self.google.evidenzia_revisioni.assert_called_once_with()
         segnata = dict(zip(COLONNE, self.locale.leggi()[1][self.id_scansione]))
         self.assertEqual(segnata[ESITO], DA_RIGUARDARE)
@@ -84,6 +86,7 @@ class TestSincronizzazione(TestCase):
         self.assertEqual(self.locale.leggi()[1][self.id_scansione], online)
         self.assertEqual(online[COLONNE.index(ESITO)], MANUALE)
         self.assertEqual(online[COLONNE.index("ATK")], "3000")
+        self.assertEqual(self.locale.catalogate_scatola("BOX01"), 1)
 
     def test_importa_campi_aggiunti_a_una_riga_gia_compilata_in_parte(self):
         aggiornata = self.riga.copy()

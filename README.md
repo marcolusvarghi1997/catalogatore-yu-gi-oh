@@ -88,7 +88,7 @@ Per cancellare una scatola, ferma prima la scansione. Se la cancellazione si int
 
 Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e totale, rispondi **sì** per catalogare anche la prima carta oppure **no** per usarla solo per calibrare. Il bot fotografa a 60°, scarica la carta e invia **Apri calibrazione**. Trascina il rettangolo intorno all’intera carta e salva entro cinque minuti. L’editor propone il ritaglio precedente, se disponibile. Le scansioni successive partono dopo la conferma. La Mini App usa `cloudflared` e verifica i dati firmati della chat autorizzata per accedere allo scatto. Da terminale si apre l’editor locale Windows.
 
-Il display Turing mostra in bianco le carte scaricate nella scatola e in turchese quelle con nome, codice set e codice univoco. Il contatore in turchese continua ad aggiornarsi mentre l’OCR smaltisce la coda e dopo le correzioni manuali. Una carta usata soltanto per calibrare viene scaricata e resta fuori dai conteggi della scatola.
+Il display Turing mostra in bianco le carte scaricate nella scatola e in turchese le carte catalogate. Il conteggio in turchese include sia quelle con nome, codice set e codice univoco, sia quelle segnate **🟨 Da riguardare**. La differenza tra i due conteggi indica quante carte scaricate aspettano ancora un esito. Quando compili una carta già segnata, resta conteggiata una sola volta. Una carta usata soltanto per calibrare viene scaricata e resta fuori dai conteggi della scatola.
 
 Al termine dello scarico, Telegram indica l’ora, il motivo, il numero di carte scaricate e l’eventuale coda OCR. Se l’invio fallisce, il bot conserva l’avviso su disco e riprova. Il motivo resta visibile in `/riepilogo`.
 

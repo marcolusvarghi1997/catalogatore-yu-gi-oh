@@ -9,7 +9,9 @@ from archivio.file_locali import DATI, scrivi_atomico
 from archivio.foto import leggi_progressivo
 from archivio.stato import blocco_esclusivo, scrivi_json
 
-from .schema import COLONNE, COLONNE_VALORE, campi_mancanti, leggi_catalogo, riga_da_dati, verifica_uguaglianza
+from .schema import (
+    COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, campi_mancanti, leggi_catalogo, riga_da_dati, verifica_uguaglianza,
+)
 
 
 RESET_IN_CORSO = DATI / "azzera_catalogo.json"
@@ -64,11 +66,12 @@ class CatalogoLocale:
             if riga[indice].strip().upper() == scatola and CatalogoLocale._oltre_azzeramento(id_, dopo):
                 yield riga
 
-    def complete_scatola(self, scatola):
+    def catalogate_scatola(self, scatola):
         with self.transazione():
             _, righe = self.leggi()
             dopo = self._leggi_azzeramenti_scatole().get(scatola)
-            return sum(not campi_mancanti(dict(zip(COLONNE, riga)))
+            esito = COLONNE.index(ESITO)
+            return sum(riga[esito] == DA_RIGUARDARE or not campi_mancanti(dict(zip(COLONNE, riga)))
                        for riga in self._righe_scatola(righe, scatola, dopo))
 
     def _leggi_azzeramenti_scatole(self):

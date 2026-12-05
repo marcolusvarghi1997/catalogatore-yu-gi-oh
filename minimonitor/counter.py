@@ -118,9 +118,9 @@ def flip_tile(old, new, step):
     return ink
 
 
-def render(count, complete=0):
+def render(count, catalogate=0):
     image = Image.new("RGB", (WIDTH, HEIGHT), BACKGROUND)
-    for riga, valore in enumerate((count, complete)):
+    for riga, valore in enumerate((count, catalogate)):
         digits = f"{valore:0{MIN_DIGITS}d}"
         left, top, width, height = layout(len(digits), riga)
         for index, digit in enumerate(digits):
@@ -199,12 +199,12 @@ def modifica(path):
         return None
 
 
-def leggi_complete(stato, catalogo, precedente):
+def leggi_catalogate(stato, catalogo, precedente):
     try:
         scatola = json.loads(stato.read_bytes()).get("scatola")
         chiave = scatola, modifica(catalogo.percorso), modifica(catalogo.azzeramenti_scatole)
         if chiave != precedente[0]:
-            return chiave, catalogo.complete_scatola(scatola) if scatola else 0
+            return chiave, catalogo.catalogate_scatola(scatola) if scatola else 0
     except FileNotFoundError:
         return None, 0
     except (OSError, ValueError):
@@ -219,7 +219,7 @@ def porta_display():
 def run(count_file=COUNT_FILE, value=None, porta=None, *, stop=None):
     stop = stop if stop is not None else Event()
     count = 0 if value is None else value
-    complete = None, 0
+    catalogate = None, 0
     catalogo = CatalogoLocale(FILE_CATALOGO)
     last_error = None
     while not stop.is_set():
@@ -242,12 +242,12 @@ def run(count_file=COUNT_FILE, value=None, porta=None, *, stop=None):
                         if value is None:
                             count = read_count(count_file, count)
                             if count_file == COUNT_FILE:
-                                complete = leggi_complete(FILE_STATO, catalogo, complete)
-                        valori = count, complete[1]
+                                catalogate = leggi_catalogate(FILE_STATO, catalogo, catalogate)
+                        valori = count, catalogate[1]
                         if valori != shown:
                             show_count(port, valori, shown)
                             shown = valori
-                            print(f"Display aggiornato · {count} scaricate · {complete[1]} complete", flush=True)
+                            print(f"Display aggiornato · {count} scaricate · {catalogate[1]} catalogate", flush=True)
                         if value is not None or ultimo:
                             port.flush()
                             return
@@ -273,8 +273,8 @@ def main():
         value = parse_count(args.value) if args.value is not None else None
         if args.preview:
             count = read_count(args.count_file, 0) if value is None else value
-            completo = leggi_complete(FILE_STATO, CatalogoLocale(FILE_CATALOGO), (None, 0))[1]
-            render(count, completo if value is None and args.count_file == COUNT_FILE else 0).save(args.preview)
+            catalogate = leggi_catalogate(FILE_STATO, CatalogoLocale(FILE_CATALOGO), (None, 0))[1]
+            render(count, catalogate if value is None and args.count_file == COUNT_FILE else 0).save(args.preview)
         else:
             run(args.count_file, value, args.port)
     except (ValueError, OSError) as error:

@@ -126,7 +126,7 @@ class ManutenzioneTest(unittest.TestCase):
         manutenzione.scrivi_json(locale.azzeramenti_scatole, {"BOX01": 1})
         with patch("catalogo.locale.leggi_progressivo", return_value=3):
             self.assertEqual(locale.stato_scatola("BOX01", pendenti=("000001", "000003", "000004")), (3, 4))
-        self.assertEqual(locale.complete_scatola("BOX01"), 1)
+        self.assertEqual(locale.catalogate_scatola("BOX01"), 1)
 
     def test_reset_interrotto_blocca_la_risincronizzazione_e_si_puo_ripetere(self):
         dati = Path(self.enterContext(TemporaryDirectory()))

@@ -12,6 +12,7 @@ from PIL import ImageChops
 
 from archivio.stato import scrivi_json
 from catalogo.locale import CatalogoLocale
+from catalogo.schema import DA_RIGUARDARE, ESITO, riga_da_dati, segnaposto_revisione
 from minimonitor import counter
 
 
@@ -71,7 +72,7 @@ class MinimonitorTest(unittest.TestCase):
                 precedente.paste(parte, (x, y))
         self.assertIsNone(ImageChops.difference(precedente, atteso).getbbox())
 
-    def test_completamento_del_csv_aggiorna_solo_il_conteggio_della_scatola_attiva(self):
+    def test_il_display_conta_la_carta_da_riguardare_una_volta_nella_scatola_attiva(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         stato = dati / "stato.json"
         catalogo = CatalogoLocale(dati / "catalogo.csv")
@@ -79,16 +80,25 @@ class MinimonitorTest(unittest.TestCase):
         completa = {"Nome carta": "Kuriboh", "Codice set": "LOB-EN001", "Codice univoco carta": "01234567"}
         catalogo.registra({"ID scansione": "000001", "Scatola": "BOX01", "Nome carta": "Kuriboh"})
         catalogo.registra({"ID scansione": "000002", "Scatola": "BOX02", **completa})
-        prima = counter.leggi_complete(stato, catalogo, (None, 0))
+        prima = counter.leggi_catalogate(stato, catalogo, (None, 0))
         self.assertEqual(prima[1], 0)
+        scansione = {"ID scansione": "000001", "Scatola": "BOX01"}
+        da_riguardare = scansione | segnaposto_revisione("000001") | {ESITO: DA_RIGUARDARE}
         with catalogo.transazione():
             _, righe = catalogo.leggi()
-            catalogo.scrivi({id_: riga for id_, riga in righe.items() if id_ != "000001"})
-        catalogo.registra({"ID scansione": "000001", "Scatola": "BOX01", **completa})
-        dopo = counter.leggi_complete(stato, catalogo, prima)
-        self.assertEqual(dopo[1], 1)
+            righe["000001"] = riga_da_dati(da_riguardare)
+            catalogo.scrivi(righe)
+        rinviata = counter.leggi_catalogate(stato, catalogo, prima)
+        self.assertEqual(rinviata[1], 1)
+
+        with catalogo.transazione():
+            _, righe = catalogo.leggi()
+            righe["000001"] = riga_da_dati(scansione | completa)
+            catalogo.scrivi(righe)
+        compilata = counter.leggi_catalogate(stato, catalogo, rinviata)
+        self.assertEqual(compilata[1], 1)
         scrivi_json(catalogo.azzeramenti_scatole, {"BOX01": 1})
-        self.assertEqual(counter.leggi_complete(stato, catalogo, dopo)[1], 0)
+        self.assertEqual(counter.leggi_catalogate(stato, catalogo, compilata)[1], 0)
 
 
 if __name__ == "__main__":
