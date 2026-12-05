@@ -76,9 +76,9 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/sincronizza` | Allinea CSV e Google Sheets e completa eventuali salvataggi interrotti. |
 | `/azzeracatalogo` | Genera un codice valido per 5 minuti da inviare con `/azzeraconferma`. Dopo la conferma, elimina tutte le righe della scheda Carte e del CSV, le foto dello scanner, la coda foto di Telegram e le scansioni sospese già archiviate. Conserva le intestazioni. |
 | `/pendente`, `/archiviapendente ID` | Consultano e archiviano una scansione sospesa. |
-| `/recupera` | Apre e richiude la piattaforma e controlla che il sensore IR sia libero. |
 | `/servo` | Fa completare al servomotore un ciclo di apertura e chiusura. |
 | `/motore` | Fa girare il motore DC al 60% PWM per 0,5 secondi, poi lo ferma. |
+| `/piattaforma` | Apre e richiude la piattaforma e controlla che il sensore IR sia libero. |
 
 Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Usa **Rispondi** sul messaggio del bot e inserisci i valori entro cinque minuti.
 

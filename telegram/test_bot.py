@@ -433,12 +433,16 @@ class TestBot(TestCase):
         invia.assert_not_called()
         self.assertFalse(duplicato.exists())
 
-    def test_il_menu_usa_solo_comandi_attaccati_e_i_vecchi_comandi_restano_riconosciuti(self):
+    def test_menu_manutenzione_mostra_servo_motore_e_piattaforma_in_ordine(self):
         self.assertTrue(all(nome.isascii() and nome.isalnum() for nome in bot.COMANDI))
+        pulsanti = bot.tastiera("manutenzione")["inline_keyboard"]
+        self.assertEqual([riga[0]["text"] for riga in pulsanti],
+                         ["/servo", "/motore", "/piattaforma", "/sincronizza", "/archiviapendente", "← Categorie"])
+        self.assertEqual(pulsanti[2][0]["callback_data"], "esegui:piattaforma")
         privato = {"chat": {"id": 123, "type": "private"}}
-        for testo in ("/recupera", "/recupera_piattaforma"):
-            self.assertEqual(bot.comando_autorizzato({**privato, "text": testo}, 123), ("recupera", None))
-        self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/recupera altro"}, 123))
+        for testo in ("/piattaforma", "/recupera", "/recupera_piattaforma"):
+            self.assertEqual(bot.comando_autorizzato({**privato, "text": testo}, 123), ("piattaforma", None))
+        self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/piattaforma altro"}, 123))
 
     def test_foto_retro_archiviata_senza_opzioni_anche_se_riaperta(self):
         foto = self.dati / "foto" / "SCT01" / "SCT01_20261202-100000_RETRO_aaaaaaaaaaaa.jpg"
@@ -626,17 +630,21 @@ class TestBot(TestCase):
         self.assertIn("Scansione terminata per timeout", fine)
         self.assertIn("Carte scaricate · 2", fine)
 
-    def test_recupera_manuale_avvia_un_nuovo_ciclo_e_riferisce_ir_ancora_bloccato(self):
+    def test_manutenzione_invia_il_ciclo_del_componente_scelto(self):
         controllo = bot.ControlloScansione()
         with patch.object(bot, "PENDENTE", self.dati / "pendente.json"), \
                 patch("operazioni_scanner.controlla_esp32") as controlla:
-            controllo.manutenzione("recupera", None, False)
-            self.assertTrue(controlla.call_args.kwargs["recupera"])
+            for comando, ciclo in (("servo", "SERVO_CYCLE"), ("motore", "DC_PULSE"), ("piattaforma", "RECOVER")):
+                with self.subTest(comando=comando):
+                    controllo.manutenzione(comando, None, False)
+                    self.assertEqual(controlla.call_args.kwargs["ciclo"], ciclo)
+                    self.assertEqual(controlla.call_args.kwargs["recupera"], comando == "piattaforma")
+                    self.assertIn("Operazione conclusa", controllo.avvisi[-1])
             self.assertIn("sensore IR è libero", controllo.avvisi.pop())
             controlla.side_effect = bot.protocollo.ErroreESP32("IR_BLOCKED")
-            controllo.manutenzione("recupera", None, False)
+            controllo.manutenzione("piattaforma", None, False)
         self.assertIn("IR ancora occupato dopo l’apertura", controllo.avvisi.pop())
-        self.assertEqual(controlla.call_count, 2)
+        self.assertEqual(controlla.call_count, 4)
 
     def test_problemi_temporanei_o_di_chat_lasciano_la_foto_in_coda(self):
         foto = self.dati / "foto" / "SCT01"

@@ -118,7 +118,7 @@ def archivia_pendente(identificativo, porta, *, segnala=print):
         polarita = polarita_pendente(pendente)
         stato, ir = diagnostica_esp32(porta, polarita, segnala=segnala)
         if stato != "IDLE" or ir == polarita:
-            raise OSError("Piattaforma occupata. Usa /recupera e ricontrolla la posizione della carta.")
+            raise OSError("Piattaforma occupata. Usa /piattaforma e ricontrolla la posizione della carta.")
         archivio = PENDENTE.with_name(f"{PENDENTE.stem}.{identificativo}{PENDENTE.suffix}")
         if archivio.exists():
             raise FileExistsError(f"Esiste già {archivio.name}. Controlla i due file prima di riprovare.")

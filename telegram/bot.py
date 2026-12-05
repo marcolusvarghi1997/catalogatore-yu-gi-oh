@@ -59,7 +59,7 @@ CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
 CODA_ARCHIVIAZIONI = DATI / "telegram_archiviazioni"
 REGISTRO_CARTE_CHAT = DATI / "telegram_carte_chat"
 BLOCCO_CARTE_CHAT = Lock()
-CICLI_MANUTENZIONE = {"recupera": "RECOVER", "servo": "SERVO_CYCLE", "motore": "DC_PULSE"}
+CICLI_MANUTENZIONE = {"servo": "SERVO_CYCLE", "motore": "DC_PULSE", "piattaforma": "RECOVER"}
 INTERVALLO_VALORI = 12 * 60 * 60
 INTERVALLO_NUOVE_CARTE = 60
 DURATA_AGGIORNAMENTI_TELEGRAM = 24 * 60 * 60
@@ -593,7 +593,8 @@ def comando_autorizzato(messaggio, chat_id):
     trovato = re.fullmatch(r"/([a-z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:[ \t]+([^\r\n]+))?", testo)
     if trovato:
         nome = trovato[1].replace("_", "")
-        nome = "recupera" if nome == "recuperapiattaforma" else nome
+        if nome in {"recupera", "recuperapiattaforma"}:
+            nome = "piattaforma"
         if nome in (COMANDI.keys() | CATEGORIE.keys()) and (trovato[2] is None or nome in PARAMETRI_COMANDI
                                 or (nome == "start" and re.fullmatch(r"[A-Za-z0-9_.,-]+", trovato[2]))):
             return nome, trovato[2]
@@ -1196,16 +1197,16 @@ class ControlloScansione:
                     self.stato_recupero = monotonic(), *stato
 
                 try:
-                    controlla_esp32(None, recupera=comando == "recupera",
+                    controlla_esp32(None, recupera=comando == "piattaforma",
                                     ciclo=CICLI_MANUTENZIONE[comando], telemetria=aggiorna)
                 finally:
                     self.stato_recupero = None
                 esito = {
-                    "recupera": "Piattaforma richiusa. Il sensore IR è libero.",
+                    "piattaforma": "Piattaforma richiusa. Il sensore IR è libero.",
                     "servo": "Ciclo del servomotore completato.",
                     "motore": "Motore DC fermo dopo il ciclo al 60% PWM per 0,5 s.",
                 }[comando]
-                if comando == "recupera" and (pendente := leggi_json(PENDENTE)):
+                if comando == "piattaforma" and (pendente := leggi_json(PENDENTE)):
                     esito += f"\nScansione sospesa · {pendente['id']}. Usa /pendente per i dettagli."
             elif comando == "archiviapendente":
                 from operazioni_scanner import archivia_pendente
@@ -1238,7 +1239,7 @@ class ControlloScansione:
                 if comando == "sincronizza":
                     registra_errore(FASE_SINCRONIZZAZIONE, f"{type(errore).__name__}: {errore}", FILE_ERRORI)
                     return
-                if comando == "recupera" and str(errore) == "IR_BLOCKED":
+                if comando == "piattaforma" and str(errore) == "IR_BLOCKED":
                     dettaglio = "IR ancora occupato dopo l’apertura e chiusura della piattaforma."
                 elif comando in {"azzerascatola", "azzeracatalogo"} and not isinstance(errore, ValueError):
                     istruzione = f"/{comando} {argomento}" if argomento else f"/{comando}"
@@ -1741,8 +1742,10 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             return
         if azione == "menu" and (not voce or voce in CATEGORIE):
             mostra_menu(voce or None, id_messaggio)
-        elif azione == "esegui" and categoria_comando(voce) is not None:
-            esegui_comando(voce, None, None, origine, id_messaggio)
+        elif azione == "esegui":
+            comando = "piattaforma" if voce == "recupera" else voce
+            if categoria_comando(comando) is not None:
+                esegui_comando(comando, None, None, origine, id_messaggio)
 
     def salva_cursore(**avanzamento):
         scrivi_json(CURSORE, cursore | avanzamento)
