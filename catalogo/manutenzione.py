@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 
 import requests
 
-from archivio.file_locali import riprova_permesso, scrivi_atomico
+from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, PROGRESSIVO_SCANSIONI, valida_scatola
 from archivio.stato import (
     BLOCCO_OCR, CARTELLA_OCR, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, FILE_STATO,
@@ -116,7 +116,9 @@ def _reset_catalogo(locale, scatola):
             locale.cancella_azzeramento_scatola(scatola)
             stato = dati / FILE_STATO.name
             with suppress(FileNotFoundError):
-                if json.loads(stato.read_bytes()).get("scatola") == scatola:
+                with apri_lettura_condivisa(stato) as file:
+                    scatola_attiva = json.load(file).get("scatola")
+                if scatola_attiva == scatola:
                     scrivi_atomico(dati / COUNT_FILE.name, lambda file: file.write(b"0\n"))
                     riprova_permesso(stato.unlink)
         for cartella in cartelle:

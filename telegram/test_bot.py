@@ -763,9 +763,13 @@ class TestBot(TestCase):
                 else:
                     self.assertEqual(invio.send.call_args_list[1], call(True))
 
-    def test_il_messaggio_di_avvio_stima_17_secondi_per_carta_restante_solo_con_totale(self):
-        for totale, scaricate, stima in ((120, 0, "0:34:00"), (120, 20, "0:28:20"), (None, 20, None)):
-            with self.subTest(totale=totale, scaricate=scaricate):
+    def test_il_messaggio_di_avvio_stima_durata_e_orario_con_la_media_cumulativa(self):
+        ora = datetime(2026, 12, 5, 23, 50).timestamp()
+        casi = ((120, 0, (0, 0), "0:40:00", "20", "00:30:00"),
+                (120, 20, (10, 255), "0:42:30", "25.5", "00:32:30"),
+                (None, 20, (10, 255), None, None, None))
+        for totale, scaricate, storico, stima, media, fine in casi:
+            with self.subTest(totale=totale, scaricate=scaricate, storico=storico):
                 invio = MagicMock()
 
                 def simula(scatola, **opzioni):
@@ -773,6 +777,8 @@ class TestBot(TestCase):
                     opzioni["pronto"]()
 
                 with patch.object(bot, "accoda_fine_scansione"), \
+                        patch.object(bot, "time", return_value=ora), \
+                        patch.object(bot, "tempi_scansione", return_value=storico) as tempi, \
                         patch("ciclo_scansione.avvia_scansione", side_effect=simula):
                     bot.esegui_acquisizione("BOX01", totale, Event(), invio, ("99:token", 123, True))
 
@@ -781,8 +787,11 @@ class TestBot(TestCase):
                 self.assertIn("Scansione avviata", messaggio)
                 if stima is None:
                     self.assertNotIn("Tempo previsto", messaggio)
+                    self.assertNotIn("Fine prevista", messaggio)
+                    tempi.assert_not_called()
                 else:
-                    self.assertIn(f"Tempo previsto · {stima} ({totale - scaricate} da scansionare × 17 s)", messaggio)
+                    self.assertIn(f"Tempo previsto · {stima} ({totale - scaricate} da scansionare × {media} s)", messaggio)
+                    self.assertIn(f"Fine prevista · 06/12/2026 {fine}", messaggio)
 
     def test_manutenzione_invia_il_ciclo_del_componente_scelto(self):
         controllo = bot.ControlloScansione()
@@ -1150,12 +1159,49 @@ class TestBot(TestCase):
         self.assertIn("SCT02 120", risposte[0]["text"])
         self.assertIn("Usa cinque lettere o cifre", risposte[1]["text"])
         self.assertIn("numero intero positivo", risposte[2]["text"])
-        for risposta in risposte:
+        for risposta in risposte[:3]:
             self.assertEqual(risposta["reply_markup"], {"force_reply": True})
         self.assertIn("Scatola · BOX7A", risposte[3]["text"])
         self.assertIn("Carte previste · automatico", risposte[3]["text"])
         self.assertIn("Prima carta", risposte[3]["text"])
         avvia.assert_called_once_with("BOX7A", None, ("token-finto", 123, True), eseguito=ANY)
+
+    def test_i_pulsanti_della_calibrazione_avviano_una_sola_volta_con_la_scelta_toccata(self):
+        for scelta, conserva in (("si", True), ("no", False)):
+            with self.subTest(scelta=scelta):
+                self.cursore.unlink(missing_ok=True)
+                chat = {"id": 123, "type": "private"}
+                richiesta = {"message_id": 9, "from": {"id": 99}, "chat": chat, "date": 100}
+                comando = {"message": {"chat": chat, "date": 100, "text": "/startscan BOX01 12", "message_id": 3}}
+                risposte = []
+
+                def api(_token, metodo, payload, **_kwargs):
+                    if metodo == "getUpdates":
+                        indice = max(payload["offset"], 1)
+                        if indice == 1:
+                            return [{"update_id": 1, **comando}]
+                        if indice in (2, 3, 4):
+                            origine = richiesta if indice != 2 else richiesta | {"message_id": 8}
+                            callback = {"id": str(indice), "message": origine, "from": {"id": 123},
+                                        "data": f"calibrazione:{scelta}"}
+                            return [{"update_id": indice, "callback_query": callback}]
+                        raise KeyboardInterrupt
+                    if metodo == "sendMessage":
+                        richiesta["reply_markup"] = payload["reply_markup"]
+                        return richiesta
+                    if metodo == "answerCallbackQuery":
+                        risposte.append(payload)
+
+                controllo = bot.ControlloScansione()
+                with patch.object(bot, "ControlloScansione", return_value=controllo), \
+                        patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
+                        patch.object(controllo, "avvia", return_value=None) as avvia:
+                    self.assertEqual(bot.ascolta("99:token", 123), 0)
+                self.assertEqual([p["text"] for p in richiesta["reply_markup"]["inline_keyboard"][0]], ["Sì", "No"])
+                avvia.assert_called_once_with("BOX01", 12, ("99:token", 123, conserva), eseguito=ANY)
+                self.assertIn("text", risposte[0])
+                self.assertNotIn("text", risposte[1])
+                self.assertIn("text", risposte[2])
 
     def test_comandi_con_parametro_accettano_le_risposte_alle_rispettive_richieste(self):
         comandi = [

@@ -44,7 +44,7 @@ class FinestraTerminali:
         barra = ttk.Scrollbar(pannello)
         barra.pack(side="right", fill="y")
         testo = tk.Text(pannello, state="disabled", width=1, height=1, wrap="word", font=("Consolas", 11),
-                        bg="#151b22", fg="#67e8f9" if titolo == "Telegram" else "#e2e8f0", padx=8, pady=6,
+                        bg="#151b22", fg="#ffffff", padx=8, pady=6,
                         yscrollcommand=barra.set)
         barra.configure(command=testo.yview)
         testo.pack(fill="both", expand=True)

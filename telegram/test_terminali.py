@@ -79,6 +79,7 @@ with (patch.object(finestra, "processi_legati_al_bot", return_value=nullcontext(
         testo = finestra.pannelli["Acquisizione"].get("1.0", "end")
         self.assertIn("Prima carta", testo)
         self.assertIn("Seconda carta", testo)
+        self.assertEqual({pannello.cget("foreground") for pannello in finestra.pannelli.values()}, {"#ffffff"})
 
     def test_log_di_uno_strumento_esterno_arriva_nella_finestra(self):
         cartella = Path(self.enterContext(TemporaryDirectory()))

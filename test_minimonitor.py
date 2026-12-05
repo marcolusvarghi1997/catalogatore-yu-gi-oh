@@ -10,9 +10,6 @@ from unittest.mock import MagicMock, PropertyMock, call, patch
 
 from PIL import ImageChops
 
-from archivio.stato import scrivi_json
-from catalogo.locale import CatalogoLocale
-from catalogo.schema import DA_RIGUARDARE, ESITO, riga_da_dati, segnaposto_revisione
 from minimonitor import counter
 
 
@@ -37,19 +34,24 @@ class MinimonitorTest(unittest.TestCase):
         with TemporaryDirectory() as cartella:
             conteggio = Path(cartella) / "conteggio.txt"
             conteggio.write_text("31\n", encoding="ascii")
+            sheets = Path(cartella) / "conteggio_sheets.txt"
+            sheets.write_text("7\n", encoding="ascii")
 
             def ricollega(_secondi):
                 if seconda.__enter__.called:
                     conteggio.write_text("34\n", encoding="ascii")
+                    sheets.write_text("invalido\n", encoding="ascii")
                     stop.set()
                 elif prima.__exit__.called:
                     conteggio.write_text("33\n", encoding="ascii")
                 elif prima.__enter__.called:
                     conteggio.write_text("32\n", encoding="ascii")
+                    sheets.write_text("9\n", encoding="ascii")
 
             with patch.object(counter, "comports", side_effect=[[], [com3], [com6]]), \
                     patch.object(counter.serial, "Serial", side_effect=[prima, seconda]) as apri, \
                     patch.object(counter, "BLOCCO_DISPLAY", Path(cartella) / "minimonitor.lock"), \
+                    patch.multiple(counter, COUNT_FILE=conteggio, COUNT_SHEETS=sheets), \
                     patch.object(counter, "initialize") as inizializza, \
                     patch.object(counter, "show_count") as mostra, \
                     patch.object(counter, "print"), patch.object(stop, "wait", side_effect=ricollega):
@@ -58,8 +60,8 @@ class MinimonitorTest(unittest.TestCase):
         self.assertEqual([tentativo.args[0] for tentativo in apri.call_args_list], ["COM3", "COM6"])
         self.assertEqual(inizializza.call_args_list, [call(prima), call(seconda)])
         self.assertEqual(mostra.call_args_list, [
-            call(prima, (31, 0), None), call(prima, (32, 0), (31, 0)),
-            call(seconda, (33, 0), None), call(seconda, (34, 0), (33, 0)),
+            call(prima, (31, 7), None), call(prima, (32, 9), (31, 7)),
+            call(seconda, (33, 9), None), call(seconda, (34, 9), (33, 9)),
         ])
         seconda.__exit__.assert_called_once()
 
@@ -71,35 +73,6 @@ class MinimonitorTest(unittest.TestCase):
             for x, y, parte in counter.flip_frames(*valori, riga):
                 precedente.paste(parte, (x, y))
         self.assertIsNone(ImageChops.difference(precedente, atteso).getbbox())
-
-    def test_il_display_conta_la_carta_da_riguardare_una_volta_nella_scatola_attiva(self):
-        dati = Path(self.enterContext(TemporaryDirectory()))
-        stato = dati / "stato.json"
-        catalogo = CatalogoLocale(dati / "catalogo.csv")
-        scrivi_json(stato, {"scatola": "BOX01"})
-        completa = {"Nome carta": "Kuriboh", "Codice set": "LOB-EN001", "Codice univoco carta": "01234567"}
-        catalogo.registra({"ID scansione": "000001", "Scatola": "BOX01", "Nome carta": "Kuriboh"})
-        catalogo.registra({"ID scansione": "000002", "Scatola": "BOX02", **completa})
-        prima = counter.leggi_catalogate(stato, catalogo, (None, 0))
-        self.assertEqual(prima[1], 0)
-        scansione = {"ID scansione": "000001", "Scatola": "BOX01"}
-        da_riguardare = scansione | segnaposto_revisione("000001") | {ESITO: DA_RIGUARDARE}
-        with catalogo.transazione():
-            _, righe = catalogo.leggi()
-            righe["000001"] = riga_da_dati(da_riguardare)
-            catalogo.scrivi(righe)
-        rinviata = counter.leggi_catalogate(stato, catalogo, prima)
-        self.assertEqual(rinviata[1], 1)
-
-        with catalogo.transazione():
-            _, righe = catalogo.leggi()
-            righe["000001"] = riga_da_dati(scansione | completa)
-            catalogo.scrivi(righe)
-        compilata = counter.leggi_catalogate(stato, catalogo, rinviata)
-        self.assertEqual(compilata[1], 1)
-        scrivi_json(catalogo.azzeramenti_scatole, {"BOX01": 1})
-        self.assertEqual(counter.leggi_catalogate(stato, catalogo, compilata)[1], 0)
-
 
 if __name__ == "__main__":
     unittest.main()

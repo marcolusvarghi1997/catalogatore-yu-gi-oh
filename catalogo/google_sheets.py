@@ -17,6 +17,7 @@ from .schema import (
 SCHEDA = "'Carte'"
 ETICHETTA_STATISTICHE = "Scansioni"
 FILE_ID_FOGLIO = DATI / "foglio-id.txt"
+LARGHEZZE_EDITABILI = (280, 170, 160, 170)
 
 
 def id_foglio_configurato():
@@ -102,6 +103,13 @@ class CatalogoGoogle:
         risposta.raise_for_status()
         return risposta.json().get("values", [])
 
+    def totale_riconosciute(self):
+        righe = self._valori(f"{SCHEDA}!D1")
+        valore = righe[0][0] if righe and righe[0] else None
+        if type(valore) is not int or valore < 0:
+            raise RuntimeError("Google Sheets non ha restituito il totale delle carte riconosciute.")
+        return valore
+
     def leggi(self):
         righe = self._valori(SCHEDA)
         self.preambolo = int(bool(righe and righe[0] and righe[0][0] == ETICHETTA_STATISTICHE))
@@ -180,7 +188,7 @@ class CatalogoGoogle:
                 "start": {"sheetId": foglio, "rowIndex": numero, "columnIndex": indice},
                 "rows": [{"values": [cella]}], "fields": "userEnteredValue",
             }})
-        richieste.extend(self._richieste_larghezze())
+        richieste.extend(self._richieste_larghezze(inizializza=not intestazioni))
         risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": richieste})
         risposta.raise_for_status()
         self.griglia = None
@@ -297,15 +305,40 @@ class CatalogoGoogle:
         )
         risposta.raise_for_status()
 
-    def _richieste_larghezze(self):
+    def _richieste_larghezze(self, *, inizializza=False):
         colonne = {"sheetId": self.griglia["sheetId"], "dimension": "COLUMNS"}
+        fisse = [(0, 1, 120), (5, 6, 190), (6, 8, 205), (8, 10, 340), (10, 11, 180)]
+        if inizializza:
+            fisse.extend((indice, indice + 1, minimo) for indice, minimo in enumerate(LARGHEZZE_EDITABILI, 1))
         return [{"autoResizeDimensions": {"dimensions": colonne | {
             "startIndex": 11, "endIndex": len(COLONNE),
         }}}] + [{"updateDimensionProperties": {
             "range": colonne | {"startIndex": inizio, "endIndex": fine},
             "properties": {"pixelSize": larghezza}, "fields": "pixelSize",
-        }} for inizio, fine, larghezza in ((0, 1, 120), (1, 2, 280), (2, 3, 170), (3, 4, 160),
-                                           (4, 5, 170), (5, 6, 190), (6, 8, 205), (8, 10, 340), (10, 11, 180))]
+        }} for inizio, fine, larghezza in fisse]
+
+    def adatta_colonne_editabili(self):
+        self._carica_griglia()
+        colonne = {"sheetId": self.griglia["sheetId"], "dimension": "COLUMNS"}
+        risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, params={
+            "fields": "updatedSpreadsheet(sheets(data(startColumn,columnMetadata(pixelSize))))",
+        }, json={
+            "requests": [{"autoResizeDimensions": {"dimensions": colonne | {"startIndex": 1, "endIndex": 5}}}],
+            "includeSpreadsheetInResponse": True, "responseRanges": [f"{SCHEDA}!B2:E2"],
+        })
+        risposta.raise_for_status()
+        dati = risposta.json()["updatedSpreadsheet"]["sheets"][0]["data"][0]
+        larghezze = dati["columnMetadata"]
+        if dati.get("startColumn") != 1 or len(larghezze) != len(LARGHEZZE_EDITABILI):
+            raise RuntimeError("Google Sheets non ha restituito le larghezze delle colonne modificabili.")
+        richieste = [{"updateDimensionProperties": {
+            "range": colonne | {"startIndex": indice, "endIndex": indice + 1},
+            "properties": {"pixelSize": minimo}, "fields": "pixelSize",
+        }} for indice, (larghezza, minimo) in enumerate(zip(larghezze, LARGHEZZE_EDITABILI), 1)
+            if larghezza["pixelSize"] < minimo]
+        if richieste:
+            risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": richieste})
+            risposta.raise_for_status()
 
     def _adatta_larghezze(self):
         risposta = self.sessione.post(

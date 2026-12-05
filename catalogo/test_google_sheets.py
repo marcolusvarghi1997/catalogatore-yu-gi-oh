@@ -99,13 +99,40 @@ class TestScritturaGoogle(TestCase):
         self.assertEqual(larghezze[0]["autoResizeDimensions"]["dimensions"], {
             "sheetId": 7, "dimension": "COLUMNS", "startIndex": 11, "endIndex": len(COLONNE),
         })
-        totali = larghezze[7]["updateDimensionProperties"]
+        totali = larghezze[3]["updateDimensionProperties"]
         self.assertEqual((totali["range"]["startIndex"], totali["range"]["endIndex"]), (6, 8))
         self.assertGreaterEqual(totali["properties"]["pixelSize"], 180)
         sessione.put.assert_called_once()
         self.assertEqual(sessione.put.call_args.kwargs["json"]["values"], righe)
         self.assertEqual([chiamata[0] for chiamata in sessione.method_calls],
                          ["get", "get", "post", "put", "post"])
+
+    def test_auto_resize_delle_colonne_editabili_rispetta_i_minimi_senza_tagliare_valori_lunghi(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7}
+        sessione.post.return_value.json.return_value = {"updatedSpreadsheet": {"sheets": [{"data": [
+            {"startColumn": 1, "columnMetadata": [{"pixelSize": n} for n in (412, 90, 160, 280)]},
+        ]}]}}
+
+        catalogo.adatta_colonne_editabili()
+
+        prima, seconda = sessione.post.call_args_list
+        self.assertEqual(prima.kwargs["json"]["requests"][0]["autoResizeDimensions"]["dimensions"],
+                         {"sheetId": 7, "dimension": "COLUMNS", "startIndex": 1, "endIndex": 5})
+        richieste = seconda.kwargs["json"]["requests"]
+        self.assertEqual(len(richieste), 1)
+        larghezza = richieste[0]["updateDimensionProperties"]
+        self.assertEqual((larghezza["range"]["startIndex"], larghezza["properties"]["pixelSize"]), (2, 170))
+
+    def test_conteggio_riconosciute_viene_dalla_formula_d1_del_foglio(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        with patch.object(catalogo, "_valori", side_effect=[[[42]], [["#REF!"]]]) as leggi:
+            self.assertEqual(catalogo.totale_riconosciute(), 42)
+            with self.assertRaises(RuntimeError):
+                catalogo.totale_riconosciute()
+        self.assertEqual(leggi.call_args_list, [call("'Carte'!D1"), call("'Carte'!D1")])
 
     def test_reset_scrive_solo_valori_e_preserva_formati_e_altezze(self):
         sessione = Mock()

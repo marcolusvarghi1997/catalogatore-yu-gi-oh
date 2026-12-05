@@ -27,7 +27,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from acquisizione.fotocamera_android import fotografa
 from acquisizione.ocr import CODICE_GREZZO, MINIMO_TITOLO_FOTO, Riconoscitore, cataloghi_predefiniti
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
-from archivio.file_locali import DATI, riprova_permesso, scrivi_atomico
+from archivio.file_locali import DATI, apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import (
     CARTELLA_CODA_FOTO, ID_SCANSIONE, MOTIVO_FOTO_RECUPERO, NOME_FOTO, accoda_foto, bozza_foto, bozze_foto,
     foto_scansione, normalizza_id_scansione, salva_foto, valida_scatola,
@@ -35,7 +35,7 @@ from archivio.foto import (
 from archivio.stato import (
     BLOCCO_SCANNER, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, FILE_ERRORI, FILE_STATO, PENDENTE,
     REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr, registra_errore, registra_evento,
-    scrivi_json,
+    scrivi_json, tempi_scansione,
 )
 
 from catalogo.correzioni import opzioni_completamento
@@ -89,7 +89,8 @@ MOTIVI_FINE = {
 
 def leggi_json(percorso):
     try:
-        dati = json.loads(percorso.read_text(encoding="utf-8"))
+        with apri_lettura_condivisa(percorso) as file:
+            dati = json.load(file)
     except FileNotFoundError:
         return {}
     if not isinstance(dati, dict):
@@ -1091,12 +1092,22 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
         stima = ""
         if totale is not None:
             scaricate = 0
+            media = 20
             with suppress(OSError, ValueError):
                 scaricate = leggi_json(FILE_STATO).get("carte", 0)
+            with suppress(OSError):
+                carte_misurate, secondi_misurati = tempi_scansione()
+                if carte_misurate:
+                    media = secondi_misurati / carte_misurate
             restanti = max(0, totale - scaricate)
-            ore, secondi = divmod(restanti * 17, 3600)
-            minuti, secondi = divmod(secondi, 60)
-            stima = f"Tempo previsto · {ore}:{minuti:02d}:{secondi:02d} ({restanti} da scansionare × 17 s)"
+            with suppress(OverflowError, OSError, ValueError):
+                durata = round(restanti * media)
+                ore, secondi = divmod(durata, 3600)
+                minuti, secondi = divmod(secondi, 60)
+                fine = datetime.fromtimestamp(time() + durata)
+                stima = (f"Tempo previsto · {ore}:{minuti:02d}:{secondi:02d} "
+                         f"({restanti} da scansionare × {round(media, 1):g} s)\n"
+                         f"Fine prevista · {fine:%d/%m/%Y %H:%M:%S}")
         invio.send(messaggio("Scansione avviata", f"Scatola · {scatola}", stima))
 
     def recupero(riuscito):
@@ -1629,8 +1640,10 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         nonlocal richiesta_parametri
         conteggio = totale if totale is not None else "automatico"
         testo = messaggio("Prima carta per calibrare il ritaglio", f"Scatola · {scatola}\nCarte previste · {conteggio}",
-                          "Rispondi sì per catalogarla nella scatola oppure no per usarla solo per calibrare.")
-        inviato = invia(testo, chiedi_risposta=True)
+                          "Vuoi catalogare anche la prima carta? Con No viene usata solo per calibrare.")
+        menu = {"inline_keyboard": [[{"text": "Sì", "callback_data": "calibrazione:si"},
+                                     {"text": "No", "callback_data": "calibrazione:no"}]]}
+        inviato = invia(testo, menu=menu)
         richiesta_parametri = (inviato, "salva_calibrazione", (scatola, totale),
                                monotonic() + 300, messaggi)
 
@@ -1701,11 +1714,11 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             return scansione.avvia_manutenzione("azzeracatalogo", eseguito=eseguito)
         return messaggio("Conferma non valida", "Usa /azzerascatola o /azzeracatalogo per un nuovo codice.")
 
-    def esegui_comando(comando, argomento, risposta, ricevuto, modifica=None):
+    def esegui_comando(comando, argomento, risposta, ricevuto, modifica=None, *, da_pulsante=False):
         nonlocal richiesta_parametri
         parametri_precedenti, reset_precedente = richiesta_parametri, richiesta_reset
         messaggi = risposta[4] if risposta else ()
-        if modifica is None and not ricevuto.get("forward_origin"):
+        if modifica is None and not da_pulsante and not ricevuto.get("forward_origin"):
             messaggi = (*messaggi, ricevuto)
         eseguito = partial(accoda_cancellazione, messaggi)
         if comando in CATEGORIE or comando in {"help", "start"}:
@@ -1719,7 +1732,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 if richiesta_parametri and richiesta_parametri[1] in {"startscan", "salva_calibrazione"}:
                     richiesta_parametri = None
                 testo = scansione.ferma(eseguito=eseguito)
-            elif (comando in comandi_diretti or risposta) and modifica is None and not diretto_e_recente(ricevuto):
+            elif ((comando in comandi_diretti or risposta) and modifica is None and not da_pulsante
+                  and not diretto_e_recente(ricevuto)):
                 testo = messaggio("Serve un nuovo comando", f"Invia /{comando} direttamente nella chat.")
             elif risposta and comando == "salva_calibrazione":
                 richiesta_parametri = None
@@ -1795,6 +1809,20 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             return
         azione, _, voce = callback.get("data", "").partition(":")
         id_messaggio = origine["message_id"]
+        if azione == "calibrazione":
+            attesa = richiesta_parametri
+            valida = (voce in {"si", "no"} and attesa is not None and attesa[1] == "salva_calibrazione"
+                      and attesa[0]["message_id"] == id_messaggio and monotonic() < attesa[3]
+                      and str(origine.get("from", {}).get("id")) == token.partition(":")[0]
+                      and pulsante_presente(origine, callback["data"]))
+            risposta = {"callback_query_id": callback["id"]}
+            if not valida:
+                risposta["text"] = "Scelta non più disponibile. Usa /startscan per ripartire."
+            with suppress(OSError, ValueError):
+                api_telegram(token, "answerCallbackQuery", risposta)
+            if valida:
+                esegui_comando("salva_calibrazione", voce, attesa, origine, da_pulsante=True)
+            return
         if azione == "elimina":
             if (str(origine.get("from", {}).get("id")) != token.partition(":")[0]
                     or not pulsante_presente(origine, callback["data"])):

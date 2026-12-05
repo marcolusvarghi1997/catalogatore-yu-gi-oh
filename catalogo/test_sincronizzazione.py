@@ -11,6 +11,7 @@ from .schema import (
     CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_ORIGINALI, COLONNE_PRECEDENTI, DA_RIGUARDARE, ESITO,
     campi_mancanti, riga_catalogo,
 )
+from . import sincronizzazione
 from .sincronizzazione import CatalogoSincronizzato
 
 
@@ -48,6 +49,20 @@ class TestSincronizzazione(TestCase):
         self.google.scrivi_celle.side_effect = scrivi
         return online
 
+    def test_il_servizio_pubblica_il_totale_del_foglio_e_lo_conserva_se_non_riceve_un_dato(self):
+        percorso = self.locale.percorso.with_name("conteggio_sheets.txt")
+        stop = Mock()
+        stop.is_set.side_effect = [False, False, True]
+        self.google.totale_riconosciute.side_effect = [42, RuntimeError("Dato non disponibile")]
+        with patch.object(sincronizzazione, "COUNT_SHEETS", percorso), \
+                patch.object(sincronizzazione, "RESET_IN_CORSO", self.locale.percorso.with_suffix(".reset")), \
+                patch.object(CatalogoGoogle, "da_ambiente", return_value=self.google), \
+                patch.object(CatalogoSincronizzato, "sincronizza", return_value=57), \
+                patch.object(sincronizzazione, "registra_errore"):
+            sincronizzazione.esegui_sincronizzazione(stop)
+        self.assertEqual(percorso.read_text(encoding="ascii"), "42\n")
+        self.assertEqual(self.google.totale_riconosciute.call_count, 2)
+
     def test_revisione_salva_segnaposto_e_conserva_le_modifiche_manuali_al_foglio(self):
         nome_foto = f"BOX01_{self.id_scansione}.jpg"
         self.riga[COLONNE.index("File foto")] = nome_foto
@@ -76,11 +91,12 @@ class TestSincronizzazione(TestCase):
         self.assertTrue(all(self.id_scansione in segnata[campo] for campo in campi_mancanti(segnata)))
         self.assertEqual(list(segnata.values()), online)
 
-        online[1] = "Carta inserita manualmente"
+        online[1] = "Carta inserita manualmente con un nome lungo che deve restare leggibile nella scheda"
         online[COLONNE.index("ATK")] = "3000"
         self.catalogo.sincronizza()
         self.assertEqual(self.locale.leggi()[1][self.id_scansione], online)
         self.assertEqual(online[COLONNE.index(ESITO)], DA_RIGUARDARE)
+        self.google.adatta_colonne_editabili.assert_called_once_with()
         online[2:4] = ["PROVA-EN001", "12345678"]
         self.catalogo.sincronizza()
         self.assertEqual(self.locale.leggi()[1][self.id_scansione], online)

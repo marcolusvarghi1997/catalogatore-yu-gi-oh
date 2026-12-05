@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from io import BytesIO
 from pathlib import Path
@@ -9,6 +10,8 @@ from zipfile import ZipFile
 from PIL import Image
 
 import ciclo_scansione as ciclo
+from archivio import stato
+from archivio.file_locali import apri_lettura_condivisa
 from archivio.stato import lavori_ocr, lavori_pronti
 
 
@@ -55,6 +58,42 @@ class ArrestoScansioneTest(unittest.TestCase):
         testo = (dati / "log").read_text(encoding="utf-8")
         self.assertRegex(testo, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} \[fine scansione\]")
         self.assertIn("timeout_carta", testo)
+
+    @unittest.skipUnless(os.name == "nt", "Riproduce il blocco di condivisione Windows.")
+    def test_lo_stato_si_sostituisce_con_un_lettore_aperto_e_un_blocco_esterno_non_ferma_la_scansione(self):
+        percorso = Path(self.enterContext(TemporaryDirectory())) / "stato.json"
+        sessione = ciclo.Sessione("BOX01", 2)
+        with patch.object(ciclo, "pubblica_stato", side_effect=lambda dati: stato.pubblica_stato(dati, percorso)), \
+                patch.object(ciclo, "registra_errore") as registro:
+            sessione.aggiorna(fase="avvio")
+            with apri_lettura_condivisa(percorso) as lettore:
+                sessione.aggiorna(fase="motori in movimento")
+                self.assertEqual(json.load(lettore)["fase"], "avvio")
+                self.assertEqual(json.loads(percorso.read_bytes())["fase"], "motori in movimento")
+            with percorso.open("rb"):
+                sessione.aggiorna(fase="fotografia")
+                sessione.aggiorna(carte=1)
+                self.assertEqual(sessione.dati["carte"], 1)
+                self.assertTrue(sessione.stato_occupato)
+            sessione.aggiorna(forza=True, fase="scarico completato")
+            self.assertEqual(json.loads(percorso.read_bytes())["carte"], 1)
+            self.assertFalse(sessione.stato_occupato)
+        registro.assert_called_once()
+        self.assertIsInstance(registro.call_args.args[1], PermissionError)
+
+    def test_le_sessioni_sommano_i_secondi_delle_singole_carte_anche_in_auto(self):
+        percorso = Path(self.enterContext(TemporaryDirectory())) / "tempi.json"
+        with patch.object(stato, "FILE_TEMPI_SCANSIONE", percorso), patch.object(ciclo, "pubblica_stato"), \
+                patch.object(ciclo, "registra_evento"), patch.object(ciclo, "monotonic", return_value=100):
+            prima = ciclo.Sessione("BOX01", 1)
+            prima.misura_carta(80)
+            prima.concludi("totale_raggiunto")
+            self.assertEqual(stato.tempi_scansione(), (1, 20))
+            seconda = ciclo.Sessione("BOX02", None)
+            seconda.misura_carta(70)
+            seconda.misura_carta(60)
+            seconda.concludi("timeout_carta")
+            self.assertEqual(stato.tempi_scansione(), (3, 90))
 
     def test_se_un_controllo_di_avvio_fallisce_non_inizia_alcuna_carta(self):
         sessione = Mock()
@@ -117,6 +156,7 @@ class ArrestoScansioneTest(unittest.TestCase):
                            locale=True, segnala=Mock(), arresto_richiesto=lambda: False)
             self.assertEqual(ciclo.esegui("COM1", sessione, **opzioni), 0)
             self.assertEqual((sessione.dati["carte"], sessione.dati["motivo_fine"]), (101, "totale_raggiunto"))
+            self.assertEqual(sessione.carte_misurate, 1)
             self.assertEqual(lcd.call_count, 2)
             scan.assert_called_once()
             camera.reset_mock()

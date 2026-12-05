@@ -1,5 +1,4 @@
 import argparse
-import json
 import sys
 from array import array
 from functools import lru_cache
@@ -14,8 +13,8 @@ from serial.tools.list_ports import comports
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from archivio.stato import COUNT_FILE, FILE_STATO, blocco_esclusivo
-from catalogo.locale import FILE_CATALOGO, CatalogoLocale
+from archivio.file_locali import apri_lettura_condivisa
+from archivio.stato import COUNT_FILE, COUNT_SHEETS, blocco_esclusivo
 from porte_usb import display_turing
 
 WIDTH, HEIGHT = 480, 320
@@ -36,8 +35,8 @@ def parse_count(text):
 
 def read_count(path, previous):
     try:
-        with path.open("r", encoding="ascii") as source:
-            text = source.read(33)
+        with apri_lettura_condivisa(path) as source:
+            text = source.read(33).decode("ascii")
             if len(text) <= 32:
                 return parse_count(text)
     except (OSError, ValueError):
@@ -192,26 +191,6 @@ def show_count(port, count, previous=None):
             send_bitmap(port, x, y, image)
 
 
-def modifica(path):
-    try:
-        return path.stat().st_mtime_ns
-    except FileNotFoundError:
-        return None
-
-
-def leggi_catalogate(stato, catalogo, precedente):
-    try:
-        scatola = json.loads(stato.read_bytes()).get("scatola")
-        chiave = scatola, modifica(catalogo.percorso), modifica(catalogo.azzeramenti_scatole)
-        if chiave != precedente[0]:
-            return chiave, catalogo.catalogate_scatola(scatola) if scatola else 0
-    except FileNotFoundError:
-        return None, 0
-    except (OSError, ValueError):
-        pass
-    return precedente
-
-
 def porta_display():
     return next((p.device for p in comports() if display_turing(p)), None)
 
@@ -219,8 +198,7 @@ def porta_display():
 def run(count_file=COUNT_FILE, value=None, porta=None, *, stop=None):
     stop = stop if stop is not None else Event()
     count = 0 if value is None else value
-    catalogate = None, 0
-    catalogo = CatalogoLocale(FILE_CATALOGO)
+    catalogate = 0
     last_error = None
     while not stop.is_set():
         try:
@@ -242,12 +220,12 @@ def run(count_file=COUNT_FILE, value=None, porta=None, *, stop=None):
                         if value is None:
                             count = read_count(count_file, count)
                             if count_file == COUNT_FILE:
-                                catalogate = leggi_catalogate(FILE_STATO, catalogo, catalogate)
-                        valori = count, catalogate[1]
+                                catalogate = read_count(COUNT_SHEETS, catalogate)
+                        valori = count, catalogate
                         if valori != shown:
                             show_count(port, valori, shown)
                             shown = valori
-                            print(f"Display aggiornato · {count} scaricate · {catalogate[1]} catalogate", flush=True)
+                            print(f"Display aggiornato · {count} scaricate · {catalogate} riconosciute su Google Sheets", flush=True)
                         if value is not None or ultimo:
                             port.flush()
                             return
@@ -273,8 +251,8 @@ def main():
         value = parse_count(args.value) if args.value is not None else None
         if args.preview:
             count = read_count(args.count_file, 0) if value is None else value
-            catalogate = leggi_catalogate(FILE_STATO, CatalogoLocale(FILE_CATALOGO), (None, 0))[1]
-            render(count, catalogate if value is None and args.count_file == COUNT_FILE else 0).save(args.preview)
+            catalogate = read_count(COUNT_SHEETS, 0) if value is None and args.count_file == COUNT_FILE else 0
+            render(count, catalogate).save(args.preview)
         else:
             run(args.count_file, value, args.port)
     except (ValueError, OSError) as error:

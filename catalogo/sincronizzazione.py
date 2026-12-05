@@ -3,7 +3,8 @@
 from contextlib import suppress
 import sys
 
-from archivio.stato import registra_errore
+from archivio.file_locali import scrivi_atomico
+from archivio.stato import COUNT_SHEETS, registra_errore
 
 from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi
 from .google_sheets import CatalogoGoogle
@@ -29,6 +30,8 @@ def esegui_sincronizzazione(stop):
                 if catalogo is None:
                     catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
                 totale = catalogo.sincronizza()
+                riconosciute = catalogo.google.totale_riconosciute()
+                scrivi_atomico(COUNT_SHEETS, lambda file: file.write(f"{riconosciute}\n".encode("ascii")))
                 print(f"Google Sheets allineato · {totale} scansioni", flush=True)
                 ultimo_errore = None
             except Exception as errore:
@@ -97,10 +100,13 @@ class CatalogoSincronizzato:
             da_sincronizzare.setdefault(riga_pendente[0], riga_pendente)
         correzioni = {}
         catalogo = None
+        ridimensiona = False
         for numero, (identificativo, riga_online) in enumerate(online.items(), 2):
             precedente = da_sincronizzare.get(identificativo)
             if precedente is None:
                 continue
+            cambiata = any(precedente[indice] != riga_online[indice] for indice in I_EDITABILI)
+            ridimensiona |= cambiata
             if DA_RIGUARDARE in (precedente[I_ESITO], riga_online[I_ESITO]):
                 verifica_uguaglianza(precedente, riga_online,
                                      ignora=set(COLONNE) - set(METADATI_SCANSIONE))
@@ -110,7 +116,6 @@ class CatalogoSincronizzato:
                     correzioni[numero] = {I_ESITO + 1: MANUALE, I_FONTE + 1: MANUALE}
                     unione[identificativo] = aggiornata
                 continue
-            cambiata = any(precedente[indice] != riga_online[indice] for indice in I_EDITABILI)
             manuale = riga_online[I_FONTE] == MANUALE
             verifica_uguaglianza(precedente, riga_online, consenti_completamento=True,
                                  ignora=CORREGGIBILI if cambiata or manuale else COLONNE_VALORE)
@@ -131,6 +136,8 @@ class CatalogoSincronizzato:
         mancanti = [riga for id_, riga in da_sincronizzare.items() if id_ not in online]
         for inizio in range(0, len(mancanti), 100):
             self.google.scrivi(len(online) + inizio + 2, mancanti[inizio:inizio + 100])
+        if ridimensiona:
+            self.google.adatta_colonne_editabili()
         unione.update((riga[0], riga) for riga in mancanti)
         return unione
 
@@ -166,6 +173,8 @@ class CatalogoSincronizzato:
                 if aggiornamenti:
                     numero = list(online).index(identificativo) + 2
                     self.google.completa(numero, aggiornamenti)
+                if any(campo in campi for campo in CAMPI_EDITABILI):
+                    self.google.adatta_colonne_editabili()
             if campi:
                 with self.locale.transazione():
                     _, correnti = self.locale.leggi()

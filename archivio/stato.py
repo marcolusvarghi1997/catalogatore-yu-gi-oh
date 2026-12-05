@@ -3,13 +3,15 @@
 from contextlib import contextmanager
 from datetime import datetime
 import json
+from math import isfinite
 from time import monotonic, sleep
 from zipfile import ZipFile
 
-from .file_locali import DATI, scrivi_atomico
+from .file_locali import DATI, apri_lettura_condivisa, scrivi_atomico
 
 
 FILE_STATO = DATI / "stato_scanner.json"
+FILE_TEMPI_SCANSIONE = DATI / "tempi_scansione.json"
 FILE_ERRORI = DATI / "errori_scanner.jsonl"
 FILE_LOG = DATI / "catalogatore.log"
 BLOCCO_SCANNER = DATI / "scanner.lock"
@@ -18,6 +20,7 @@ RICHIESTA_ARRESTO = DATI / "arresto_scanner.txt"
 PENDENTE = DATI / "scansione_pendente.json"
 CARTELLA_OCR = "ocr_pendente"
 COUNT_FILE = DATI / "conteggio.txt"
+COUNT_SHEETS = DATI / "conteggio_sheets.txt"
 FOTO_DOPO_RECUPERO = DATI / "foto_dopo_recupero_ir"
 CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
 CODA_ARCHIVIAZIONI = DATI / "telegram_archiviazioni"
@@ -34,7 +37,8 @@ def lavori_pronti(pendente):
     if not lavori:
         return []
     try:
-        id_pendente = json.loads(pendente.read_bytes())["id"]
+        with apri_lettura_condivisa(pendente) as file:
+            id_pendente = json.load(file)["id"]
     except FileNotFoundError:
         id_pendente = None
     return [lavoro for lavoro in lavori if lavoro.stem != id_pendente]
@@ -89,6 +93,23 @@ def scrivi_json(percorso, dati):
 def pubblica_stato(stato, percorso=FILE_STATO):
     dati = dict(stato, aggiornato=datetime.now().astimezone().isoformat(timespec="seconds"))
     scrivi_json(percorso, dati)
+
+
+def tempi_scansione():
+    try:
+        with apri_lettura_condivisa(FILE_TEMPI_SCANSIONE) as file:
+            dati = json.load(file)
+        carte, secondi = dati["carte"], dati["secondi"]
+        if type(carte) is int and carte > 0 and type(secondi) in (int, float) and secondi > 0 and isfinite(secondi):
+            return carte, secondi
+    except (FileNotFoundError, ValueError, TypeError, KeyError, OverflowError):
+        pass
+    return 0, 0
+
+
+def aggiorna_tempi_scansione(carte, secondi):
+    carte_precedenti, secondi_precedenti = tempi_scansione()
+    scrivi_json(FILE_TEMPI_SCANSIONE, {"carte": carte_precedenti + carte, "secondi": secondi_precedenti + secondi})
 
 
 def registra_evento(fase, messaggio, percorso=None):

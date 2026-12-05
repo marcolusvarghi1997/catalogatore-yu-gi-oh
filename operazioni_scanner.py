@@ -6,7 +6,7 @@ import json
 from serial.tools.list_ports import comports
 
 from acquisizione.fotocamera_android import fotografa
-from archivio.file_locali import riprova_permesso, scrivi_atomico
+from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import accoda_foto, leggi_progressivo, normalizza_id_scansione, salva_progressivo
 from archivio.stato import BLOCCO_SCANNER, FOTO_DOPO_RECUPERO, PENDENTE, blocco_esclusivo, scrivi_json
 from catalogo.google_sheets import CatalogoGoogle
@@ -39,7 +39,8 @@ def prova_foto(percorso, *, segnala=print):
 
 def leggi_pendente():
     try:
-        pendente = json.loads(PENDENTE.read_bytes())
+        with apri_lettura_condivisa(PENDENTE) as file:
+            pendente = json.load(file)
     except FileNotFoundError:
         return {}
     if not isinstance(pendente, dict):

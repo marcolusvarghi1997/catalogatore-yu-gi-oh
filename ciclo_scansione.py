@@ -15,7 +15,7 @@ from archivio.file_locali import riprova_permesso, scrivi_atomico
 from archivio.foto import LIMITE_SCANSIONI, NOME_FOTO, bozze_foto, salva_progressivo, valida_scatola
 from archivio.stato import (
     BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
-    blocco_esclusivo, lavori_pronti, metadati_lavoro, pubblica_stato, registra_errore,
+    aggiorna_tempi_scansione, blocco_esclusivo, lavori_pronti, metadati_lavoro, pubblica_stato, registra_errore,
     registra_evento, salva_lavoro, scrivi_json,
 )
 from catalogo.google_sheets import CatalogoGoogle
@@ -89,6 +89,9 @@ class Sessione:
     def __init__(self, scatola, totale, *, revisione_telegram=False):
         self.inizio = monotonic()
         self.aggiornamento = 0
+        self.stato_occupato = False
+        self.carte_misurate = 0
+        self.secondi_misurati = 0.0
         self.progressivo = 0
         self.revisione_telegram = revisione_telegram
         self.dati = {"sessione": uuid4().hex, "scatola": scatola, "totale_previsto": totale, "carte": 0, "fase": "avvio"}
@@ -108,16 +111,34 @@ class Sessione:
         except FileNotFoundError:
             return False
 
-    def aggiorna(self, **dati):
+    def aggiorna(self, *, forza=False, **dati):
         self.dati.update(dati)
         ora = monotonic()
-        if dati or ora - self.aggiornamento >= 3:
+        if forza or (dati and not self.stato_occupato) or ora - self.aggiornamento >= 3:
             self.dati["secondi"] = ora - self.inizio
-            pubblica_stato(self.dati)
             self.aggiornamento = ora
+            try:
+                pubblica_stato(self.dati)
+            except OSError as errore:
+                if not self.stato_occupato:
+                    with suppress(OSError):
+                        registra_errore("stato scanner", errore)
+                self.stato_occupato = True
+            else:
+                self.stato_occupato = False
+
+    def misura_carta(self, inizio):
+        self.carte_misurate += 1
+        self.secondi_misurati += monotonic() - inizio
 
     def concludi(self, motivo, **dati):
-        self.aggiorna(fase="errore" if motivo == "errore" else "fermo", motivo_fine=motivo, **dati)
+        self.aggiorna(forza=True, fase="errore" if motivo == "errore" else "fermo", motivo_fine=motivo, **dati)
+        if self.carte_misurate:
+            try:
+                aggiorna_tempi_scansione(self.carte_misurate, self.secondi_misurati)
+            except OSError as errore:
+                with suppress(OSError):
+                    registra_errore("tempi scansione", errore)
         with suppress(OSError):
             registra_evento("fine scansione",
                             f"{self.dati['scatola']} · sessione {self.dati['sessione']} · "
@@ -338,6 +359,7 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
             break
     if conserva:
         FOTO_DOPO_RECUPERO.unlink(missing_ok=True)
+        sessione.misura_carta(inizio)
     try:
         dati["fase"] = "scarico confermato, ritaglio in attesa"
         scrivi_json(PENDENTE, dati)
@@ -437,6 +459,7 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
                 pronto()
             vuote = 0
             while not arresto_richiesto():
+                inizio_carta = monotonic()
                 acquisita = scansione(collegamento, sessione, foglio, ir_active=ir_active,
                                       locale=locale, segnala=segnala, area_60=area_60, catalogo=catalogo)
                 if acquisita is None:
@@ -450,6 +473,7 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
                     sessione.aggiorna(motivo_fine="timeout_carta")
                     esito = int(once)
                     break
+                sessione.misura_carta(inizio_carta)
                 carte = sessione.dati["carte"] + 1
                 sessione.aggiorna(carte=carte, coda_ocr=len(lavori_pronti(PENDENTE)))
                 sessione.lcd()
