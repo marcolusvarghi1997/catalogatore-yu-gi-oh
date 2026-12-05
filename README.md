@@ -82,7 +82,7 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 
 Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Usa **Rispondi** sul messaggio del bot e inserisci i valori entro cinque minuti.
 
-Usa **❌** sotto un messaggio del bot per eliminarlo. Per ogni nuovo messaggio che invii, anche foto, file e adesivi, il bot aggiunge una risposta ↳ con **❌**. Quel pulsante elimina il tuo messaggio e la risposta ↳. Telegram permette la cancellazione entro 48 ore e, per i dadi in chat privata, solo dopo 24 ore. [Regole di cancellazione di Telegram](https://core.telegram.org/bots/api#deletemessage)
+Usa **❌** sotto un messaggio del bot per eliminarlo. I comandi che scrivi e le risposte ai parametri restano visibili mentre l’operazione è in corso. Il bot li elimina dopo l’esecuzione riuscita. Per **/startscan** aspetta che la scansione parta e per **/stopscan** che si fermi. Telegram permette la cancellazione entro 48 ore. [Regole di cancellazione di Telegram](https://core.telegram.org/bots/api#deletemessage)
 
 Per cancellare una scatola, ferma prima la scansione. Se la cancellazione si interrompe, ripeti `/azzerascatola` con lo stesso codice scatola e conferma con il nuovo codice ricevuto.
 

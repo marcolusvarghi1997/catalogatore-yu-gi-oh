@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
-from unittest.mock import MagicMock, Mock, call, patch
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 from urllib.error import HTTPError, URLError
 
 import requests
@@ -43,6 +43,7 @@ def ricerca_prezzi_lenta(avviata, riprendi, invio, preventivi):
 
 def acquisizione_finta(_scatola, _totale, _arresto, invio, _calibrazione):
     with invio:
+        invio.send(True)
         invio.send(os.getpid())
 
 
@@ -114,58 +115,66 @@ class TestBot(TestCase):
                     self.assertTrue(all(len(riga[0]["callback_data"].encode()) <= 64 for riga in tastiera))
                     self.assertTrue((self.coda / f"{foto.name}.inviata").is_file())
 
-    def test_elimina_messaggi_in_entrata_di_ogni_tipo_e_soltanto_dalla_chat_autorizzata(self):
+    def test_elimina_solo_i_comandi_eseguiti_e_i_messaggi_del_bot_scelti(self):
         chat = {"id": 123, "type": "private"}
-        contenuti = [
-            {"text": "testo"}, {"photo": [{"file_id": "a"}]}, {"document": {"file_id": "b"}},
-            {"sticker": {"file_id": "c"}}, {"voice": {"file_id": "d"}}, {"video": {"file_id": "e"}},
-            {"audio": {"file_id": "f"}}, {"location": {"latitude": 1, "longitude": 2}},
+        comandi = [
+            {"text": "testo"}, {"photo": [{"file_id": "a"}]}, {"text": "/help"}, {"text": "/live"},
+            {"text": "/motore"}, {"text": "/servo", "date": 98}, {"text": "/servo", "chat": {"id": 456, "type": "private"}},
         ]
         aggiornamenti = [
-            {"update_id": i, "message": {"chat": chat, "message_id": i, "date": 100, **contenuto}}
-            for i, contenuto in enumerate(contenuti, 1)
+            {"update_id": i, "message": {"chat": chat, "message_id": i, "date": 100, **comando}}
+            for i, comando in enumerate(comandi, 1)
         ]
-        invii, cancellati = {}, []
+        bot_proprio = {"chat": chat, "from": {"id": 99, "is_bot": True}, "message_id": 400, "date": 100,
+                       "reply_markup": {"inline_keyboard": [[{"text": "❌", "callback_data": "elimina"}]]}}
+        bot_precedente = dict(bot_proprio, message_id=401, reply_markup={"inline_keyboard": [
+            [{"text": "❌", "style": "danger", "callback_data": "elimina:1"}],
+        ]})
+        for i, (utente, dato, origine) in enumerate(((456, "elimina", bot_proprio),
+                (123, "elimina", bot_proprio), (123, "elimina:1", bot_precedente)), len(comandi) + 1):
+            aggiornamenti.append({"update_id": i, "callback_query": {
+                "id": str(i), "from": {"id": utente}, "data": dato, "message": origine,
+            }})
+        controllo = bot.ControlloScansione()
+        avviato, termina = Event(), Event()
+        cancellati, risposte = [], []
+
+        def motore(*args, **kwargs):
+            self.assertEqual(kwargs["ciclo"], "DC_PULSE")
+            avviato.set()
+            if not termina.wait(5):
+                raise TimeoutError
 
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "getUpdates":
-                if payload["offset"] <= len(contenuti):
+                if not payload["offset"]:
                     return aggiornamenti
-                if payload["offset"] == len(contenuti) + 1:
-                    callback = []
-                    for i, markup in invii.items():
-                        origine = {"chat": chat, "from": {"id": 99, "is_bot": True},
-                                   "message_id": 100 + i, "date": 101, "reply_markup": markup}
-                        callback.append({"update_id": len(contenuti) + i, "callback_query": {
-                            "id": str(i), "from": {"id": 456 if i == 1 else 123},
-                            "data": f"elimina:{i}", "message": origine,
-                        }})
-                    callback.append({"update_id": 50, "callback_query": {
-                        "id": "alterato", "from": {"id": 123}, "data": "elimina:1",
-                        "message": {"chat": chat, "from": {"id": 99, "is_bot": True}, "message_id": 102,
-                                    "reply_markup": invii[2]},
-                    }})
-                    callback.append({"update_id": 51, "callback_query": {
-                        "id": "autonomo", "from": {"id": 123}, "data": "elimina",
-                        "message": {"chat": chat, "from": {"id": 99, "is_bot": True}, "message_id": 400,
-                                    "reply_markup": bot.tastiera_elimina()},
-                    }})
-                    return callback
+                if not termina.is_set():
+                    self.assertTrue(avviato.wait(5))
+                    self.assertEqual(cancellati, [400, 401, 3])
+                    termina.set()
+                    controllo.lavoro_catalogo.join(5)
+                    return []
                 raise KeyboardInterrupt
             if metodo == "sendMessage":
-                self.assertEqual(payload["text"], "↳")
-                i = payload["reply_parameters"]["message_id"]
-                invii[i] = payload["reply_markup"]
-                self.assertEqual(invii[i], bot.tastiera_elimina(bersaglio=i))
-                return {"message_id": 100 + i, "date": 101}
+                risposte.append(payload["text"])
+                self.assertEqual(payload["reply_markup"]["inline_keyboard"][-1],
+                                 [{"text": "❌", "callback_data": "elimina"}])
             if metodo == "deleteMessage":
                 self.assertEqual(payload["chat_id"], 123)
                 cancellati.append(payload["message_id"])
 
-        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=101):
+        with patch.multiple(bot, BLOCCO_SCANNER=self.dati / "scanner.lock"), \
+                patch.object(bot, "ControlloScansione", return_value=controllo), \
+                patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
+                patch.object(bot, "Diretta") as diretta, patch("operazioni_scanner.controlla_esp32", side_effect=motore):
+            diretta.return_value.avvia.side_effect = OSError("Webcam non disponibile")
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
-        self.assertEqual(list(invii), list(range(1, len(contenuti) + 1)))
-        self.assertEqual(cancellati, [id_ for i in range(2, len(contenuti) + 1) for id_ in (i, 100 + i)] + [400])
+
+        self.assertEqual(cancellati, [400, 401, 3, 5])
+        self.assertEqual(len(risposte), 5)
+        self.assertTrue(any("Webcam non disponibile" in testo for testo in risposte))
+        self.assertTrue(any("Operazione conclusa" in testo for testo in risposte))
 
     def test_pulsante_da_riguardare_usa_la_coda_e_il_catalogo_della_foto(self):
         locale = self.prepara_pulsanti()
@@ -520,7 +529,7 @@ class TestBot(TestCase):
         offset_ricevuti = []
 
         def api(_token, metodo, payload, **_kwargs):
-            if metodo == "sendMessage" and payload["text"] != "↳":
+            if metodo == "sendMessage":
                 raise OSError("Invio sospeso")
             if metodo == "getUpdates":
                 offset_ricevuti.append(payload["offset"])
@@ -735,7 +744,7 @@ class TestBot(TestCase):
                 if not rimasti:
                     raise KeyboardInterrupt
                 return rimasti
-            if payload["text"] == "↳":
+            if metodo != "sendMessage":
                 return None
             risposte.append(payload["text"])
             if "Parametri scansione" in payload["text"] or "Prima carta" in payload["text"]:
@@ -752,8 +761,8 @@ class TestBot(TestCase):
             scansione.ferma.return_value = "Arresto richiesto"
             bot.ascolta("token-finto", 123)
 
-        scansione.avvia.assert_called_once_with("SCT02", 120, ("token-finto", 123, False))
-        scansione.ferma.assert_called_once_with()
+        scansione.avvia.assert_called_once_with("SCT02", 120, ("token-finto", 123, False), eseguito=ANY)
+        scansione.ferma.assert_called_once_with(eseguito=ANY)
         self.assertIn("Serve un nuovo comando", risposte[0])
         self.assertIn("Scegli una categoria", risposte[1])
         self.assertIn("Scatola · SCT02", risposte[2])
@@ -785,7 +794,7 @@ class TestBot(TestCase):
                 return [{"update_id": payload["offset"], "message": {
                     "chat": {"id": chat, "type": tipo}, "message_id": payload["offset"] + 1, "text": testo,
                 }}]
-            elif metodo == "sendMessage" and payload["text"] != "↳":
+            elif metodo == "sendMessage":
                 self.assertEqual(payload["chat_id"], 123)
                 risposte.append(payload["text"])
 
@@ -824,7 +833,7 @@ class TestBot(TestCase):
             self.assertEqual(bot.ascolta("token-finto", 123), 0)
         diretta.return_value.avvia.assert_called_once()
         self.assertEqual(diretta.return_value.ferma.call_count, 2)
-        invii = [p for metodo, p in api_chiamate if metodo == "sendMessage" and p["text"] != "↳"]
+        invii = [p for metodo, p in api_chiamate if metodo == "sendMessage"]
         self.assertEqual(len(invii), 1)
         categorie = ["📸 Scansione", "🎥 Webcam", "📊 Statistiche", "🗂️ Archivio", "🛠️ Manutenzione", "⚙️ Impostazioni"]
         nativo, = [p for metodo, p in api_chiamate if metodo == "setMyCommands"]
@@ -876,7 +885,7 @@ class TestBot(TestCase):
                 return [{"update_id": payload["offset"], "message": {
                     "chat": {"id": chat, "type": tipo}, "message_id": payload["offset"] + 1, "text": "/catalogocsv", "date": 100,
                 }}]
-            if metodo == "sendMessage" and payload["text"] != "↳":
+            if metodo == "sendMessage":
                 messaggi.append(payload)
 
         with patch.object(bot, "FILE_CATALOGO", catalogo), patch.object(bot, "time", return_value=100), \
@@ -927,7 +936,7 @@ class TestBot(TestCase):
                 self.assertTrue(cancellati.isdisjoint(identificativi))
                 cancellati.update(identificativi)
                 return True
-            elif metodo == "sendMessage" and payload["text"] != "↳":
+            elif metodo == "sendMessage":
                 risposte.append(payload["text"])
 
         with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100):
@@ -942,7 +951,11 @@ class TestBot(TestCase):
             ("/startscan", None), ("SCT0 120", 31), ("SCT02 0", 32), ("box7a auto", 33),
             ("forse", 34), ("sì", 35),
         ]
-        risposte = []
+        risposte, cancellati = [], []
+
+        def scansione_pronta(*_args, eseguito):
+            self.assertEqual(cancellati, [])
+            eseguito()
 
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "getUpdates":
@@ -953,17 +966,20 @@ class TestBot(TestCase):
                 if id_richiesta is not None:
                     ricevuto["reply_to_message"] = {"message_id": id_richiesta}
                 return [{"update_id": 6 - len(messaggi), "message": ricevuto}]
-            if metodo == "sendMessage" and payload["text"] != "↳":
+            if metodo == "sendMessage":
                 risposte.append(payload)
                 return {"message_id": 30 + len(risposte)}
+            if metodo == "deleteMessage":
+                cancellati.append(payload["message_id"])
 
         controllo = bot.ControlloScansione()
         with patch.object(bot, "ControlloScansione", return_value=controllo), \
                 patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
                 patch.multiple(bot, BLOCCO_SCANNER=self.dati / "scanner.lock", PENDENTE=self.dati / "pendente.json"), \
-                patch.object(controllo, "avvia", return_value=None) as avvia:
+                patch.object(controllo, "avvia", side_effect=scansione_pronta) as avvia:
             self.assertEqual(bot.ascolta("token-finto", 123), 0)
 
+        self.assertCountEqual(cancellati, [2, 3, 4, 5, 6, 7])
         self.assertIn("SCT02 120", risposte[0]["text"])
         self.assertIn("Usa cinque lettere o cifre", risposte[1]["text"])
         self.assertIn("numero intero positivo", risposte[2]["text"])
@@ -971,7 +987,7 @@ class TestBot(TestCase):
             self.assertEqual(risposta["reply_markup"], bot.tastiera_elimina())
         self.assertIn("Scatola · BOX7A", risposte[3]["text"])
         self.assertIn("Prima carta", risposte[3]["text"])
-        avvia.assert_called_once_with("BOX7A", None, ("token-finto", 123, True))
+        avvia.assert_called_once_with("BOX7A", None, ("token-finto", 123, True), eseguito=ANY)
 
     def test_comandi_con_parametro_accettano_le_risposte_alle_rispettive_richieste(self):
         comandi = [
@@ -1010,9 +1026,11 @@ class TestBot(TestCase):
         self.assertEqual(len(moduli), 6)
         self.assertIn("da 1 a 100000", moduli[1])
         invia.assert_called_once_with("99:token-finto", 123, "000123")
-        self.assertEqual(manutenzione.call_args_list, [call("archiviapendente", "000124"), call("azzeracatalogo")])
-        azzera.assert_called_once_with("BOX7A")
-        avvia.assert_called_once_with("BOX7A", 130, ("99:token-finto", 123, False))
+        self.assertEqual(manutenzione.call_args_list, [
+            call("archiviapendente", "000124", eseguito=ANY), call("azzeracatalogo", eseguito=ANY),
+        ])
+        azzera.assert_called_once_with("BOX7A", eseguito=ANY)
+        avvia.assert_called_once_with("BOX7A", 130, ("99:token-finto", 123, False), eseguito=ANY)
 
     def test_azzera_contatore_riprende_da_zero_conservando_righe_e_altre_scatole(self):
         locale = bot.CatalogoLocale(self.dati / "catalogo.csv")
@@ -1048,7 +1066,7 @@ class TestBot(TestCase):
                 return [{"update_id": payload["offset"], "message": {
                     "chat": {"id": 123, "type": "private"}, "date": 100, "message_id": payload["offset"] + 1, **comando,
                 }}]
-            if metodo == "sendMessage" and payload["text"] != "↳":
+            if metodo == "sendMessage":
                 risposte.append(payload)
                 return {"message_id": 33}
 
@@ -1059,7 +1077,7 @@ class TestBot(TestCase):
                 patch.object(bot, "token_hex", side_effect=["abbaba", "a0b1c2"]):
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
 
-        avvia.assert_called_once_with("azzerascatola", "BOX7A")
+        avvia.assert_called_once_with("azzerascatola", "BOX7A", eseguito=ANY)
         self.assertIn("Scatola · BOX7B", risposte[0]["text"])
         self.assertEqual(risposte[1]["reply_markup"], bot.tastiera_elimina())
         for testo in ("Scatola · BOX7A", "Google Sheets", "foto archiviate", "/azzeraconferma a0b1c2"):
@@ -1120,7 +1138,7 @@ class TestBot(TestCase):
                     "chat": {"id": chat, "type": "private"}, "date": 100, "text": testo, "message_id": i,
                     "reply_to_message": {**originale, "message_id": 41 if id_ == prima else 42, "caption": f"Carta da verificare\n\nID scansione · {id_}"},
                 }} for i, (testo, id_, chat, originale) in enumerate(comandi, 1)]
-            if metodo == "sendMessage" and payload["text"] != "↳":
+            if metodo == "sendMessage":
                 risposte.append(payload["text"])
                 return {"message_id": 50 + len(risposte), "date": 100}
             if metodo == "deleteMessage":
@@ -1138,7 +1156,7 @@ class TestBot(TestCase):
         for dato in ("Nome carta · Mago Nero", "Codice set · LOB-EN005", "Codice univoco carta · 04674609",
                      "ID scansione · 000002", "Scatola · SCT01"):
             self.assertIn(dato, risposte[2])
-        self.assertEqual(rimossi, {3, 4, 5, 6, 41, 42, 51, 52})
+        self.assertEqual(rimossi, {3, 4, 5, 6, 7, 41, 42, 51, 52})
         self.assertFalse(list(bot.REGISTRO_CARTE_CHAT.glob("*.pulizia")))
         self.assertEqual(google.completa.call_args_list, [call(2, {3: "LOB-EN001"}),
                                                           call(3, {2: "Mago Nero", 4: "04674609"})])
@@ -1163,7 +1181,7 @@ class TestBot(TestCase):
                     raise KeyboardInterrupt
                 return [{"update_id": numero, "message": {"text": "/foto", "message_id": numero, **comando}}
                         for numero, comando in enumerate(comandi, 1)]
-            if metodo == "sendMessage" and payload["text"] != "↳":
+            if metodo == "sendMessage":
                 risposte.append(payload["text"])
 
         def post(url, *, data, files, timeout):
@@ -1238,9 +1256,16 @@ class TestBot(TestCase):
             self.assertIn("Nessuna scansione attiva", controllo.ferma())
             self.assertFalse(arresto.exists())
             with bot.blocco_esclusivo(blocco):
-                self.assertIn("Arresto richiesto", controllo.ferma())
+                eseguito = Mock()
+                self.assertIn("Arresto richiesto", controllo.ferma(eseguito=eseguito))
                 self.assertTrue(sessione.arresto_richiesto())
                 self.assertFalse(Sessione("SCT01", None).arresto_richiesto())
+                controllo.verifica_arresti()
+                eseguito.assert_not_called()
+            bot.scrivi_json(stato, dict(sessione.dati, fase="fermo"))
+            controllo.verifica_arresti()
+            controllo.verifica_arresti()
+            eseguito.assert_called_once_with()
 
     def test_azzera_richiede_codice_corrispondente_e_utilizzabile_una_volta(self):
         richieste = iter([
@@ -1248,7 +1273,12 @@ class TestBot(TestCase):
             ("/azzeraconferma a0b1c2", 456), ("/azzeraconferma sbagliato", 123),
             ("/azzeraconferma a0b1c2", 123), ("/azzeraconferma a0b1c2", 123),
         ])
-        risposte = []
+        risposte, cancellazioni = [], []
+
+        def azzeramento_eseguito(*_args, eseguito):
+            self.assertEqual(cancellazioni, [])
+            eseguito()
+            return "Azzeramento avviato"
 
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "getUpdates":
@@ -1259,16 +1289,22 @@ class TestBot(TestCase):
                 return [{"update_id": payload["offset"], "message": {
                     "chat": {"id": chat, "type": "private"}, "text": testo, "date": 100, "message_id": payload["offset"] + 1,
                 }}]
-            if metodo == "sendMessage" and payload["text"] != "↳":
+            if metodo == "sendMessage":
                 risposte.append(payload["text"])
+            if metodo == "deleteMessage":
+                id_ = payload["message_id"]
+                cancellazioni.append(id_)
+                if cancellazioni == [2]:
+                    raise URLError("Telegram temporaneamente non disponibile")
 
         controllo = bot.ControlloScansione()
         with patch.object(bot, "ControlloScansione", return_value=controllo), \
-                patch.object(controllo, "avvia_manutenzione", return_value="Azzeramento avviato") as avvia, \
+                patch.object(controllo, "avvia_manutenzione", side_effect=azzeramento_eseguito) as avvia, \
                 patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
                 patch.object(bot, "token_hex", return_value="a0b1c2"):
             self.assertEqual(bot.ascolta("token-finto", 123), 0)
-        avvia.assert_called_once_with("azzeracatalogo")
+        avvia.assert_called_once_with("azzeracatalogo", eseguito=ANY)
+        self.assertEqual(cancellazioni, [2, 5, 2])
         self.assertIn("/azzeraconferma a0b1c2", risposte[1])
         self.assertIn("tutte le foto dello scanner", risposte[1])
         self.assertEqual(sum("Conferma non valida" in risposta for risposta in risposte), 3)
@@ -1331,7 +1367,7 @@ class TestBot(TestCase):
         try:
             with patch.multiple(bot, BLOCCO_SCANNER=blocco, PENDENTE=self.dati / "pendente.json",
                                 esegui_aggiornamento_prezzi=ricerca), \
-                    patch.object(controllo, "esegui", side_effect=lambda *_: scansione_avviata.set()):
+                    patch.object(controllo, "esegui", side_effect=lambda *_args, **_kw: scansione_avviata.set()):
                 with bot.blocco_esclusivo(blocco) as libero:
                     self.assertTrue(libero)
                     self.assertIn("Operazione avviata", controllo.avvia_manutenzione("aggiornavalori"))
@@ -1350,8 +1386,10 @@ class TestBot(TestCase):
 
     def test_acquisizione_in_un_processo_separato_dal_bot_e_dal_display(self):
         controllo = bot.ControlloScansione()
+        eseguito = Mock()
         with patch.object(bot, "esegui_acquisizione", acquisizione_finta):
-            controllo.esegui("BOX7A", 1, ("99:token", 123, True))
+            controllo.esegui("BOX7A", 1, ("99:token", 123, True), eseguito=eseguito)
+        eseguito.assert_called_once_with()
         self.assertNotEqual(controllo.avvisi.popleft(), os.getpid())
 
     def test_avvisi_di_fine_scansione(self):
@@ -1369,7 +1407,10 @@ class TestBot(TestCase):
 
                 with patch("ciclo_scansione.avvia_scansione", side_effect=termina):
                     bot.esegui_acquisizione("BOX7A", 1, Event(), invio, ("99:token", 123, True))
-                invio.send.assert_not_called()
+                if motivo == "totale_raggiunto":
+                    invio.send.assert_called_once_with(True)
+                else:
+                    invio.send.assert_not_called()
                 consegna = Mock(side_effect=[OSError("Telegram temporaneamente non disponibile"), None])
                 with self.assertRaises(OSError):
                     bot.inoltra_fine_scansioni(consegna)

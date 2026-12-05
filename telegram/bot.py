@@ -4,7 +4,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
-from functools import lru_cache
+from functools import lru_cache, partial
 from hashlib import blake2s
 from html import escape
 from io import BytesIO
@@ -223,11 +223,10 @@ def foto_obsoleta(riga, impronta, data_foto=0):
     return bool(data_foto and data and data_foto < int(datetime.fromisoformat(data).timestamp()))
 
 
-def tastiera_elimina(tastiera=None, bersaglio=None):
-    dato = f"elimina:{bersaglio}" if bersaglio is not None else "elimina"
+def tastiera_elimina(tastiera=None):
     return {"inline_keyboard": [
         *(tastiera or {}).get("inline_keyboard", ()),
-        [{"text": "❌", "style": "danger", "callback_data": dato}],
+        [{"text": "❌", "callback_data": "elimina"}],
     ]}
 
 
@@ -250,13 +249,13 @@ def memorizza_messaggi(registro, *messaggi):
             scrivi_json(registro, leggi_json(registro) | nuovi)
 
 
-def pulisci_messaggi_carta(token, chat_id, percorso):
+def pulisci_messaggi(token, chat_id, percorso):
     pendenti = {}
     for id_, data in leggi_json(percorso).items():
         try:
             elimina_messaggio(token, {"chat_id": chat_id, "message_id": int(id_)}, data)
         except (OSError, ValueError) as errore:
-            registra_problema("Rimozione dei messaggi della carta in attesa", errore)
+            registra_problema("Rimozione dei messaggi in attesa", errore)
             pendenti[id_] = data
     if pendenti:
         scrivi_json(percorso, pendenti)
@@ -807,7 +806,7 @@ def salva_scelta_foto(dati):
 def inoltra_archiviazioni(token, chat_id):
     for percorso in REGISTRO_CARTE_CHAT.glob(f"{chat_id}-*.pulizia"):
         try:
-            pulisci_messaggi_carta(token, chat_id, percorso)
+            pulisci_messaggi(token, chat_id, percorso)
         except (OSError, ValueError) as errore:
             registra_problema("Coda di pulizia della carta in attesa", errore)
     for percorso in sorted(CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.json")):
@@ -995,7 +994,12 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
         return seleziona_area(foto, token, chat_id, annuncia, area_precedente=area_precedente,
                               arresto_richiesto=arresto.is_set)
 
+    avviata = False
+
     def pronto():
+        nonlocal avviata
+        avviata = True
+        invio.send(True)
         invio.send(messaggio("Scansione avviata", f"Scatola · {scatola}"))
 
     def recupero(riuscito):
@@ -1023,6 +1027,8 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
         if stato.get("sessione") == precedente or stato.get("scatola", scatola) != scatola:
             stato = {}
         motivo = stato.get("motivo_fine") or ("errore" if errore is not None else "arresto_richiesto")
+        if motivo == "totale_raggiunto" and not avviata:
+            invio.send(True)
         titolo, causa = MOTIVI_FINE.get(motivo, MOTIVI_FINE["errore"])
         fine = datetime.fromisoformat(stato["aggiornato"]) if stato.get("aggiornato") else datetime.now().astimezone()
         riepilogo = [f"Scatola · {scatola}", f"Fine · {fine:%d/%m/%Y %H:%M:%S}"]
@@ -1052,8 +1058,9 @@ class ControlloScansione:
         self.preventivi = {}
         self.arresto = get_context("spawn").Event()
         self.avvisi = deque()
+        self.arresti_in_attesa = []
 
-    def avvia(self, scatola, totale, calibrazione):
+    def avvia(self, scatola, totale, calibrazione, *, eseguito=None):
         with blocco_esclusivo(BLOCCO_SCANNER) as libero:
             if not libero or any(lavoro is not None and lavoro.is_alive()
                                  for lavoro in (self.lavoro, self.lavoro_foto, self.lavoro_catalogo)):
@@ -1061,27 +1068,48 @@ class ControlloScansione:
         if PENDENTE.exists():
             return messaggio("Avvio bloccato", "C’è una carta in sospeso. Usa /pendente.")
         self.arresto.clear()
-        self.lavoro = Thread(target=self.esegui, args=(scatola, totale, calibrazione))
+        self.lavoro = Thread(target=self.esegui, args=(scatola, totale, calibrazione),
+                             kwargs={"eseguito": eseguito})
         self.lavoro.start()
         conteggio = totale if totale is not None else "automatico"
         return messaggio("Controlli di avvio", f"Scatola · {scatola}\nCarte previste · {conteggio}")
 
-    def ferma(self):
-        attiva = self.lavoro is not None and self.lavoro.is_alive()
-        if attiva:
+    def ferma(self, *, eseguito=None):
+        lavoro = self.lavoro if self.lavoro is not None and self.lavoro.is_alive() else None
+        sessione = None
+        if lavoro is not None:
             self.arresto.set()
         with blocco_esclusivo(BLOCCO_SCANNER) as libero:
             if not libero:
                 stato = leggi_json(FILE_STATO)
-                sessione = stato.get("sessione")
-                if sessione and stato.get("fase") not in {None, "fermo", "errore"}:
+                if stato.get("fase") not in {None, "fermo", "errore"} and (sessione := stato.get("sessione")):
                     scrivi_atomico(RICHIESTA_ARRESTO, lambda file: file.write(sessione.encode("ascii")))
-                    attiva = True
-        if attiva:
+        if lavoro is not None or sessione:
+            if eseguito is not None:
+                self.arresti_in_attesa.append((lavoro, sessione, eseguito))
             return messaggio("Arresto richiesto", "Lo scanner si ferma al termine del ciclo in corso.")
+        if eseguito is not None:
+            eseguito()
         return messaggio("Scanner", "Nessuna scansione attiva.")
 
-    def azzera_contatore(self, scatola):
+    def verifica_arresti(self):
+        if not self.arresti_in_attesa:
+            return
+        stato = leggi_json(FILE_STATO)
+        attiva = stato.get("sessione") if stato.get("fase") not in {None, "fermo", "errore"} else None
+        if attiva:
+            with blocco_esclusivo(BLOCCO_SCANNER) as libero:
+                if libero:
+                    attiva = None
+        pendenti = []
+        for lavoro, sessione, eseguito in self.arresti_in_attesa:
+            if (lavoro is not None and lavoro.is_alive()) or (sessione and sessione == attiva):
+                pendenti.append((lavoro, sessione, eseguito))
+            else:
+                eseguito()
+        self.arresti_in_attesa = pendenti
+
+    def azzera_contatore(self, scatola, *, eseguito=None):
         with blocco_esclusivo(BLOCCO_SCANNER) as libero:
             if not libero or (self.lavoro is not None and self.lavoro.is_alive()):
                 return messaggio("Scanner occupato", "Ferma la scansione prima di azzerare il contatore.")
@@ -1092,16 +1120,18 @@ class ControlloScansione:
             if stato.get("scatola") == scatola:
                 scrivi_json(FILE_STATO, dict(stato, carte=0, carte_iniziali=0, secondi=0))
                 scrivi_atomico(COUNT_FILE, lambda file: file.write(b"0\n"))
+        if eseguito is not None:
+            eseguito()
         return messaggio("Contatore azzerato", f"Scatola · {scatola}\nCarte scaricate · 0")
 
-    def richiedi_foto(self, token, chat_id):
+    def richiedi_foto(self, token, chat_id, *, eseguito=None):
         if self.lavoro_foto is not None and self.lavoro_foto.is_alive():
             return messaggio("Foto in corso", "Attendi l’esito dello scatto già richiesto.")
-        self.lavoro_foto = Thread(target=self.scatta_foto, args=(token, chat_id))
+        self.lavoro_foto = Thread(target=self.scatta_foto, args=(token, chat_id), kwargs={"eseguito": eseguito})
         self.lavoro_foto.start()
         return messaggio("Foto richiesta", "Attendi lo scatto da Android USB.")
 
-    def avvia_manutenzione(self, comando, argomento=None, *, automatica=False):
+    def avvia_manutenzione(self, comando, argomento=None, *, automatica=False, eseguito=None):
         if comando == "aggiornavalori":
             if self.lavoro_prezzi is not None and self.lavoro_prezzi.is_alive():
                 return messaggio("Ricerca prezzi già in corso")
@@ -1110,7 +1140,8 @@ class ControlloScansione:
                 self.preventivi.clear()
                 self.prossimo_aggiornamento = ora + INTERVALLO_VALORI
             self.prossime_nuove_carte = ora + INTERVALLO_NUOVE_CARTE
-            self.lavoro_prezzi = Thread(target=self.manutenzione, args=(comando, argomento, automatica), daemon=True)
+            self.lavoro_prezzi = Thread(target=self.manutenzione, args=(comando, argomento, automatica),
+                                       kwargs={"eseguito": eseguito}, daemon=True)
             self.lavoro_prezzi.start()
             return messaggio("Operazione avviata", COMANDI[comando])
         if any(lavoro is not None and lavoro.is_alive() for lavoro in (self.lavoro, self.lavoro_catalogo)):
@@ -1118,7 +1149,8 @@ class ControlloScansione:
         with blocco_esclusivo(BLOCCO_SCANNER) as libero:
             if not libero:
                 return messaggio("Catalogatore occupato", "Riprova al termine dell’operazione in corso.")
-        self.lavoro_catalogo = Thread(target=self.manutenzione, args=(comando, argomento, automatica))
+        self.lavoro_catalogo = Thread(target=self.manutenzione, args=(comando, argomento, automatica),
+                                     kwargs={"eseguito": eseguito})
         self.lavoro_catalogo.start()
         return messaggio("Operazione avviata", COMANDI[comando])
 
@@ -1126,7 +1158,7 @@ class ControlloScansione:
         if monotonic() >= min(self.prossime_nuove_carte, self.prossimo_aggiornamento):
             self.avvia_manutenzione("aggiornavalori", automatica=True)
 
-    def manutenzione(self, comando, argomento, automatica):
+    def manutenzione(self, comando, argomento, automatica, *, eseguito=None):
         if not automatica:
             print(f"Avvio operazione · {comando}")
         try:
@@ -1214,8 +1246,11 @@ class ControlloScansione:
                 else:
                     dettaglio = str(errore) if isinstance(errore, (ValueError, protocollo.ErroreESP32)) else "Controlla il terminale e riprova."
                 self.avvisi.append(messaggio("Operazione interrotta", COMANDI[comando], dettaglio))
+        else:
+            if eseguito is not None:
+                eseguito()
 
-    def scatta_foto(self, token, chat_id):
+    def scatta_foto(self, token, chat_id, *, eseguito=None):
         scadenza = monotonic() + 20
 
         def verifica_tempo():
@@ -1247,8 +1282,11 @@ class ControlloScansione:
         except (OSError, ValueError) as errore:
             registra_problema("Invio della foto dello scanner non riuscito", errore)
             self.avvisi.append(messaggio("Foto non inviata", "Riprova tra poco con /foto."))
+        else:
+            if eseguito is not None:
+                eseguito()
 
-    def esegui(self, scatola, totale, calibrazione):
+    def esegui(self, scatola, totale, calibrazione, *, eseguito=None):
         contesto = get_context("spawn")
         ricezione, invio = contesto.Pipe(duplex=False)
         with ricezione, invio:
@@ -1259,7 +1297,12 @@ class ControlloScansione:
             invio.close()
             try:
                 while True:
-                    self.avvisi.append(ricezione.recv())
+                    avviso = ricezione.recv()
+                    if avviso is True:
+                        if eseguito is not None:
+                            eseguito()
+                    else:
+                        self.avvisi.append(avviso)
             except EOFError:
                 pass
             finally:
@@ -1441,9 +1484,17 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         "foto", "catalogocsv", "azzeracatalogo", "puliscichat", "live", "stoplive", "snapshot",
     }
 
+    def accoda_cancellazione(messaggi):
+        if messaggi:
+            percorso = CODA_ARCHIVIAZIONI / f"{chat_id}-{messaggi[-1]['message_id']:020d}.comando"
+            try:
+                memorizza_messaggi(percorso, *messaggi)
+            except (OSError, ValueError) as errore:
+                registra_problema("Cancellazione del comando non accodata", errore)
+
     def invia(testo, *, menu=None, modifica=None, risponde_a=None):
         payload = {"chat_id": chat_id, "text": testo, "parse_mode": "HTML",
-                   "reply_markup": tastiera_elimina(menu, risponde_a)}
+                   "reply_markup": tastiera_elimina(menu)}
         if risponde_a is not None:
             payload["reply_parameters"] = {"message_id": risponde_a}
         if modifica is None:
@@ -1462,7 +1513,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
     def diretto_e_recente(ricevuto):
         return not ricevuto.get("forward_origin") and ricevuto.get("date", 0) >= max(avvio, int(time()) - 60)
 
-    def chiedi_parametri(comando, scatola=None, errore=None):
+    def chiedi_parametri(comando, messaggi, scatola=None, errore=None):
         nonlocal richiesta_parametri
         if comando == "startscan":
             if scatola is None:
@@ -1477,19 +1528,20 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         else:
             testo = messaggio(f"Parametri /{comando}", errore, PARAMETRI_COMANDI[comando])
         inviato = invia(testo)
-        richiesta_parametri = inviato["message_id"], comando, scatola, monotonic() + 300
+        richiesta_parametri = inviato["message_id"], comando, scatola, monotonic() + 300, messaggi
 
-    def chiedi_carta_calibrazione(scatola, totale):
+    def chiedi_carta_calibrazione(scatola, totale, messaggi):
         nonlocal richiesta_parametri
         testo = messaggio("Prima carta per calibrare il ritaglio", f"Scatola · {scatola}",
                           "Rispondi sì per catalogarla nella scatola oppure no per usarla solo per calibrare.")
         inviato = invia(testo)
-        richiesta_parametri = inviato["message_id"], "salva_calibrazione", (scatola, totale), monotonic() + 300
+        richiesta_parametri = (inviato["message_id"], "salva_calibrazione", (scatola, totale),
+                               monotonic() + 300, messaggi)
 
-    def chiedi_conferma_azzeramento(scatola=None):
+    def chiedi_conferma_azzeramento(messaggi, scatola=None):
         nonlocal richiesta_reset
         codice = token_hex(3)
-        richiesta_reset = codice, monotonic() + 300, scatola
+        richiesta_reset = codice, monotonic() + 300, scatola, messaggi
         if scatola is None:
             dettaglio = ("Saranno eliminate tutte le righe del CSV e della scheda Carte in Google Sheets, "
                          "tutte le foto dello scanner, la coda foto di Telegram e le scansioni sospese già archiviate.")
@@ -1499,22 +1551,22 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         return messaggio("Conferma azzeramento", dettaglio,
                          f"Per procedere entro 5 minuti invia /azzeraconferma {codice}.")
 
-    def gestisci_parametri(comando, argomento, risposta):
+    def gestisci_parametri(comando, argomento, risposta, messaggi, eseguito):
         nonlocal richiesta_parametri, richiesta_reset
         richiesta_parametri = None
         scatola = None
         if risposta:
-            _, _, scatola, scadenza = risposta
+            _, _, scatola, scadenza, _ = risposta
             if monotonic() >= scadenza:
                 return messaggio("Richiesta scaduta", f"Invia di nuovo /{comando}.")
         if not argomento:
-            chiedi_parametri(comando)
+            chiedi_parametri(comando, messaggi)
             return None
         try:
             if comando == "startscan":
                 if scatola is None and len(argomento.split()) == 1:
                     scatola = valida_scatola(argomento)
-                    chiedi_parametri(comando, scatola)
+                    chiedi_parametri(comando, messaggi, scatola)
                     return None
                 scatola, totale = parametri_avvio(argomento, scatola)
             elif comando in {"fotocarta", "archiviapendente"}:
@@ -1522,43 +1574,53 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             elif comando in {"azzerascatola", "azzeracontatore"}:
                 argomento = valida_scatola(argomento)
         except ValueError as errore:
-            chiedi_parametri(comando, scatola, str(errore))
+            chiedi_parametri(comando, messaggi, scatola, str(errore))
             return None
         if comando == "startscan":
-            chiedi_carta_calibrazione(scatola, totale)
+            chiedi_carta_calibrazione(scatola, totale, messaggi)
             return None
         if comando == "fotocarta":
-            return invia_foto_carta(token, chat_id, argomento)
+            testo = invia_foto_carta(token, chat_id, argomento)
+            if testo is None:
+                eseguito()
+            return testo
         if comando == "archiviapendente":
-            return scansione.avvia_manutenzione(comando, argomento)
+            return scansione.avvia_manutenzione(comando, argomento, eseguito=eseguito)
         if comando == "azzerascatola":
-            return chiedi_conferma_azzeramento(argomento)
+            return chiedi_conferma_azzeramento(messaggi, argomento)
         if comando == "azzeracontatore":
-            return scansione.azzera_contatore(argomento)
+            return scansione.azzera_contatore(argomento, eseguito=eseguito)
         if (richiesta_reset is not None and argomento == richiesta_reset[0]
                 and monotonic() < richiesta_reset[1]):
-            scatola = richiesta_reset[2]
+            _, _, scatola, iniziatori = richiesta_reset
             richiesta_reset = None
+            eseguito = partial(accoda_cancellazione, (*iniziatori, *messaggi))
             if consegna_foto is not None:
                 consegna_foto.result()
             if consegna_archiviazioni is not None:
                 consegna_archiviazioni.result()
             if scatola is not None:
-                return scansione.avvia_manutenzione("azzerascatola", scatola)
-            return scansione.avvia_manutenzione("azzeracatalogo")
+                return scansione.avvia_manutenzione("azzerascatola", scatola, eseguito=eseguito)
+            return scansione.avvia_manutenzione("azzeracatalogo", eseguito=eseguito)
         return messaggio("Conferma non valida", "Usa /azzerascatola o /azzeracatalogo per un nuovo codice.")
 
     def esegui_comando(comando, argomento, risposta, ricevuto, modifica=None):
         nonlocal richiesta_parametri
+        messaggi = risposta[4] if risposta else ()
+        if modifica is None and not ricevuto.get("forward_origin"):
+            messaggi = (*messaggi, ricevuto)
+        eseguito = partial(accoda_cancellazione, messaggi)
         if comando in CATEGORIE or comando in {"help", "start"}:
             mostra_menu(comando if comando in CATEGORIE else None, modifica)
+            eseguito()
             return
         menu = tastiera(categoria_comando(comando)) if modifica is not None else None
+        riuscito = False
         try:
             if comando == "stopscan":
                 if richiesta_parametri and richiesta_parametri[1] in {"startscan", "salva_calibrazione"}:
                     richiesta_parametri = None
-                testo = scansione.ferma()
+                testo = scansione.ferma(eseguito=eseguito)
             elif (comando in comandi_diretti or risposta) and modifica is None and not diretto_e_recente(ricevuto):
                 testo = messaggio("Serve un nuovo comando", f"Invia /{comando} direttamente nella chat.")
             elif risposta and comando == "salva_calibrazione":
@@ -1568,37 +1630,40 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 if monotonic() >= risposta[3]:
                     testo = messaggio("Richiesta scaduta", "Invia di nuovo /startscan.")
                 elif scelta not in {"si", "sì", "no"}:
-                    chiedi_carta_calibrazione(scatola, totale)
+                    chiedi_carta_calibrazione(scatola, totale, messaggi)
                     testo = None
                 else:
-                    testo = scansione.avvia(scatola, totale, (token, chat_id, scelta != "no"))
+                    testo = scansione.avvia(scatola, totale, (token, chat_id, scelta != "no"), eseguito=eseguito)
             elif comando in PARAMETRI_COMANDI:
-                testo = gestisci_parametri(comando, argomento, risposta)
+                testo = gestisci_parametri(comando, argomento, risposta, messaggi, eseguito)
             elif comando == "foto":
-                testo = scansione.richiedi_foto(token, chat_id)
+                testo = scansione.richiedi_foto(token, chat_id, eseguito=eseguito)
             elif comando == "catalogocsv":
                 testo = invia_catalogo_csv(token, chat_id)
+                riuscito = testo is None
             elif comando == "puliscichat":
                 testo = pulisci_chat(token, chat_id, ricevuto["message_id"])
-                if testo is None:
-                    return True
                 modifica = None
             elif comando == "azzeracatalogo":
-                testo = chiedi_conferma_azzeramento()
+                testo = chiedi_conferma_azzeramento(messaggi)
             elif comando in manutenzioni:
-                testo = scansione.avvia_manutenzione(comando, argomento)
+                testo = scansione.avvia_manutenzione(comando, argomento, eseguito=eseguito)
             elif comando == "status":
                 testo = stato_corrente(scansione.stato_recupero)
+                riuscito = True
             elif comando == "live":
                 url = diretta.avvia()
                 menu = tastiera("webcam")
                 menu["inline_keyboard"].insert(0, [{"text": "▶ Apri la diretta", "web_app": {"url": url}}])
                 testo = messaggio("Webcam in diretta", diretta.stato())
+                riuscito = True
             elif comando == "stoplive":
                 diretta.ferma()
                 testo = messaggio("Webcam", "Diretta interrotta.")
+                riuscito = True
             elif comando == "livestatus":
                 testo = messaggio("Stato della webcam", diretta.stato())
+                riuscito = True
             elif comando == "snapshot":
                 with BytesIO(diretta.snapshot()) as file:
                     inviata = invia_foto(token, chat_id, "webcam.jpg", file, messaggio("Webcam USB"))
@@ -1606,8 +1671,10 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 if not inviata.json().get("ok"):
                     raise OSError("Telegram ha rifiutato la fotografia della webcam.")
                 testo = None
+                riuscito = True
             else:
                 testo = risposta_comando(comando)
+                riuscito = testo is not None
         except (OSError, ValueError, KeyError, TypeError) as errore:
             registra_problema(f"Elaborazione di /{comando} non riuscita", errore)
             if comando in {"live", "snapshot"}:
@@ -1616,6 +1683,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 testo = messaggio("Dati temporaneamente non disponibili", f"Riprova tra poco con /{comando}.")
         if testo is not None:
             invia(testo, menu=menu, modifica=modifica)
+        if riuscito:
+            eseguito()
 
     def pulsante(callback):
         origine = callback.get("message", {})
@@ -1626,17 +1695,12 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         id_messaggio = origine["message_id"]
         if azione == "elimina":
             if (str(origine.get("from", {}).get("id")) != token.partition(":")[0]
-                    or not pulsante_presente(origine, callback["data"])
-                    or (voce and not re.fullmatch(r"[1-9][0-9]{0,18}", voce))):
+                    or not pulsante_presente(origine, callback["data"])):
                 return
             risposta = {"callback_query_id": callback["id"]}
             try:
-                bersaglio = int(voce) if voce else id_messaggio
-                data = origine.get("reply_to_message", {}).get("date", 0) if voce else origine.get("date", 0)
-                if elimina_messaggio(token, {"chat_id": chat_id, "message_id": bersaglio}, data):
-                    if voce:
-                        elimina_messaggio(token, {"chat_id": chat_id, "message_id": id_messaggio}, origine.get("date", 0))
-                else:
+                destinazione = {"chat_id": chat_id, "message_id": id_messaggio}
+                if not elimina_messaggio(token, destinazione, origine.get("date", 0)):
                     risposta["text"] = "Telegram non consente di eliminare questo messaggio ora."
             except (OSError, ValueError):
                 risposta["text"] = "Cancellazione non riuscita. Riprova tra poco."
@@ -1733,6 +1797,12 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             verifica_ocr()
             scansione.verifica_aggiornamento()
             try:
+                scansione.verifica_arresti()
+                for percorso in CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.comando"):
+                    pulisci_messaggi(token, chat_id, percorso)
+            except (OSError, ValueError) as errore:
+                registra_problema("Cancellazione dei comandi in attesa, riprovo", errore)
+            try:
                 inoltra_fine_scansioni(invia)
             except (OSError, ValueError, KeyError) as errore:
                 registra_problema("Avviso di fine scansione in attesa, riprovo", errore)
@@ -1792,20 +1862,26 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                     if (not richiesta and testo_ricevuto and richiesta_parametri is not None
                             and precedente.get("message_id") == richiesta_parametri[0]):
                         risposta = richiesta_parametri
+                    if richiesta or risposta:
+                        comando, argomento = richiesta or (risposta[1], testo_ricevuto)
+                        print(f"Comando Telegram · /{comando}")
+                        if comando in comandi_diretti or comando in {"stopscan", "salva_calibrazione"}:
+                            # Una risposta persa non deve rieseguire un comando con effetti.
+                            salva_cursore(update=offset, update_salvato_il=int(time()))
+                        esegui_comando(comando, argomento, risposta, ricevuto)
+                        if cursore.get("update", 0) < offset:
+                            salva_cursore(update=offset, update_salvato_il=int(time()))
+                        continue
+
                     id_diretto = id_foto_risposta(ricevuto, token)
                     identificativo, impronta = ((id_diretto, None) if id_diretto else
                                                 dati_risposta_compilazione(ricevuto, token))
-                    comando, argomento = richiesta or ((risposta[1], testo_ricevuto) if risposta else (None, None))
-                    if comando == "fotocarta" and argomento:
-                        with suppress(ValueError):
-                            identificativo = normalizza_id_scansione(argomento)
                     riga = riga_foto(identificativo) if identificativo else {}
                     data_foto = precedente.get("date", 0) if id_diretto else 0
                     registro = None if foto_obsoleta(riga, impronta, data_foto) else registro_carta(chat_id, riga)
-                    collegato = id_diretto or impronta or (comando == "fotocarta" and risposta)
-                    memorizza_messaggi(registro, ricevuto, precedente if collegato else None)
+                    memorizza_messaggi(registro, ricevuto, precedente)
 
-                    if not comando and identificativo and testo_ricevuto and diretto_e_recente(ricevuto):
+                    if identificativo and testo_ricevuto and diretto_e_recente(ricevuto):
                         salva_cursore(update=offset, update_salvato_il=int(time()))
                         for lavoro in (consegna_foto, consegna_archiviazioni):
                             if lavoro is not None:
@@ -1820,7 +1896,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                                 richiesta_foto = CARTELLA_CODA_FOTO / f"{nome_foto}.da_inviare"
                                 with suppress(FileNotFoundError):
                                     richiesta_foto.replace(richiesta_foto.with_suffix(".inviata"))
-                            pulisci_messaggi_carta(token, chat_id, pulizia)
+                            pulisci_messaggi(token, chat_id, pulizia)
                             continue
                         if errore:
                             if registro is not None:
@@ -1829,19 +1905,6 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                             memorizza_messaggi(registro, inviato)
                             continue
 
-                    pulizia_chat = False
-                    if comando:
-                        print(f"Comando Telegram · /{comando}")
-                        if comando in comandi_diretti or comando in {"stopscan", "salva_calibrazione"}:
-                            # Una risposta persa non deve rieseguire un comando con effetti.
-                            salva_cursore(update=offset, update_salvato_il=int(time()))
-                        pulizia_chat = esegui_comando(comando, argomento, risposta, ricevuto)
-                    if not pulizia_chat:
-                        try:
-                            inviato = invia("↳", risponde_a=ricevuto["message_id"])
-                            memorizza_messaggi(registro, inviato)
-                        except (OSError, ValueError) as errore:
-                            registra_problema("Pulsante di cancellazione non inviato", errore)
                     if cursore.get("update", 0) < offset:
                         salva_cursore(update=offset, update_salvato_il=int(time()))
             except (OSError, ValueError) as errore:
