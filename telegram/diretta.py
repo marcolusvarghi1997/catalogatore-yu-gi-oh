@@ -16,8 +16,8 @@ from urllib.parse import parse_qsl
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
-from acquisizione.webcam_windows import SILENZIOSO, eseguibile, ingresso_webcam, snapshot
-from telegram.terminali import mostra_log
+from acquisizione.webcam_windows import SILENZIOSO, errore_webcam, eseguibile, ingresso_webcam, snapshot
+from telegram.terminali import mostra_log, processi_legati_al_bot
 
 SITO = Path(__file__).with_name("live.html")
 INATTIVITA = 60
@@ -190,7 +190,8 @@ class Diretta:
             try:
                 await web.TCPSite(runner, "127.0.0.1", 0).start()
                 locale = f"http://127.0.0.1:{runner.addresses[0][1]}"
-                with TemporaryDirectory(prefix="catalogatore-live-") as directory, ExitStack() as processi:
+                with (TemporaryDirectory(prefix="catalogatore-live-") as directory,
+                      processi_legati_al_bot() as collega, ExitStack() as processi):
                     cartella = Path(directory)
                     config = cartella / "go2rtc.json"
                     config.write_text(json.dumps({
@@ -206,8 +207,10 @@ class Diretta:
                             proc = subprocess.Popen(comando, stdin=subprocess.DEVNULL, stdout=file, stderr=file,
                                                     creationflags=SILENZIOSO, cwd=cartella)
                         processi.callback(termina, proc)
+                        collega(proc)
                         if terminale := mostra_log(f"Webcam - {nome}", log):
                             processi.callback(termina, terminale)
+                            collega(terminale)
                         return proc, log
 
                     async def attendi(condizione, secondi):
@@ -298,4 +301,5 @@ def vivo(processo):
     proc, log = processo
     if proc.poll() is not None:
         dettagli = log.read_bytes()[-1024:].decode(errors="replace").strip()
-        raise OSError(f"{log.stem} si è arrestato. {dettagli[-500:]}")
+        errore = errore_webcam(dettagli) if log.stem == "ffmpeg" else None
+        raise OSError(errore or f"{log.stem} si è arrestato. {dettagli[-500:]}")

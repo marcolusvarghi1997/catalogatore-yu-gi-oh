@@ -1,8 +1,58 @@
 """Console Windows per i processi di lavoro del bot."""
 
+from contextlib import contextmanager
 import os
 import subprocess
 import sys
+
+
+@contextmanager
+def processi_legati_al_bot():
+    if os.name != "nt":
+        yield lambda processo: None
+        return
+
+    from ctypes import (
+        POINTER, Structure, WinDLL, WinError, byref, c_int, c_longlong, c_size_t, c_ulonglong, get_last_error, sizeof,
+    )
+    from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, LPVOID
+
+    class Limiti(Structure):
+        _fields_ = [
+            ("tempo_processo", c_longlong), ("tempo_gruppo", c_longlong), ("flag", DWORD),
+            ("memoria_minima", c_size_t), ("memoria_massima", c_size_t), ("processi", DWORD),
+            ("affinita", c_size_t), ("priorita", DWORD), ("pianificazione", DWORD),
+        ]
+
+    class LimitiEstesi(Structure):
+        _fields_ = [("base", Limiti), ("contatori_io", c_ulonglong * 6), ("memoria", c_size_t * 4)]
+
+    kernel = WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = (LPVOID, LPCWSTR)
+    kernel.CreateJobObjectW.restype = HANDLE
+    kernel.SetInformationJobObject.argtypes = (HANDLE, c_int, POINTER(LimitiEstesi), DWORD)
+    kernel.SetInformationJobObject.restype = BOOL
+    kernel.AssignProcessToJobObject.argtypes = (HANDLE, HANDLE)
+    kernel.AssignProcessToJobObject.restype = BOOL
+    kernel.CloseHandle.argtypes = (HANDLE,)
+    kernel.CloseHandle.restype = BOOL
+
+    gruppo = kernel.CreateJobObjectW(None, None)
+    if not gruppo:
+        raise WinError(get_last_error())
+    try:
+        limiti = LimitiEstesi()
+        limiti.base.flag = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(gruppo, 9, byref(limiti), sizeof(limiti)):
+            raise WinError(get_last_error())
+
+        def collega(processo):
+            if not kernel.AssignProcessToJobObject(gruppo, int(processo._handle)):
+                raise WinError(get_last_error())
+
+        yield collega
+    finally:
+        kernel.CloseHandle(gruppo)
 
 
 def esegui_in_terminale(titolo, funzione, args=(), kwargs=None):

@@ -1,9 +1,11 @@
 import hmac
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
@@ -57,6 +59,29 @@ class DirettaTest(TestCase):
             self.assertEqual(live.snapshot(), b"\xff\xd8jpeg")
             usb.assert_not_called()
             self.assertIn(live.rtsp, ffmpeg.call_args.args[0])
+
+    @skipUnless(os.name == "nt", "Richiede i Job Object di Windows.")
+    def test_la_chiusura_del_gruppo_termina_i_processi_della_diretta(self):
+        processo = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                    creationflags=webcam_windows.SILENZIOSO)
+        self.addCleanup(diretta.termina, processo)
+        with diretta.processi_legati_al_bot() as collega:
+            collega(processo)
+            self.assertIsNone(processo.poll())
+        processo.wait(timeout=5)
+        self.assertIsNotNone(processo.poll())
+
+    def test_errore_directshow_resta_breve_nella_diretta_e_nello_snapshot(self):
+        dettagli = b"[in#0] Could not run graph\nError opening input file video=percorso-interno."
+        with TemporaryDirectory() as cartella:
+            log = Path(cartella) / "ffmpeg.log"
+            log.write_bytes(dettagli)
+            with self.assertRaisesRegex(OSError, r"^Windows non riesce ad aprire la webcam USB\. Verifica che sia libera\.$"):
+                diretta.vivo((Mock(**{"poll.return_value": 1}), log))
+        with patch.object(webcam_windows.subprocess, "run",
+                          return_value=Mock(returncode=1, stderr=dettagli)):
+            with self.assertRaisesRegex(OSError, "^Windows non riesce ad aprire la webcam USB"):
+                webcam_windows.ffmpeg_esegui(["ffmpeg"])
 
     def test_terminazione_forza_solo_il_processo_che_non_si_chiude(self):
         processo = Mock()

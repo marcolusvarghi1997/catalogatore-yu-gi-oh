@@ -21,14 +21,21 @@ def eseguibile(nome, *alternativi):
     raise OSError(f"{nome} non trovato. Vedi la sezione Webcam USB del README.")
 
 
+def errore_webcam(dettagli):
+    if "could not run graph" in dettagli.lower():
+        return "Windows non riesce ad aprire la webcam USB. Verifica che sia libera."
+    return None
+
+
 def ffmpeg_esegui(argomenti, timeout=8, verifica=True):
     try:
         risultato = subprocess.run(argomenti, capture_output=True, timeout=timeout, creationflags=SILENZIOSO)
     except subprocess.TimeoutExpired as errore:
         raise OSError("La webcam non ha risposto entro il tempo previsto.") from errore
     if verifica and risultato.returncode:
-        dettagli = risultato.stderr.decode(errors="replace").strip().splitlines()
-        raise OSError("Acquisizione webcam fallita. " + " ".join(dettagli[-3:])[:400])
+        dettagli = risultato.stderr.decode(errors="replace").strip()
+        raise OSError(errore_webcam(dettagli) or "Acquisizione webcam fallita. " +
+                      " ".join(dettagli.splitlines()[-3:])[:400])
     return risultato
 
 

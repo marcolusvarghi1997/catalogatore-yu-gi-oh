@@ -81,7 +81,7 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/piattaforma` | Apre e richiude la piattaforma e controlla che il sensore IR sia libero. |
 | `/ciclorecupero` | Prova a liberare l’IR con il motore DC e lo stepper, fino a 30 tentativi. Entrambi si fermano appena l’IR si libera. |
 
-Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Telegram apre automaticamente la risposta al messaggio del bot. Inserisci i valori entro cinque minuti.
+Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Telegram apre automaticamente la risposta al messaggio del bot. Inserisci i valori entro cinque minuti. Il bot elimina la domanda quando il flusso passa alla successiva. Dopo la calibrazione rimuove anche **Apri calibrazione**. Per **Foto** e **Manutenzione** ricevi direttamente l’esito.
 
 Usa **❌** sotto un messaggio del bot per eliminarlo. Per le foto delle carte da archiviare, scegli una delle azioni sotto la foto. I comandi che scrivi e le risposte ai parametri restano visibili mentre l’operazione è in corso. Il bot li elimina dopo l’esecuzione riuscita. Per **/startscan** aspetta che la scansione parta e per **/stopscan** che si fermi. Telegram permette la cancellazione entro 48 ore. [Regole di cancellazione di Telegram](https://core.telegram.org/bots/api#deletemessage)
 
@@ -107,7 +107,7 @@ Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o
 
 Apri **Webcam → /live → Apri la diretta** dalla chat privata autorizzata. La Mini App usa H.264 a bassa latenza tramite go2rtc e Media Source Extensions. Il tunnel HTTPS temporaneo di Cloudflare si apre per ogni diretta e cambia indirizzo al successivo avvio. Il gateway verifica i dati firmati da Telegram e l’ID della chat prima di inoltrare il video. La webcam non acquisisce audio. [Autenticazione Mini App](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app) · [Tunnel temporanei Cloudflare](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
-Il video in diretta è ruotato di 180° per compensare il montaggio capovolto della webcam. `/stoplive` chiude i processi. La diretta si chiude anche dopo 60 secondi senza spettatori, quando la webcam smette di inviare fotogrammi o quando si arresta il bot. `/snapshot` riusa il video se la diretta è accesa e altrimenti apre la webcam solo per lo scatto. La catalogazione continua a usare il telefono Android.
+Il video in diretta è ruotato di 180° per compensare il montaggio capovolto della webcam. `/stoplive` chiude i processi. La diretta si chiude anche dopo 60 secondi senza spettatori, quando la webcam smette di inviare fotogrammi o quando si arresta il bot. Windows chiude i processi della diretta anche dopo un arresto improvviso del bot, liberando la webcam. `/snapshot` riusa il video se la diretta è accesa e altrimenti apre la webcam solo per lo scatto. La catalogazione continua a usare il telefono Android.
 
 ## Catalogo e acquisizione
 

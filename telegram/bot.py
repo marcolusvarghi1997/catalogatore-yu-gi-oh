@@ -252,6 +252,16 @@ def memorizza_messaggi(registro, *messaggi):
             scrivi_json(registro, leggi_json(registro) | nuovi)
 
 
+def accoda_messaggi_da_eliminare(chat_id, messaggi):
+    messaggi = [m for m in messaggi if isinstance(m, dict) and type(m.get("message_id")) is int]
+    if messaggi:
+        percorso = CODA_ARCHIVIAZIONI / f"{chat_id}-{messaggi[-1]['message_id']:020d}.comando"
+        try:
+            memorizza_messaggi(percorso, *messaggi)
+        except (OSError, ValueError) as errore:
+            registra_problema("Cancellazione dei messaggi non accodata", errore)
+
+
 def pulisci_messaggi(token, chat_id, percorso):
     pendenti = {}
     for id_, data in leggi_json(percorso).items():
@@ -991,14 +1001,21 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
     token, chat_id, conserva = calibrazione
 
     def ritaglio(foto, area_precedente):
+        inviato = None
+
         def annuncia(url):
-            api_telegram(token, "sendMessage", {
+            nonlocal inviato
+            inviato = api_telegram(token, "sendMessage", {
                 "chat_id": chat_id, "text": "Seleziona il ritaglio a 60° per avviare la scansione.",
                 "reply_markup": tastiera_elimina(
                     {"inline_keyboard": [[{"text": "Apri calibrazione", "web_app": {"url": url}}]]}),
             })
-        return seleziona_area(foto, token, chat_id, annuncia, area_precedente=area_precedente,
-                              arresto_richiesto=arresto.is_set)
+        try:
+            return seleziona_area(foto, token, chat_id, annuncia, area_precedente=area_precedente,
+                                  arresto_richiesto=arresto.is_set)
+        finally:
+            if inviato is not None:
+                invio.send(inviato)
 
     avviata = False
 
@@ -1077,8 +1094,6 @@ class ControlloScansione:
         self.lavoro = Thread(target=self.esegui, args=(scatola, totale, calibrazione),
                              kwargs={"eseguito": eseguito})
         self.lavoro.start()
-        conteggio = totale if totale is not None else "automatico"
-        return messaggio("Controlli di avvio", f"Scatola · {scatola}\nCarte previste · {conteggio}")
 
     def ferma(self, *, eseguito=None):
         lavoro = self.lavoro if self.lavoro is not None and self.lavoro.is_alive() else None
@@ -1135,7 +1150,6 @@ class ControlloScansione:
             return messaggio("Foto in corso", "Attendi l’esito dello scatto già richiesto.")
         self.lavoro_foto = Thread(target=self.scatta_foto, args=(token, chat_id), kwargs={"eseguito": eseguito})
         self.lavoro_foto.start()
-        return messaggio("Foto richiesta", "Attendi lo scatto da Android USB.")
 
     def avvia_manutenzione(self, comando, argomento=None, *, automatica=False, eseguito=None):
         if comando == "aggiornavalori":
@@ -1149,7 +1163,7 @@ class ControlloScansione:
             self.lavoro_prezzi = Thread(target=self.manutenzione, args=(comando, argomento, automatica),
                                        kwargs={"eseguito": eseguito}, daemon=True)
             self.lavoro_prezzi.start()
-            return messaggio("Operazione avviata", COMANDI[comando])
+            return
         if any(lavoro is not None and lavoro.is_alive() for lavoro in (self.lavoro, self.lavoro_catalogo)):
             return messaggio("Catalogatore occupato", "Riprova al termine dell’operazione in corso.")
         with blocco_esclusivo(BLOCCO_SCANNER) as libero:
@@ -1158,7 +1172,6 @@ class ControlloScansione:
         self.lavoro_catalogo = Thread(target=self.manutenzione, args=(comando, argomento, automatica),
                                      kwargs={"eseguito": eseguito})
         self.lavoro_catalogo.start()
-        return messaggio("Operazione avviata", COMANDI[comando])
 
     def verifica_aggiornamento(self):
         if monotonic() >= min(self.prossime_nuove_carte, self.prossimo_aggiornamento):
@@ -1310,6 +1323,8 @@ class ControlloScansione:
                     if avviso is True:
                         if eseguito is not None:
                             eseguito()
+                    elif isinstance(avviso, dict):
+                        accoda_messaggi_da_eliminare(calibrazione[1], (avviso,))
                     else:
                         self.avvisi.append(avviso)
             except EOFError:
@@ -1493,13 +1508,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         "foto", "catalogocsv", "azzeracatalogo", "puliscichat", "live", "stoplive", "snapshot",
     }
 
-    def accoda_cancellazione(messaggi):
-        if messaggi:
-            percorso = CODA_ARCHIVIAZIONI / f"{chat_id}-{messaggi[-1]['message_id']:020d}.comando"
-            try:
-                memorizza_messaggi(percorso, *messaggi)
-            except (OSError, ValueError) as errore:
-                registra_problema("Cancellazione del comando non accodata", errore)
+    accoda_cancellazione = partial(accoda_messaggi_da_eliminare, chat_id)
 
     def invia(testo, *, menu=None, modifica=None, risponde_a=None, chiedi_risposta=False):
         payload = {"chat_id": chat_id, "text": testo, "parse_mode": "HTML",
@@ -1537,28 +1546,29 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         else:
             testo = messaggio(f"Parametri /{comando}", errore, PARAMETRI_COMANDI[comando])
         inviato = invia(testo, chiedi_risposta=True)
-        richiesta_parametri = inviato["message_id"], comando, scatola, monotonic() + 300, messaggi
+        richiesta_parametri = inviato, comando, scatola, monotonic() + 300, messaggi
 
     def chiedi_carta_calibrazione(scatola, totale, messaggi):
         nonlocal richiesta_parametri
-        testo = messaggio("Prima carta per calibrare il ritaglio", f"Scatola · {scatola}",
+        conteggio = totale if totale is not None else "automatico"
+        testo = messaggio("Prima carta per calibrare il ritaglio", f"Scatola · {scatola}\nCarte previste · {conteggio}",
                           "Rispondi sì per catalogarla nella scatola oppure no per usarla solo per calibrare.")
         inviato = invia(testo, chiedi_risposta=True)
-        richiesta_parametri = (inviato["message_id"], "salva_calibrazione", (scatola, totale),
+        richiesta_parametri = (inviato, "salva_calibrazione", (scatola, totale),
                                monotonic() + 300, messaggi)
 
     def chiedi_conferma_azzeramento(messaggi, scatola=None):
         nonlocal richiesta_reset
         codice = token_hex(3)
-        richiesta_reset = codice, monotonic() + 300, scatola, messaggi
         if scatola is None:
             dettaglio = ("Saranno eliminate tutte le righe del CSV e della scheda Carte in Google Sheets, "
                          "tutte le foto dello scanner, la coda foto di Telegram e le scansioni sospese già archiviate.")
         else:
             dettaglio = (f"Scatola · {scatola}\nSaranno eliminate tutte le sue righe dal CSV e dalla scheda Carte "
                          "in Google Sheets, le foto archiviate, i relativi invii in coda e le sospensioni archiviate.")
-        return messaggio("Conferma azzeramento", dettaglio,
-                         f"Per procedere entro 5 minuti invia /azzeraconferma {codice}.")
+        inviato = invia(messaggio("Conferma azzeramento", dettaglio,
+                                  f"Per procedere entro 5 minuti invia /azzeraconferma {codice}."))
+        richiesta_reset = codice, monotonic() + 300, scatola, messaggi, inviato
 
     def gestisci_parametri(comando, argomento, risposta, messaggi, eseguito):
         nonlocal richiesta_parametri, richiesta_reset
@@ -1599,9 +1609,10 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             return chiedi_conferma_azzeramento(messaggi, argomento)
         if comando == "azzeracontatore":
             return scansione.azzera_contatore(argomento, eseguito=eseguito)
-        if (richiesta_reset is not None and argomento == richiesta_reset[0]
-                and monotonic() < richiesta_reset[1]):
-            _, _, scatola, iniziatori = richiesta_reset
+        if richiesta_reset is not None and monotonic() >= richiesta_reset[1]:
+            richiesta_reset = None
+        if richiesta_reset is not None and argomento == richiesta_reset[0]:
+            _, _, scatola, iniziatori, _ = richiesta_reset
             richiesta_reset = None
             eseguito = partial(accoda_cancellazione, (*iniziatori, *messaggi))
             if consegna_foto is not None:
@@ -1615,6 +1626,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
 
     def esegui_comando(comando, argomento, risposta, ricevuto, modifica=None):
         nonlocal richiesta_parametri
+        parametri_precedenti, reset_precedente = richiesta_parametri, richiesta_reset
         messaggi = risposta[4] if risposta else ()
         if modifica is None and not ricevuto.get("forward_origin"):
             messaggi = (*messaggi, ricevuto)
@@ -1692,6 +1704,10 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 testo = messaggio("Dati temporaneamente non disponibili", f"Riprova tra poco con /{comando}.")
         if testo is not None:
             invia(testo, menu=menu, modifica=modifica)
+        if parametri_precedenti is not None and parametri_precedenti is not richiesta_parametri:
+            accoda_cancellazione((parametri_precedenti[0],))
+        if reset_precedente is not None and reset_precedente is not richiesta_reset:
+            accoda_cancellazione((reset_precedente[4],))
         if riuscito:
             eseguito()
 
@@ -1871,7 +1887,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                     precedente = ricevuto.get("reply_to_message", {})
                     risposta = None
                     if (not richiesta and testo_ricevuto and richiesta_parametri is not None
-                            and precedente.get("message_id") == richiesta_parametri[0]):
+                            and precedente.get("message_id") == richiesta_parametri[0]["message_id"]):
                         risposta = richiesta_parametri
                     if richiesta or risposta:
                         comando, argomento = richiesta or (risposta[1], testo_ricevuto)
@@ -1880,11 +1896,6 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                             # Una risposta persa non deve rieseguire un comando con effetti.
                             salva_cursore(update=offset, update_salvato_il=int(time()))
                         esegui_comando(comando, argomento, risposta, ricevuto)
-                        if risposta and diretto_e_recente(ricevuto):
-                            with suppress(OSError, ValueError):
-                                api_telegram(token, "editMessageReplyMarkup", {
-                                    "chat_id": chat_id, "message_id": risposta[0], "reply_markup": tastiera_elimina(),
-                                })
                         if cursore.get("update", 0) < offset:
                             salva_cursore(update=offset, update_salvato_il=int(time()))
                         continue
