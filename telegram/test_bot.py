@@ -763,6 +763,27 @@ class TestBot(TestCase):
                 else:
                     self.assertEqual(invio.send.call_args_list[1], call(True))
 
+    def test_il_messaggio_di_avvio_stima_17_secondi_per_carta_restante_solo_con_totale(self):
+        for totale, scaricate, stima in ((120, 0, "0:34:00"), (120, 20, "0:28:20"), (None, 20, None)):
+            with self.subTest(totale=totale, scaricate=scaricate):
+                invio = MagicMock()
+
+                def simula(scatola, **opzioni):
+                    bot.scrivi_json(bot.FILE_STATO, {"sessione": "nuova", "scatola": scatola, "carte": scaricate})
+                    opzioni["pronto"]()
+
+                with patch.object(bot, "accoda_fine_scansione"), \
+                        patch("ciclo_scansione.avvia_scansione", side_effect=simula):
+                    bot.esegui_acquisizione("BOX01", totale, Event(), invio, ("99:token", 123, True))
+
+                conferma, messaggio = [chiamata.args[0] for chiamata in invio.send.call_args_list]
+                self.assertIs(conferma, True)
+                self.assertIn("Scansione avviata", messaggio)
+                if stima is None:
+                    self.assertNotIn("Tempo previsto", messaggio)
+                else:
+                    self.assertIn(f"Tempo previsto · {stima} ({totale - scaricate} da scansionare × 17 s)", messaggio)
+
     def test_manutenzione_invia_il_ciclo_del_componente_scelto(self):
         controllo = bot.ControlloScansione()
         with patch.object(bot, "PENDENTE", self.dati / "pendente.json"), \

@@ -1088,7 +1088,16 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
         nonlocal avviata
         avviata = True
         invio.send(True)
-        invio.send(messaggio("Scansione avviata", f"Scatola · {scatola}"))
+        stima = ""
+        if totale is not None:
+            scaricate = 0
+            with suppress(OSError, ValueError):
+                scaricate = leggi_json(FILE_STATO).get("carte", 0)
+            restanti = max(0, totale - scaricate)
+            ore, secondi = divmod(restanti * 17, 3600)
+            minuti, secondi = divmod(secondi, 60)
+            stima = f"Tempo previsto · {ore}:{minuti:02d}:{secondi:02d} ({restanti} da scansionare × 17 s)"
+        invio.send(messaggio("Scansione avviata", f"Scatola · {scatola}", stima))
 
     def recupero(riuscito):
         if riuscito:

@@ -69,7 +69,7 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 
 | Comando | Operazione |
 | --- | --- |
-| `/startscan` | Riprende il conteggio della scatola. Rispondi per esempio `BOX7A 120` per arrivare a 120 carte complessive o `BOX7A auto` per continuare fino a esaurimento. Puoi anche scrivere `/startscan BOX7A 120`. |
+| `/startscan` | Riprende il conteggio della scatola. Rispondi per esempio `BOX7A 120` per arrivare a 120 carte complessive o `BOX7A auto` per continuare fino a esaurimento. Puoi anche scrivere `/startscan BOX7A 120`. Con un totale numerico, il messaggio di avvio stima 17 secondi per ogni carta ancora da scansionare. |
 | `/azzerascatola BOX7A` | Dopo `/azzeraconferma CODICE`, cancella la scatola dal CSV e dalla scheda Carte in Google Sheets. Elimina le sue foto archiviate, i relativi invii in coda e le sospensioni archiviate. Il contatore riparte da zero. |
 | `/azzeracontatore BOX7A` | Azzera il conteggio della scatola. Alla ripresa, `BOX7A 120` richiede 120 nuove carte dopo l’azzeramento. Le righe e le foto precedenti restano archiviate e gli ID continuano dal progressivo globale. |
 | `/stopscan` | Ferma la scansione a fine carta. Il bot avvisa anche quando raggiunge il totale o scade l’attesa. |
