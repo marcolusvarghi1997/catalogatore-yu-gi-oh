@@ -1,6 +1,7 @@
 """Finestra Windows con i registri del bot e dei suoi servizi."""
 
 from contextlib import ExitStack
+import ctypes
 from multiprocessing import get_context
 import os
 from pathlib import Path
@@ -70,6 +71,8 @@ class FinestraTerminali:
 
 
 def main():
+    if os.name == "nt":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Catalogatore.YuGiOh")
     with (processi_legati_al_bot(includi_processo_corrente=True),
           TemporaryDirectory(prefix="catalogatore-terminali-", ignore_cleanup_errors=True) as directory,
           ExitStack() as file_aperti):

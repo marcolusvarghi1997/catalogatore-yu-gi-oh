@@ -13,6 +13,36 @@ from telegram import terminali
 
 @skipUnless(os.name == "nt", "Richiede le finestre Windows del catalogatore.")
 class FinestraTerminaliTest(TestCase):
+    def test_la_finestra_usa_l_icona_originale_e_un_identita_windows_propria(self):
+        prova = '''
+from contextlib import nullcontext
+from ctypes import byref, c_ssize_t, c_wchar_p, windll, wintypes
+from unittest.mock import patch
+
+from telegram import finestra
+
+def controlla(radice):
+    app_id = c_wchar_p()
+    try:
+        assert windll.shell32.GetCurrentProcessExplicitAppUserModelID(byref(app_id)) == 0
+        assert app_id.value == "Catalogatore.YuGiOh", app_id.value
+        radice.update_idletasks()
+        leggi_icona = windll.user32.SendMessageW
+        leggi_icona.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        leggi_icona.restype = c_ssize_t
+        wm_geticon = 0x7f
+        assert leggi_icona(int(radice.wm_frame(), 16), wm_geticon, 0, 0), "Icona della finestra assente"
+    finally:
+        windll.ole32.CoTaskMemFree(app_id)
+        radice.destroy()
+
+with (patch.object(finestra, "processi_legati_al_bot", return_value=nullcontext()),
+      patch.object(finestra, "get_context"), patch.object(finestra.tk.Tk, "mainloop", controlla)):
+    finestra.main()
+'''
+        esito = subprocess.run([sys.executable, "-B", "-c", prova], capture_output=True, text=True, timeout=10)
+        self.assertEqual(esito.returncode, 0, esito.stderr)
+
     def test_quattro_riquadri_uguali_e_scheda_per_un_processo_successivo(self):
         import tkinter as tk
 
