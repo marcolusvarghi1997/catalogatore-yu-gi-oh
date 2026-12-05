@@ -7,7 +7,7 @@ import sys
 
 
 @contextmanager
-def processi_legati_al_bot():
+def processi_legati_al_bot(*, includi_processo_corrente=False):
     if os.name != "nt":
         yield lambda processo: None
         return
@@ -34,25 +34,33 @@ def processi_legati_al_bot():
     kernel.SetInformationJobObject.restype = BOOL
     kernel.AssignProcessToJobObject.argtypes = (HANDLE, HANDLE)
     kernel.AssignProcessToJobObject.restype = BOOL
+    kernel.GetCurrentProcess.restype = HANDLE
     kernel.CloseHandle.argtypes = (HANDLE,)
     kernel.CloseHandle.restype = BOOL
 
     gruppo = kernel.CreateJobObjectW(None, None)
     if not gruppo:
         raise WinError(get_last_error())
+    chiudi_all_uscita_del_processo = False
     try:
         limiti = LimitiEstesi()
         limiti.base.flag = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         if not kernel.SetInformationJobObject(gruppo, 9, byref(limiti), sizeof(limiti)):
             raise WinError(get_last_error())
 
-        def collega(processo):
-            if not kernel.AssignProcessToJobObject(gruppo, int(processo._handle)):
+        def assegna(handle):
+            if not kernel.AssignProcessToJobObject(gruppo, handle):
                 raise WinError(get_last_error())
 
-        yield collega
+        if includi_processo_corrente:
+            assegna(kernel.GetCurrentProcess())
+            chiudi_all_uscita_del_processo = True
+
+        yield lambda processo: assegna(int(processo._handle))
     finally:
-        kernel.CloseHandle(gruppo)
+        # Windows chiude l'handle quando esce il bot. Chiuderlo qui terminerebbe anche il chiamante.
+        if not chiudi_all_uscita_del_processo:
+            kernel.CloseHandle(gruppo)
 
 
 def esegui_in_terminale(titolo, funzione, args=(), kwargs=None):
