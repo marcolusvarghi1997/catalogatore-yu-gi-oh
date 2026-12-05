@@ -66,7 +66,7 @@ INTERVALLO_NUOVE_CARTE = 60
 DURATA_AGGIORNAMENTI_TELEGRAM = 24 * 60 * 60
 LIMITE_CANCELLAZIONE_TELEGRAM = 48 * 60 * 60
 PARAMETRI_COMANDI = {
-    "startscan": "Indica il codice della scatola e il totale.",
+    "startscan": "Indica il codice della scatola e quante carte vuoi scansionare.",
     "fotocarta": "Rispondi con l’ID scansione, per esempio 000123 o 123.",
     "archiviapendente": "Rispondi con l’ID scansione mostrato da /pendente.",
     "azzeraconferma": "Rispondi con il codice ricevuto da /azzerascatola o /azzeracatalogo.",
@@ -480,6 +480,17 @@ def inoltra_foto(token, chat_id):
         return
 
 
+def progresso_scansione(stato):
+    carte = stato.get("carte", 0)
+    richieste = stato.get("totale_sessione")
+    if richieste is not None:
+        iniziali = stato.get("carte_iniziali")
+        progresso = f"Carte scaricate nella sessione · {max(0, carte - (iniziali or 0))}/{richieste}"
+        return f"{progresso}\nConteggio scatola · {carte}" if iniziali is not None else progresso
+    totale = stato.get("totale_previsto")
+    return f"Carte scaricate · {carte}/{totale}" if totale else f"Carte scaricate · {carte}"
+
+
 def formatta_stato(stato, riepilogo=False, componenti=""):
     titolo = "Riepilogo sessione" if riepilogo else "Stato scansione"
     fase = stato.get("fase")
@@ -505,8 +516,7 @@ def formatta_stato(stato, riepilogo=False, componenti=""):
     secondi = max(0, int(stato.get("secondi", 0)))
     etichetta = "Ultima fase" if riepilogo else "Fase"
     contesto = f"Scatola · {stato.get('scatola', '—')}\n{etichetta} · {fase}"
-    progresso = f"{carte}/{totale}" if totale else str(carte)
-    righe = [f"Carte scaricate · {progresso}", f"Tempo trascorso · {timedelta(seconds=secondi)}"]
+    righe = [progresso_scansione(stato), f"Tempo trascorso · {timedelta(seconds=secondi)}"]
     if riepilogo and stato.get("scatola"):
         in_coda = len(lavori_ocr(PENDENTE))
     else:
@@ -633,7 +643,7 @@ def parametri_avvio(testo, scatola):
     campi = testo.split()
     if scatola is None:
         if len(campi) != 2:
-            raise ValueError("Indica il codice della scatola seguito dal totale delle carte o da auto.")
+            raise ValueError("Indica il codice della scatola seguito dal numero di carte da scansionare o da auto.")
         scatola = valida_scatola(campi.pop(0))
     if len(campi) == 1:
         valore = campi[0].lower()
@@ -641,7 +651,7 @@ def parametri_avvio(testo, scatola):
             return scatola, None
         if valore.isdecimal() and (totale := int(valore)) > 0:
             return scatola, totale
-    raise ValueError("Indica il totale con un numero intero positivo oppure scrivi auto.")
+    raise ValueError("Indica quante carte vuoi scansionare con un numero intero positivo oppure scrivi auto.")
 
 
 def id_foto_risposta(ricevuto, token):
@@ -1105,7 +1115,8 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
             scaricate = 0
             media = 20
             with suppress(OSError, ValueError):
-                scaricate = leggi_json(FILE_STATO).get("carte", 0)
+                stato = leggi_json(FILE_STATO)
+                scaricate = max(0, stato.get("carte", 0) - stato.get("carte_iniziali", 0))
             with suppress(OSError):
                 carte_misurate, secondi_misurati = tempi_scansione()
                 if carte_misurate:
@@ -1119,7 +1130,8 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
                 stima = (f"Tempo previsto · {ore}:{minuti:02d}:{secondi:02d} "
                          f"({restanti} da scansionare × {round(media, 1):g} s)\n"
                          f"Fine prevista · {fine:%d/%m/%Y %H:%M:%S}")
-        invio.send(messaggio("Scansione avviata", f"Scatola · {scatola}", stima))
+        obiettivo = f"Carte previste per la sessione · {totale}" if totale is not None else ""
+        invio.send(messaggio("Scansione avviata", f"Scatola · {scatola}", obiettivo, stima))
 
     def recupero(riuscito):
         if riuscito:
@@ -1136,7 +1148,7 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
             precedente = leggi_json(FILE_STATO).get("sessione")
             avvia_scansione(scatola, totale=totale, arresto_richiesto=arresto.is_set,
                             pronto=pronto, avviso_recupero=recupero, seleziona_crop=ritaglio,
-                            conserva_calibrazione=conserva, revisione_telegram=True)
+                            conserva_calibrazione=conserva, revisione_telegram=True, totale_sessione=True)
         except Exception as eccezione:
             errore = str(eccezione)
             registra_problema("Sessione avviata da Telegram terminata con errore", eccezione)
@@ -1153,8 +1165,7 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
         fine = datetime.fromisoformat(stato["aggiornato"]) if stato.get("aggiornato") else datetime.now().astimezone()
         riepilogo = [f"Scatola · {scatola}", f"Fine · {fine:%d/%m/%Y %H:%M:%S}"]
         if "carte" in stato:
-            progresso = f"{stato['carte']}/{totale}" if totale else str(stato["carte"])
-            riepilogo.append(f"Carte scaricate · {progresso}")
+            riepilogo.append(progresso_scansione(stato))
         if stato.get("coda_ocr"):
             riepilogo.append(f"Carte in coda OCR alla fine · {stato['coda_ocr']}")
         testo = messaggio(titolo, "\n".join(riepilogo), stato.get("ultimo_errore") or errore or causa)
@@ -1634,13 +1645,13 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
         nonlocal richiesta_parametri
         if comando == "startscan":
             if scatola is None:
-                istruzioni = "Rispondi con il codice scatola e il totale della scatola."
+                istruzioni = "Rispondi con il codice scatola e quante carte vuoi scansionare."
                 esempio = "Esempi · SCT02 120 oppure BOX7A auto"
             else:
-                istruzioni = f"Scatola · {scatola}\nRispondi con il totale della scatola."
+                istruzioni = f"Scatola · {scatola}\nRispondi con quante carte vuoi scansionare."
                 esempio = "Esempi · 120 oppure auto"
             testo = messaggio("Parametri scansione", errore, istruzioni,
-                              "Il contatore riparte dalle carte già elaborate. Usa auto per continuare fino a esaurimento.",
+                              "Il numero vale per questa sessione. Usa auto per continuare fino a esaurimento.",
                               esempio)
         else:
             testo = messaggio(f"Parametri /{comando}", errore, PARAMETRI_COMANDI[comando])
@@ -1650,7 +1661,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
     def chiedi_carta_calibrazione(scatola, totale, messaggi):
         nonlocal richiesta_parametri
         conteggio = totale if totale is not None else "automatico"
-        testo = messaggio("Prima carta per calibrare il ritaglio", f"Scatola · {scatola}\nCarte previste · {conteggio}",
+        testo = messaggio("Prima carta per calibrare il ritaglio",
+                          f"Scatola · {scatola}\nCarte previste per la sessione · {conteggio}",
                           "Vuoi catalogare anche la prima carta? Con No viene usata solo per calibrare.")
         menu = {"inline_keyboard": [[{"text": "Sì", "callback_data": "calibrazione:si"},
                                      {"text": "No", "callback_data": "calibrazione:no"}]]}

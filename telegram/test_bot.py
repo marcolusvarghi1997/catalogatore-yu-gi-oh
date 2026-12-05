@@ -767,16 +767,22 @@ class TestBot(TestCase):
         ora = datetime(2026, 12, 5, 23, 50).timestamp()
         casi = ((120, 0, (0, 0), "0:40:00", "20", "00:30:00"),
                 (120, 20, (10, 255), "0:42:30", "25.5", "00:32:30"),
+                (200, 1, (0, 0), "1:06:20", "20", "00:56:20"),
                 (None, 20, (10, 255), None, None, None))
         for totale, scaricate, storico, stima, media, fine in casi:
             with self.subTest(totale=totale, scaricate=scaricate, storico=storico):
                 invio = MagicMock()
 
                 def simula(scatola, **opzioni):
-                    bot.scrivi_json(bot.FILE_STATO, {"sessione": "nuova", "scatola": scatola, "carte": scaricate})
+                    self.assertTrue(opzioni["totale_sessione"])
+                    stato = {"sessione": f"prova-{totale}-{scaricate}", "scatola": scatola,
+                             "carte_iniziali": 77, "carte": 77 + scaricate}
+                    if totale is not None:
+                        stato.update(totale_sessione=totale, totale_previsto=77 + totale)
+                    bot.scrivi_json(bot.FILE_STATO, stato)
                     opzioni["pronto"]()
 
-                with patch.object(bot, "accoda_fine_scansione"), \
+                with patch.object(bot, "accoda_fine_scansione") as messaggio_fine, \
                         patch.object(bot, "time", return_value=ora), \
                         patch.object(bot, "tempi_scansione", return_value=storico) as tempi, \
                         patch("ciclo_scansione.avvia_scansione", side_effect=simula):
@@ -790,8 +796,12 @@ class TestBot(TestCase):
                     self.assertNotIn("Fine prevista", messaggio)
                     tempi.assert_not_called()
                 else:
+                    self.assertIn(f"Carte previste per la sessione · {totale}", messaggio)
                     self.assertIn(f"Tempo previsto · {stima} ({totale - scaricate} da scansionare × {media} s)", messaggio)
                     self.assertIn(f"Fine prevista · 06/12/2026 {fine}", messaggio)
+                    riepilogo = messaggio_fine.call_args.args[0]
+                    self.assertIn(f"Carte scaricate nella sessione · {scaricate}/{totale}", riepilogo)
+                    self.assertIn(f"Conteggio scatola · {77 + scaricate}", riepilogo)
 
     def test_manutenzione_invia_il_ciclo_del_componente_scelto(self):
         controllo = bot.ControlloScansione()
@@ -1188,7 +1198,7 @@ class TestBot(TestCase):
         for risposta in risposte[:3]:
             self.assertEqual(risposta["reply_markup"], {"force_reply": True})
         self.assertIn("Scatola · BOX7A", risposte[3]["text"])
-        self.assertIn("Carte previste · automatico", risposte[3]["text"])
+        self.assertIn("Carte previste per la sessione · automatico", risposte[3]["text"])
         self.assertIn("Prima carta", risposte[3]["text"])
         avvia.assert_called_once_with("BOX7A", None, ("token-finto", 123, True), eseguito=ANY)
 

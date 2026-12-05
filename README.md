@@ -69,9 +69,9 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 
 | Comando | Operazione |
 | --- | --- |
-| `/startscan` | Riprende il conteggio della scatola. Rispondi per esempio `BOX7A 120` per arrivare a 120 carte complessive o `BOX7A auto` per continuare fino a esaurimento. Puoi anche scrivere `/startscan BOX7A 120`. Con un totale numerico, il messaggio di avvio mostra la durata stimata per le carte restanti e l’orario locale di fine previsto. La stima parte da 20 secondi a carta e usa la media cumulativa delle carte scaricate appena sono disponibili misurazioni. |
+| `/startscan` | Rispondi per esempio `BOX7A 120` per scansionare 120 nuove carte in questa sessione o `BOX7A auto` per continuare fino a esaurimento. Puoi anche scrivere `/startscan BOX7A 120`. La prima carta rientra nelle 120 se scegli di catalogarla durante la calibrazione. Il conteggio della scatola continua a includere le carte precedenti. Con un numero, il bot stima durata e orario di fine usando le carte rimanenti della sessione e il tempo medio misurato, inizialmente 20 secondi a carta. |
 | `/azzerascatola BOX7A` | Dopo `/azzeraconferma CODICE`, cancella la scatola dal CSV e dalla scheda Carte in Google Sheets. Elimina le sue foto archiviate, i relativi invii in coda e le sospensioni archiviate. Il contatore riparte da zero. |
-| `/azzeracontatore BOX7A` | Azzera il conteggio della scatola. Alla ripresa, `BOX7A 120` richiede 120 nuove carte dopo l’azzeramento. Le righe e le foto precedenti restano archiviate e gli ID continuano dal progressivo globale. |
+| `/azzeracontatore BOX7A` | Azzera il conteggio della scatola. Le righe e le foto precedenti restano archiviate e gli ID continuano dal progressivo globale. |
 | `/stopscan` | Ferma la scansione a fine carta. Il bot avvisa anche quando raggiunge il totale o scade l’attesa. |
 | `/status` | Mostra avanzamento, ESP32, livello IR, comandi ai motori e al servo, fotocamera Android, display e stato dei servizi. A riposo verifica la seriale e acquisisce una foto. |
 | `/riepilogo`, `/ultima`, `/errori` | Mostrano l’esito, i dati dell’ultima carta e gli errori recenti. `/ultima` include nome, codice set, codice univoco della carta, ID scansione e scatola. |

@@ -1,7 +1,7 @@
 """Categorie del menu Telegram e tastiere per navigazione e comandi."""
 
 COMANDI = {
-    "startscan": "Imposta scatola e totale per avviare la scansione",
+    "startscan": "Avvia una sessione indicando scatola e numero di nuove carte",
     "stopscan": "Ferma la scansione a fine carta",
     "status": "Stato dei componenti e progresso della scansione",
     "foto": "Scatta e invia una foto dal telefono Android USB",

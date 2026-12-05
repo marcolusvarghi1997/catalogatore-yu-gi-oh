@@ -163,6 +163,38 @@ class ArrestoScansioneTest(unittest.TestCase):
             self.assertEqual(ciclo.esegui("COM1", ciclo.Sessione("SCT01", 100), **opzioni), 0)
             camera.assert_not_called()
 
+    def test_il_totale_della_sessione_conta_solo_le_nuove_carte(self):
+        for richieste, conserva in ((2, False), (2, True), (1, True)):
+            with self.subTest(richieste=richieste, conserva=conserva):
+                sessione = ciclo.Sessione("BOX01", richieste, totale_sessione=True)
+                pronto = Mock()
+                da_scansionare = richieste - int(conserva)
+
+                def calibra(*_args, **_kwargs):
+                    if conserva:
+                        sessione.aggiorna(carte=sessione.dati["carte"] + 1)
+                    return (.1, .2, .8, .9)
+
+                with patch.object(ciclo, "CatalogoLocale") as locale, \
+                        patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
+                        patch.object(ciclo, "fotografa"), patch.object(ciclo, "arresta"), \
+                        patch.object(ciclo, "CollegamentoWindows") as collegamento, patch.object(ciclo, "pubblica_stato"), \
+                        patch.object(ciclo.Sessione, "lcd"), patch.object(ciclo, "calibra_crop", side_effect=calibra), \
+                        patch.object(ciclo, "scansione", side_effect=[True] * da_scansionare) as scansione:
+                    locale.return_value.stato_scatola.return_value = (77, 200)
+                    collegamento.return_value.stato.return_value = ("IDLE", 1)
+                    collegamento.return_value.versione = ciclo.protocollo.VERSIONE_PROTOCOLLO
+                    self.assertEqual(ciclo.esegui("COM1", sessione, catalogo=[], ir_active=0, once=False,
+                                                 locale=True, segnala=Mock(), arresto_richiesto=lambda: False,
+                                                 pronto=pronto, seleziona_crop=Mock(), conserva_calibrazione=conserva), 0)
+
+                self.assertEqual(sessione.dati["carte_iniziali"], 77)
+                self.assertEqual(sessione.dati["carte"], 77 + richieste)
+                self.assertEqual(sessione.dati["totale_previsto"], 77 + richieste)
+                self.assertEqual(sessione.dati["motivo_fine"], "totale_raggiunto")
+                self.assertEqual(scansione.call_count, da_scansionare)
+                self.assertEqual(pronto.call_count, int(da_scansionare > 0))
+
     def test_once_si_ferma_dopo_la_prima_carta_o_segnala_attesa_scaduta(self):
         for acquisita, esito in ((True, 0), (False, 1)):
             with self.subTest(acquisita=acquisita), \

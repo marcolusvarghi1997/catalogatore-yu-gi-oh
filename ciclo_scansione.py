@@ -33,7 +33,8 @@ def valida_parametri(totale):
 def avvia_scansione(scatola, *, port=None, catalogo=None,
                     ir_active=protocollo.IR_ATTIVO, once=False, totale=None, locale=False, segnala=print,
                     arresto_richiesto=lambda: False, pronto=None, all_avvio=None,
-                    avviso_recupero=None, seleziona_crop, conserva_calibrazione=False, revisione_telegram=False):
+                    avviso_recupero=None, seleziona_crop, conserva_calibrazione=False, revisione_telegram=False,
+                    totale_sessione=False):
     """Esegue una sessione in modo sincrono e passa i messaggi a segnala.
 
     La scatola può essere un codice o una funzione che lo restituisce.
@@ -41,6 +42,7 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
     Controlla arresto_richiesto prima di iniziare ogni carta.
     Chiama all_avvio con il blocco acquisito, prima dei controlli sulla sessione.
     Calibra il ritaglio con la prima carta e chiama pronto prima delle scansioni successive.
+    Con totale_sessione, il totale indica le nuove carte da scaricare in questa sessione.
     Gli errori della sessione vengono propagati al chiamante.
     """
     sessione = None
@@ -58,7 +60,7 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
             if PENDENTE.exists():
                 raise OSError("C’è una carta da verificare. Usa --pendente e segui il README.")
             codice = valida_scatola(scatola() if callable(scatola) else scatola)
-            sessione = Sessione(codice, totale, revisione_telegram=revisione_telegram)
+            sessione = Sessione(codice, totale, revisione_telegram=revisione_telegram, totale_sessione=totale_sessione)
             sessione.aggiorna(fase="avvio", ir_active=ir_active)
             with suppress(OSError):
                 registra_evento("avvio scansione", f"{codice} · sessione {sessione.dati['sessione']}")
@@ -86,7 +88,7 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
 
 
 class Sessione:
-    def __init__(self, scatola, totale, *, revisione_telegram=False):
+    def __init__(self, scatola, totale, *, revisione_telegram=False, totale_sessione=False):
         self.inizio = monotonic()
         self.aggiornamento = 0
         self.stato_occupato = False
@@ -94,7 +96,10 @@ class Sessione:
         self.secondi_misurati = 0.0
         self.progressivo = 0
         self.revisione_telegram = revisione_telegram
-        self.dati = {"sessione": uuid4().hex, "scatola": scatola, "totale_previsto": totale, "carte": 0, "fase": "avvio"}
+        self.dati = {"sessione": uuid4().hex, "scatola": scatola,
+                    "totale_previsto": None if totale_sessione else totale, "carte": 0, "fase": "avvio"}
+        if totale_sessione and totale is not None:
+            self.dati["totale_sessione"] = totale
 
     def prossimo_id(self):
         if self.progressivo >= LIMITE_SCANSIONI:
@@ -409,9 +414,10 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
     iniziali, sessione.progressivo = catalogo_locale.stato_scatola(scatola, pendenti=pendenti)
     ultimo_zip = max((int(l.stem) for l in lavori if l.stem.isdigit() and len(l.stem) == 6), default=0)
     sessione.progressivo = max(sessione.progressivo, ultimo_zip)
-    sessione.aggiorna(carte=iniziali, carte_iniziali=iniziali, ocr="processo indipendente")
+    richieste = sessione.dati.get("totale_sessione")
+    totale = iniziali + richieste if richieste is not None else sessione.dati["totale_previsto"]
+    sessione.aggiorna(carte=iniziali, carte_iniziali=iniziali, totale_previsto=totale, ocr="processo indipendente")
     sessione.lcd()
-    totale = sessione.dati["totale_previsto"]
     if totale is not None and iniziali >= totale:
         sessione.aggiorna(motivo_fine="totale_raggiunto")
         return 0
