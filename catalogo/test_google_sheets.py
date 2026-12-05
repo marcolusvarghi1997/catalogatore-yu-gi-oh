@@ -14,18 +14,23 @@ class TestScritturaGoogle(TestCase):
     def test_evidenzia_revisioni_e_capovolte_riusando_le_regole_restituite_da_google(self):
         sessione = Mock()
         google = CatalogoGoogle(sessione, "foglio-fittizio")
-        dimensioni = {"rowCount": 1001}
+        dimensioni = {"rowCount": 1001, "frozenColumnCount": 3}
         scheda = {"properties": {"sheetId": 7, "gridProperties": dimensioni}}
         sessione.get.return_value.json.return_value = {"properties": {"locale": "it_IT"}, "sheets": [scheda]}
         google.evidenzia_revisioni()
 
         richieste = sessione.post.call_args.kwargs["json"]["requests"]
-        regola = richieste[0]["addConditionalFormatRule"]["rule"]
+        manuale = richieste[0]["addConditionalFormatRule"]["rule"]
+        self.assertEqual(manuale["ranges"], [{"sheetId": 7, "startRowIndex": 2,
+                                              "startColumnIndex": 6, "endColumnIndex": 8}])
+        self.assertEqual(manuale["booleanRule"]["condition"]["values"],
+                         [{"userEnteredValue": '=AND(ISNUMBER(G3);I3="")'}])
+        self.assertEqual([r["addConditionalFormatRule"]["index"] for r in richieste], [0, 1, 1, 1, 1])
+        regola = richieste[1]["addConditionalFormatRule"]["rule"]
         self.assertEqual(regola["ranges"], [{"sheetId": 7, "startRowIndex": 2, "endColumnIndex": len(COLONNE)}])
         self.assertEqual(regola["booleanRule"]["condition"]["values"], [{"userEnteredValue": '=$K3="DA RIGUARDARE"'}])
         colore = regola["booleanRule"]["format"]["backgroundColorStyle"]["rgbColor"]
         self.assertGreater(colore["green"], colore["blue"])
-        self.assertIn("DA RIGUARDARE", richieste[1]["updateCells"]["rows"][0]["values"][0]["userEnteredValue"]["formulaValue"])
 
         capovolta = richieste[2]["addConditionalFormatRule"]["rule"]
         self.assertEqual(capovolta["ranges"], regola["ranges"])
@@ -48,16 +53,20 @@ class TestScritturaGoogle(TestCase):
             self.assertEqual(sfondo, {"red": 1, "green": .945, "blue": .89})
         self.assertIn('NOT(REGEXMATCH($J3;"[?&]language=([2-9]|10|11)(&|$)"))',
                       cm["booleanRule"]["condition"]["values"][0]["userEnteredValue"])
-        scheda["conditionalFormats"] = [regola, capovolta, tcg, cm]
+        scheda["conditionalFormats"] = [manuale, cm, tcg, capovolta, regola]
         for regola in scheda["conditionalFormats"]:
             regola["ranges"] = [{"startColumnIndex": 0} | regola["ranges"][0] | {"endRowIndex": 1001}]
         google.evidenzia_revisioni()
         sessione.post.assert_called_once()
 
-        dimensioni["rowCount"] = 1101
+        dimensioni.update(rowCount=1101, frozenColumnCount=1)
         google.evidenzia_revisioni()
         aggiornamenti = sessione.post.call_args.kwargs["json"]["requests"]
-        self.assertEqual([r["updateConditionalFormatRule"]["index"] for r in aggiornamenti], [0, 1, 2, 3])
+        self.assertEqual(aggiornamenti[0]["updateSheetProperties"], {
+            "properties": {"sheetId": 7, "gridProperties": {"frozenColumnCount": 3}},
+            "fields": "gridProperties.frozenColumnCount",
+        })
+        self.assertEqual([r["updateConditionalFormatRule"]["index"] for r in aggiornamenti[1:]], [0, 4, 3, 2, 1])
 
     def test_scheda_vuota_disponibile_per_inizializzazione(self):
         sessione = Mock()
@@ -136,14 +145,14 @@ class TestScritturaGoogle(TestCase):
         larghezza = richieste[0]["updateDimensionProperties"]
         self.assertEqual((larghezza["range"]["startIndex"], larghezza["properties"]["pixelSize"]), (2, 170))
 
-    def test_conteggio_riconosciute_viene_dalla_formula_d1_del_foglio(self):
+    def test_conteggio_riconosciute_viene_dalla_formula_e1_del_foglio(self):
         sessione = Mock()
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
         with patch.object(catalogo, "_valori", side_effect=[[[42]], [["#REF!"]]]) as leggi:
             self.assertEqual(catalogo.totale_riconosciute(), 42)
             with self.assertRaises(RuntimeError):
                 catalogo.totale_riconosciute()
-        self.assertEqual(leggi.call_args_list, [call("'Carte'!D1"), call("'Carte'!D1")])
+        self.assertEqual(leggi.call_args_list, [call("'Carte'!E1"), call("'Carte'!E1")])
 
     def test_reset_scrive_solo_valori_e_preserva_formati_e_altezze(self):
         sessione = Mock()
@@ -205,8 +214,8 @@ class TestScritturaGoogle(TestCase):
         self.assertEqual(font["cell"]["userEnteredFormat"]["textFormat"], {"fontFamily": "Arial", "fontSize": 10})
         self.assertEqual([c["userEnteredValue"]["stringValue"] for c in intestazioni["values"]], list(COLONNE))
         self.assertEqual(statistiche["values"][1]["userEnteredValue"], {"formulaValue": "=COUNTA(A3:A)"})
-        self.assertEqual(statistiche["values"][4:], [
-            {}, {"userEnteredValue": {"stringValue": "Valutazione collezione"}},
+        self.assertEqual(statistiche["values"][5:], [
+            {"userEnteredValue": {"stringValue": "Valutazione collezione"}},
             {"userEnteredValue": {"formulaValue": "=SUM(G3:G)"}},
             {"userEnteredValue": {"formulaValue": "=SUM(H3:H)"}},
         ])
@@ -237,12 +246,12 @@ class TestScritturaGoogle(TestCase):
             (3, 6): {}, (3, 8): {},
         })
 
-    def test_ripara_statistiche_con_errore_senza_spostare_righe_o_colonne(self):
+    def test_sposta_il_conteggio_delle_carte_senza_spostare_righe_o_colonne(self):
         sessione = Mock()
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
         catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
         statistiche = list(STATISTICHE)
-        for colonna, valore in {1: 1, 3: "#ERROR!", 6: 0, 7: 0}.items():
+        for colonna, valore in {1: 1, 2: "Carte riconosciute", 3: 1, 4: "", 6: 0, 7: 0}.items():
             statistiche[colonna] = valore
         sessione.get.return_value.json.return_value = {"values": [statistiche, list(COLONNE), [1, "Kuriboh"]]}
 
@@ -251,7 +260,9 @@ class TestScritturaGoogle(TestCase):
         self.assertTrue(catalogo.migra(intestazioni))
         richieste = sessione.post.call_args.kwargs["json"]["requests"]
         self.assertFalse(any("moveDimension" in r or "insertDimension" in r for r in richieste))
-        formula = richieste[0]["updateCells"]["rows"][0]["values"][3]["userEnteredValue"]["formulaValue"]
+        celle = richieste[0]["updateCells"]["rows"][0]["values"]
+        self.assertEqual(celle[2:4], [{}, {"userEnteredValue": {"stringValue": "Carte riconosciute"}}])
+        formula = celle[4]["userEnteredValue"]["formulaValue"]
         self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*(K3:K<>"DA RIGUARDARE"))')
 
     def test_completamento_scrive_solo_i_campi_scelti_e_conserva_gli_zeri(self):

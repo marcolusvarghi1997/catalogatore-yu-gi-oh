@@ -277,6 +277,24 @@ class TestSincronizzazione(TestCase):
         self.google.completa.assert_not_called()
         self.assertEqual(self.locale.leggi()[1][id_], self.riga)
 
+    def test_completamento_manuale_arricchisce_la_stampa_senza_inventare_la_rarita(self):
+        id_ = self.id_scansione
+        riga = riga_catalogo([id_, "Drago Bianco", "", "89631139"])
+        riga[COLONNE.index("ATK")] = "3100"
+        riga[COLONNE.index("Nome OCR")] = "DRAGO BIANCO"
+        self.locale.scrivi({id_: riga})
+        self.google.leggi.return_value = COLONNE, {id_: riga}
+        self.catalogo.completa(id_, lambda _: {"Codice set": "LOB-EN001"})
+
+        salvata = dict(zip(COLONNE, self.locale.leggi()[1][id_]))
+        self.assertEqual(salvata["Set"], "Set Uno")
+        self.assertEqual(salvata["Rarità possibili"], "Rare, Ultra Rare")
+        self.assertEqual(salvata["Rarità"], "")
+        self.assertEqual(salvata["ATK"], "3100")
+        self.assertEqual(salvata["Nome OCR"], "DRAGO BIANCO")
+        self.assertEqual(salvata[ESITO], MANUALE)
+        self.assertEqual(self.google.completa.call_args.args[1][COLONNE.index("Set") + 1], "Set Uno")
+
     def test_completamento_telegram_pubblica_anche_una_riga_solo_locale(self):
         online = {}
         self.google.leggi.return_value = COLONNE, online

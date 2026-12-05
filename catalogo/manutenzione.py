@@ -21,7 +21,7 @@ from archivio.stato import (
 from .cardmarket import quotazioni_euro
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, leggi_azzeramento
-from .schema import CELLE_VALORE, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, testo_cella
+from .schema import CELLE_VALORE, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, NUMERO, testo_cella
 from .sincronizzazione import CatalogoSincronizzato, I_EDITABILI, I_FONTE, MANUALE
 from .stampe_prezzi import CATALOGO_EN, CATALOGO_IT, Stampa, StampaInglese, equivalenti_inglesi, leggi_carte
 from .tcgplayer import TCGPlayer
@@ -177,6 +177,19 @@ def _prezzi_diversi(riga, valori):
                for nuovo, attuale in zip(valori, riga[CELLE_VALORE]))
 
 
+def _prezzi_da_scrivere(riga, proposta):
+    valori = list(proposta)
+    attuali = riga[CELLE_VALORE]
+    for fonte in range(2):
+        link = fonte + 2
+        if NUMERO.fullmatch(attuali[fonte]) and not attuali[link]:
+            valori[fonte] = None
+        # I link automatici restano abbinati al prezzo della stessa ricerca.
+        if valori[fonte] is None:
+            valori[link] = None
+    return tuple(valori)
+
+
 def _chiave_stampa(riga):
     codice = riga[I_CODICE].strip().upper()
     lingua = riga[I_LINGUA].strip().upper() or lingua_stampa(codice)
@@ -248,6 +261,7 @@ def aggiorna_valori(preventivi=None):
         if cm_attuale and (prezzo[1] is None or (solo_listino and re.search(filtro, link_attuale))):
             # Un prezzo da offerte filtrate conserva il suo link e prevale sul listino base.
             prezzo = (prezzo[0], None, prezzo[2], None)
+        prezzo = _prezzi_da_scrivere(riga, prezzo)
         if _prezzi_diversi(riga, prezzo):
             proposte[identificativo] = (_edizione(riga), prezzo)
     if not proposte:
@@ -278,9 +292,10 @@ def _pubblica_valori(locale, google, proposte):
     for numero, (identificativo, riga) in enumerate(online.items(), 2):
         proposta = proposte.get(identificativo)
         if proposta and proposta[0] == _edizione(riga):
-            confermate[identificativo] = proposta
-            if _prezzi_diversi(riga, proposta[1]):
-                aggiornamenti[numero] = proposta[1]
+            prezzo = _prezzi_da_scrivere(riga, proposta[1])
+            confermate[identificativo] = (proposta[0], prezzo)
+            if _prezzi_diversi(riga, prezzo):
+                aggiornamenti[numero] = prezzo
     if aggiornamenti:
         google.scrivi_valori(aggiornamenti)
         _, conferma = google.leggi()

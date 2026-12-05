@@ -4,7 +4,7 @@ from itertools import chain
 
 from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti, chiave, lingua_stampa
 
-from .schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_VALORE, campi_mancanti, riga_da_dati
+from .schema import CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_VALORE, campi_mancanti, riga_da_dati, testo_cella
 
 
 MANUALE = "Modifica manuale"
@@ -18,6 +18,22 @@ CAMPI_DERIVATI = tuple(campo for campo in COLONNE if campo not in (
 
 def carica_catalogo():
     return Riconoscitore(cataloghi_predefiniti())
+
+
+def dati_stampa_mancanti(catalogo, riga):
+    codice, univoco = riga["Codice set"], riga[CODICE_CARTA]
+    if len(univoco) != 8 or not univoco.isascii() or not univoco.isdecimal():
+        return {}
+    identita = int(univoco)
+    identita_del_nome = catalogo.nomi.get(chiave(riga["Nome carta"]))
+    if identita_del_nome and identita not in identita_del_nome:
+        return {}
+    stampe = [stampa for id_, stampa in catalogo.stampe.get(chiave(codice), ()) if id_ == identita]
+    if not stampe:
+        return {}
+    dati = catalogo.dati_catalogo(identita, stampe)
+    return {campo: testo_cella(valore, campo) for campo, valore in dati.items()
+            if campo in (*CAMPI_DERIVATI, "Rarità") and not riga[campo] and valore not in ("", None)}
 
 
 def opzioni_completamento(catalogo, riga, identita_foto=(), *, scelta=None):

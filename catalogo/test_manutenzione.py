@@ -323,6 +323,25 @@ class ManutenzioneTest(unittest.TestCase):
                 self.assertEqual(locale.leggi()[1][identificativo][CELLE_VALORE], list(celle_attese))
                 self.assertEqual(online[identificativo][CELLE_VALORE], list(celle_attese))
 
+    def test_pubblicazione_rispetta_un_prezzo_manuale_anche_se_trova_un_preventivo(self):
+        dati = Path(self.enterContext(TemporaryDirectory()))
+        locale = CatalogoLocale(dati / "catalogo_locale.csv")
+        _, riga = locale.registra({"ID scansione": "1", "Codice set": "DUNE-EN058",
+                                   "Prezzo TCGplayer (€)": "2.50"})
+        id_ = riga[0]
+        google = Mock()
+        google.leggi.side_effect = locale.leggi
+        edizione = manutenzione._edizione(riga)
+        link = "https://example.test/prezzo"
+        proposta = ("", None, "", link)
+        self.assertEqual(manutenzione._pubblica_valori(locale, google, {id_: (edizione, proposta)}), 0)
+        google.scrivi_valori.assert_not_called()
+
+        proposta = ("1.25", "0.60", link, link)
+        self.assertEqual(manutenzione._pubblica_valori(locale, google, {id_: (edizione, proposta)}), 1)
+        google.scrivi_valori.assert_called_once_with({2: (None, "0.60", None, link)})
+        self.assertEqual(locale.leggi()[1][id_][CELLE_VALORE], ["2.5", "0.6", "", link])
+
     def test_migra_e_aggiorna_cardmarket_anche_con_bce_irraggiungibile(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         locale = CatalogoLocale(dati / "catalogo_locale.csv")

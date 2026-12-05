@@ -128,7 +128,7 @@ La diretta e i JPEG di `/snapshot` sono ruotati di 180° per compensare il monta
 
 ## Catalogo e acquisizione
 
-Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la scheda Carte. La prima riga mostra scansioni, carte riconosciute e **Valutazione collezione**, con i totali in euro sopra le rispettive colonne dei prezzi. Le formule comprendono anche le scansioni aggiunte dal bot. Il foglio usa Arial 10. **Nome carta**, **Codice set**, **Codice univoco carta** e **Rarità** si adattano alle correzioni manuali alla sincronizzazione, anche quando una carta **Da riguardare** è stata compilata solo in parte. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
+Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la scheda Carte. La prima riga mostra le scansioni, **Carte riconosciute** in D1:E1 e **Valutazione collezione**, con i totali in euro sopra le rispettive colonne dei prezzi. Le formule comprendono anche le scansioni aggiunte dal bot. Le colonne A, B e C restano visibili durante lo scorrimento. Il foglio usa Arial 10. **Nome carta**, **Codice set**, **Codice univoco carta** e **Rarità** si adattano alle correzioni manuali alla sincronizzazione, anche quando una carta **Da riguardare** è stata compilata solo in parte. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
 
 **Esito riconoscimento** indica se una carta è **Riconosciuta**, **Da completare**, **Carta capovolta**, **Modifica manuale** o **DA RIGUARDARE**. L’allineamento compila gli esiti mancanti anche per le righe esistenti.
 
@@ -152,13 +152,15 @@ set: LOB-EN005
 id: 46986414
 ```
 
-`id` è il codice a otto cifre stampato sulla carta. Il bot aggiunge i valori ai campi mancanti. Una volta completata la scheda, il bot cancella i messaggi legati a quella scansione in chat, entro i limiti di Telegram. Se la riga è disponibile solo nel CSV, la sincronizzazione la pubblica su Google Sheets.
+`id` è il codice a otto cifre stampato sulla carta. Il bot aggiunge i valori ai campi mancanti. Quando codice set e identificativo corrispondono nel database, completa anche set, rarità e altri dati disponibili. Se il database conosce più rarità per quel codice, le elenca in **Rarità possibili**. Una volta completata la scheda, il bot cancella i messaggi legati a quella scansione in chat, entro i limiti di Telegram. Se la riga è disponibile solo nel CSV, la sincronizzazione la pubblica su Google Sheets.
 
 In caso di interruzione, `/pendente` mostra lo stato della carta sospesa e l’eventuale JPEG di recupero in `dati/`.
 
 Se correggi il nome, il codice set o il codice univoco direttamente in Google Sheets, il bot ricalcola i campi collegati, contrassegna i dati OCR come **Modifica manuale** e riallinea il CSV. Usa **Rarità possibili** per scegliere una variante nella colonna **Rarità**. Il bot controlla il foglio ogni 20 secondi e rinnova le quotazioni ogni 12 ore. Un cambio di rarità aggiorna la ricerca per entrambe le fonti. Usa `/aggiornavalori` per un aggiornamento manuale.
 
 Le colonne sono **Prezzo TCGplayer (€)**, **Prezzo Cardmarket (€)**, **Link TCGplayer**, **Link Cardmarket**. I due listini usano il nome inglese e il set della stampa abbinata. TCGplayer usa il minimo della stampa inglese, convertito con il cambio BCE. Cardmarket prova prima le offerte nella lingua della carta, poi le offerte inglesi e infine il listino base, che pubblica il minimo senza indicare la lingua. Un prezzo già salvato con filtro ha priorità sul listino base. Il link usa il nome completo del set e riporta il filtro quando la quotazione proviene da offerte filtrate. Per le carte non inglesi, Google Sheets evidenzia in arancione chiarissimo le quotazioni inglesi o di base. I prezzi sono per singola carta e non includono la spedizione. [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) · [Cambio BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) · [Listino Cardmarket](https://www.cardmarket.com/en/YuGiOh/Data/Price-Guide)
+
+Per inserire un prezzo a mano, scrivi l’importo nella colonna del listino e lascia vuota la cella del link corrispondente. Google Sheets evidenzia l’importo in giallo tenue e il prezzatore lo conserva. Svuota la cella del prezzo per tornare alla valutazione automatica.
 
 ## Diagnostica
 

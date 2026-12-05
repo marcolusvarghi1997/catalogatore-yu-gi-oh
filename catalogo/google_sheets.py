@@ -44,10 +44,10 @@ def colonna_a1(numero):
 
 COLONNA_ESITO_A1 = colonna_a1(COLONNE.index(ESITO) + 1)
 STATISTICHE = (
-    ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "Carte riconosciute",
+    ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "", "Carte riconosciute",
     f'=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
     f'({COLONNA_ESITO_A1}3:{COLONNA_ESITO_A1}<>"{DA_RIGUARDARE}"))',
-    "", "Valutazione collezione", "=SUM(G3:G)", "=SUM(H3:H)",
+    "Valutazione collezione", "=SUM(G3:G)", "=SUM(H3:H)",
 )
 
 
@@ -105,7 +105,7 @@ class CatalogoGoogle:
         return risposta.json().get("values", [])
 
     def totale_riconosciute(self):
-        righe = self._valori(f"{SCHEDA}!D1")
+        righe = self._valori(f"{SCHEDA}!E1")
         valore = righe[0][0] if righe and righe[0] else None
         if type(valore) is not int or valore < 0:
             raise RuntimeError("Google Sheets non ha restituito il totale delle carte riconosciute.")
@@ -200,16 +200,24 @@ class CatalogoGoogle:
 
     def evidenzia_revisioni(self):
         risposta = self.sessione.get(
-            self.base, params={"ranges": SCHEDA, "fields": "properties(locale),sheets(properties(sheetId,gridProperties(rowCount)),conditionalFormats)"},
+            self.base, params={"ranges": SCHEDA, "fields": (
+                "properties(locale),sheets(properties(sheetId,gridProperties(rowCount,frozenColumnCount)),conditionalFormats)"
+            )},
             timeout=15,
         )
         risposta.raise_for_status()
         documento = risposta.json()
         scheda = documento["sheets"][0]
         foglio = scheda["properties"]["sheetId"]
-        righe = scheda["properties"]["gridProperties"]["rowCount"]
+        dimensioni = scheda["properties"]["gridProperties"]
+        righe = dimensioni["rowCount"]
         regione = {"sheetId": foglio, "startRowIndex": 2, "endColumnIndex": len(COLONNE)}
         nuove, aggiornamenti = [], []
+        if dimensioni.get("frozenColumnCount") != 3:
+            aggiornamenti.append({"updateSheetProperties": {
+                "properties": {"sheetId": foglio, "gridProperties": {"frozenColumnCount": 3}},
+                "fields": "gridProperties.frozenColumnCount",
+            }})
         regole = [
             (f'=${COLONNA_ESITO_A1}3="{DA_RIGUARDARE}"', regione,
              {"backgroundColorStyle": {"rgbColor": {"red": 1, "green": 0.94, "blue": 0.55}}}),
@@ -219,6 +227,9 @@ class CatalogoGoogle:
         ]
         locale = documento.get("properties", {}).get("locale", "en_US").split("_")[0]
         separatore = ";" if locale in {"it", "de", "es", "fr", "pt", "ru"} else ","
+        formula_manuale = f'=AND(ISNUMBER(G3){separatore}I3="")'
+        regole.insert(0, (formula_manuale, regione | {"startColumnIndex": 6, "endColumnIndex": 8},
+                         {"backgroundColorStyle": {"rgbColor": {"red": 1, "green": .973, "blue": .839}}}))
         lingua = f'${colonna_a1(COLONNE.index("Lingua") + 1)}3'
         non_inglese = (
             f'IF({lingua}<>""{separatore}UPPER({lingua})<>"EN"{separatore}'
@@ -236,6 +247,7 @@ class CatalogoGoogle:
             intervallo = regione | {"startColumnIndex": indice, "endColumnIndex": indice + 1}
             regole.append((f"=AND({separatore.join(condizioni)})", intervallo, arancione))
 
+        indice_nuove = 0
         for formula, destinazione, formato in regole:
             condizione = {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": formula}]}
             regola = {"ranges": [destinazione], "booleanRule": {"condition": condizione, "format": formato}}
@@ -252,15 +264,13 @@ class CatalogoGoogle:
                     aggiornamenti.append({"updateConditionalFormatRule": {
                         "index": indice, "sheetId": foglio, "rule": regola,
                     }})
+                if formula == formula_manuale:
+                    indice_nuove = indice + 1
                 break
             else:
-                nuove.append({"addConditionalFormatRule": {"index": 0, "rule": regola}})
-                if formula == regole[0][0]:
-                    nuove.append({"updateCells": {
-                        "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 3},
-                        "rows": [{"values": [{"userEnteredValue": {"formulaValue": STATISTICHE[3]}}]}],
-                        "fields": "userEnteredValue",
-                    }})
+                nuove.append({"addConditionalFormatRule": {"index": indice_nuove, "rule": regola}})
+                if formula == formula_manuale:
+                    indice_nuove = 1
         if aggiornamenti or nuove:
             risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": aggiornamenti + nuove})
             risposta.raise_for_status()

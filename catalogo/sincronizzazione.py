@@ -6,7 +6,7 @@ import sys
 from archivio.file_locali import scrivi_atomico
 from archivio.stato import COUNT_SHEETS, registra_errore
 
-from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi
+from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi, dati_stampa_mancanti
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
 from .schema import (
@@ -159,8 +159,17 @@ class CatalogoSincronizzato:
                 _, locali = self.locale.leggi()
                 riga = dict(zip(COLONNE, locali[identificativo]))
                 campi = campi_da_aggiungere(riga)
-            if campi and riga[ESITO] in {DA_RIGUARDARE, DA_COMPLETARE} and not campi_mancanti(riga | campi):
-                campi = campi | {ESITO: MANUALE, "Fonte riconoscimento": MANUALE}
+            compilata = riga | campi
+            if campi and not campi_mancanti(compilata):
+                derivati = {}
+                with suppress(FileNotFoundError):
+                    derivati = dati_stampa_mancanti(carica_catalogo(), compilata)
+                presente = dict(zip(COLONNE, online.get(identificativo, ())))
+                campi = campi | {campo: valore for campo, valore in derivati.items()
+                                 if (identificativo not in online or campo in intestazioni)
+                                 and presente.get(campo, "") in ("", valore)}
+                if riga[ESITO] in {DA_RIGUARDARE, DA_COMPLETARE}:
+                    campi |= {ESITO: MANUALE, "Fonte riconoscimento": MANUALE}
             if identificativo in online:
                 aggiornamenti = {}
                 for campo, valore in campi.items():
