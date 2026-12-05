@@ -26,7 +26,8 @@ COLONNE_LEGACY = COLONNE_ORIGINALI + (
     "Banlist Goat (catalogo)",
 )
 CODICE_CARTA = "Codice univoco carta"
-COLONNA_EDIZIONE = "1ª edizione / edizione limitata"
+COLONNA_EDIZIONE = "Edizione"
+TITOLO_ESTESO_EDIZIONE = "1ª edizione / edizione limitata"
 CAMPI_RICONOSCIMENTO = ("Nome carta", "Codice set", CODICE_CARTA)
 ESITO = "Esito riconoscimento"
 DA_RIGUARDARE = "DA RIGUARDARE"
@@ -50,15 +51,17 @@ COLONNE_LEGACY_RARITA = PRIME_COLONNE + COLONNE_RARITA + tuple(
 )
 RINOMINA_COLONNE = {
     "Passcode": CODICE_CARTA, VECCHIO_PREZZO: COLONNA_TCGPLAYER, VECCHIO_LINK: LINK_TCGPLAYER,
-    "Edizione": COLONNA_EDIZIONE,
+    TITOLO_ESTESO_EDIZIONE: COLONNA_EDIZIONE,
 }
-COLONNE_LEGACY_EDIZIONE = PRIME_COLONNE + COLONNE_RARITA + COLONNE_VALORE + tuple(
+COLONNE = PRIME_COLONNE + COLONNE_RARITA + COLONNE_VALORE + tuple(
     colonna for colonna in COLONNE_LEGACY_RARITA
     if colonna not in (*PRIME_COLONNE, *COLONNE_RARITA, VECCHIO_PREZZO, COLONNA_CARDMARKET, VECCHIO_LINK)
 )
-COLONNE = tuple(RINOMINA_COLONNE.get(colonna, colonna) for colonna in COLONNE_LEGACY_EDIZIONE)
+COLONNE_CON_EDIZIONE_ESTESA = tuple(
+    TITOLO_ESTESO_EDIZIONE if colonna == COLONNA_EDIZIONE else colonna for colonna in COLONNE
+)
 SCHEMI_CATALOGO = (COLONNE_ORIGINALI, COLONNE_LEGACY, COLONNE_PRECEDENTI, COLONNE_CON_CARDMARKET,
-                  COLONNE_LEGACY_RARITA, COLONNE_LEGACY_EDIZIONE, COLONNE)
+                  COLONNE_LEGACY_RARITA, COLONNE_CON_EDIZIONE_ESTESA, COLONNE)
 CELLE_VALORE = slice(COLONNE.index(COLONNE_VALORE[0]), COLONNE.index(COLONNE_VALORE[-1]) + 1)
 COLONNE_NUMERICHE = {
     "Livello / rango / link", "ATK", "DEF", "Scala Pendulum", "Confidenza OCR",
@@ -118,7 +121,8 @@ def riga_da_dati(dati):
     codice = dati.get(CODICE_CARTA, dati.get("Passcode", ""))
     if isinstance(codice, (int, float)) and 0 <= codice < 100_000_000 and int(codice) == codice:
         codice = f"{int(codice):08d}"
-    dati = dati | {CODICE_CARTA: codice, COLONNA_EDIZIONE: dati.get(COLONNA_EDIZIONE, dati.get("Edizione"))}
+    dati = dati | {CODICE_CARTA: codice,
+                   COLONNA_EDIZIONE: dati.get(COLONNA_EDIZIONE, dati.get(TITOLO_ESTESO_EDIZIONE))}
     if VECCHIO_PREZZO in dati:
         link = str(dati.get(VECCHIO_LINK) or "")
         if link.startswith(("https://www.tcgplayer.com/", "https://tcgplayer.com/")):

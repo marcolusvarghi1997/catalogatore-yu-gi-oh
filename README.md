@@ -138,7 +138,7 @@ Per ogni carta catalogata lo scanner scatta a 40°, a 60°, a 60° con flash e a
 
 L’OCR combina le letture di tutte e quattro le foto per leggere nome, codice set e codice univoco a risoluzione nativa in aree sovrapposte. Applica lo stesso ritaglio fisso alle due foto a 60° quando è configurato in `dati/area_android_60.json`. Se mancano campi, rilegge lo scatto normale a 60° con contrasto locale. Confronta il titolo con i cataloghi italiano e inglese. Quando il titolo non distingue la lingua, confronta l’effetto o la descrizione. Salva la lingua riconosciuta e usa il nome e il testo del catalogo corrispondente.
 
-La colonna **1ª edizione / edizione limitata** registra **Prima edizione** o **Edizione limitata** quando l’OCR legge la dicitura stampata. L’edizione limitata è riconosciuta in italiano, inglese, francese, tedesco, spagnolo e portoghese. Senza una lettura attendibile, la cella resta vuota. La sincronizzazione rinomina la precedente colonna **Edizione** in Google Sheets e nel CSV.
+La colonna **Edizione** registra **Prima edizione** o **Edizione limitata** quando l’OCR legge la dicitura stampata. L’edizione limitata è riconosciuta in italiano, inglese, francese, tedesco, spagnolo e portoghese. Senza una lettura attendibile, la cella resta vuota.
 
 Per una carta presente in entrambe le lingue, il codice set richiede un riscontro nella lettura. Il codice letto resta nei dettagli OCR se è incompatibile con la lingua della carta. Quando titolo e testo sono inconcludenti, il codice di una stampa nota può identificare la lingua. Se la lingua resta incerta, si salvano solo i dati che coincidono tra le due versioni. La foto da verificare mostra le opzioni di stampa compatibili.
 

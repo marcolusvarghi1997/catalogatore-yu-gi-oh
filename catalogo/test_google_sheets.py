@@ -8,7 +8,7 @@ from google.auth.exceptions import DefaultCredentialsError
 
 from .google_sheets import CatalogoGoogle, ETICHETTA_STATISTICHE, STATISTICHE, id_foglio_configurato
 from .schema import (
-    CELLE_VALORE, COLONNA_EDIZIONE, COLONNE, COLONNE_CON_CARDMARKET, COLONNE_LEGACY_EDIZIONE,
+    CELLE_VALORE, COLONNE, COLONNE_CON_CARDMARKET, COLONNE_CON_EDIZIONE_ESTESA,
     COLONNE_LEGACY_RARITA, ESITO, riga_catalogo, riga_da_dati,
 )
 
@@ -225,13 +225,22 @@ class TestScritturaGoogle(TestCase):
         self.assertEqual(catalogo._intervallo(2, 2).split(":")[0], "'Carte'!A3")
         self.assertFalse(catalogo.migra(COLONNE))
 
-    def test_migrazione_rinomina_edizione_senza_spostare_o_riscrivere_le_sue_celle(self):
+    def test_migrazione_ripristina_edizione_solo_se_il_titolo_era_esteso(self):
         sessione = Mock()
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
         catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
         statistiche = [0 if valore.startswith("=") else valore for valore in STATISTICHE]
         precedente = riga_da_dati({"ID scansione": "000001", "Edizione": "Prima edizione"})
-        sessione.get.return_value.json.return_value = {"values": [statistiche, list(COLONNE_LEGACY_EDIZIONE), precedente]}
+        sessione.get.return_value.json.return_value = {"values": [statistiche, list(COLONNE), precedente]}
+        intestazioni, righe = catalogo.leggi()
+        self.assertIn("Edizione", intestazioni)
+        self.assertEqual(righe["000001"], precedente)
+        self.assertFalse(catalogo.migra(intestazioni))
+        sessione.post.assert_not_called()
+
+        sessione.get.return_value.json.return_value = {
+            "values": [statistiche, list(COLONNE_CON_EDIZIONE_ESTESA), precedente],
+        }
 
         intestazioni, righe = catalogo.leggi()
         self.assertEqual(righe["000001"], precedente)
@@ -242,9 +251,9 @@ class TestScritturaGoogle(TestCase):
         aggiornamenti = [r["updateCells"] for r in richieste if "updateCells" in r]
         self.assertEqual(len(aggiornamenti), 1)
         self.assertEqual(len(aggiornamenti[0]["rows"]), 2)
-        indice_edizione = COLONNE_LEGACY_EDIZIONE.index("Edizione")
+        indice_edizione = COLONNE.index("Edizione")
         self.assertEqual(aggiornamenti[0]["rows"][1]["values"][indice_edizione],
-                         {"userEnteredValue": {"stringValue": COLONNA_EDIZIONE}})
+                         {"userEnteredValue": {"stringValue": "Edizione"}})
 
     def test_migrazione_compila_esiti_e_conserva_solo_il_prezzo_della_fonte_corrispondente(self):
         sessione = Mock()

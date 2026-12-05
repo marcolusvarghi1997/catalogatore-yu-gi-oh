@@ -12,7 +12,7 @@ from .correzioni import CAMPI_OCR, MANUALE
 from .google_sheets import CatalogoGoogle
 from .locale import CatalogoLocale
 from .schema import (
-    CELLE_VALORE, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_LEGACY_EDIZIONE, COLONNE_ORIGINALI,
+    CELLE_VALORE, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_CON_EDIZIONE_ESTESA, COLONNE_ORIGINALI,
     COLONNE_PRECEDENTI, DA_RIGUARDARE, ESITO, campi_mancanti, riga_catalogo, riga_da_dati,
 )
 from . import sincronizzazione
@@ -236,7 +236,7 @@ class TestSincronizzazione(TestCase):
         precedente = self.riga.copy()
         precedente[indice_edizione] = "Prima edizione"
         with self.locale.percorso.open("w", encoding="utf-8-sig", newline="") as file:
-            csv.writer(file, delimiter=";").writerows((COLONNE_LEGACY_EDIZIONE, precedente))
+            csv.writer(file, delimiter=";").writerows((COLONNE_CON_EDIZIONE_ESTESA, precedente))
         self.google.leggi.return_value = COLONNE, {self.id_scansione: precedente}
         dati = dati_stampati([], [("Limitierte Auflage", .95)]) | {
             "ID scansione": "000002", "Nome carta": "Kuriboh", "Codice set": "PROVA-DE001", CODICE_CARTA: "40640057",
