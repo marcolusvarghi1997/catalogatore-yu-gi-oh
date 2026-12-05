@@ -34,7 +34,7 @@ from archivio.foto import (
 )
 from archivio.stato import (
     BLOCCO_SCANNER, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, COUNT_SHEETS, FILE_ERRORI, FILE_STATO, PENDENTE,
-    REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr, registra_errore, registra_evento,
+    REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr, leggi_json, registra_errore, registra_evento,
     scrivi_json, tempi_scansione,
 )
 
@@ -87,17 +87,6 @@ MOTIVI_FINE = {
 }
 
 
-def leggi_json(percorso):
-    try:
-        with apri_lettura_condivisa(percorso) as file:
-            dati = json.load(file)
-    except FileNotFoundError:
-        return {}
-    if not isinstance(dati, dict):
-        raise ValueError(f"Contenuto non valido in {percorso.name}.")
-    return dati
-
-
 def carica_cursore():
     try:
         cursore = leggi_json(CURSORE)
@@ -120,6 +109,10 @@ def carica_cursore():
             for voce in errori_sync
         ):
             danneggiati.add("errori_sync")
+        avviso_ir = cursore.get("avviso_ir")
+        if avviso_ir is not None and (not isinstance(avviso_ir, list) or len(avviso_ir) != 3
+                                      or any(type(valore) is not int for valore in avviso_ir)):
+            danneggiati.add("avviso_ir")
     if "update" in cursore and "update_salvato_il" not in cursore:
         cursore["update_salvato_il"] = int(CURSORE.stat().st_mtime)
     if not danneggiati:
@@ -1014,11 +1007,11 @@ def risposta_comando(comando):
     if comando == "riepilogo":
         return formatta_stato(leggi_json(FILE_STATO), riepilogo=True)
     if comando == "turing":
-        from minimonitor.counter import MIN_DIGITS, read_count
+        from minimonitor.counter import MIN_DIGITS, leggi_contatori
 
-        righe = []
-        for etichetta, percorso in (("Carte scaricate", COUNT_FILE), ("Riconosciute su Google Sheets", COUNT_SHEETS)):
-            numero = read_count(percorso, None)
+        scatola, scaricate, riconosciute = leggi_contatori(FILE_STATO, COUNT_SHEETS, FILE_CATALOGO)
+        righe = [f"Scatola · {scatola}" if scatola else "Tutte le scatole"]
+        for etichetta, numero in (("Carte scaricate", scaricate), ("Riconosciute su Google Sheets", riconosciute)):
             valore = "Non disponibile" if numero is None else f"{numero:0{MIN_DIGITS}d}"
             righe.append(f"{etichetta} · {valore}")
         return messaggio("Display Turing", "\n".join(righe))
@@ -1082,7 +1075,7 @@ def inoltra_fine_scansioni(invia):
 
 
 def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
-    from ciclo_scansione import avvia_scansione
+    from ciclo_scansione import RecuperoIREsaurito, avvia_scansione
     from telegram.calibrazione import seleziona_area
 
     token, chat_id, conserva = calibrazione
@@ -1134,16 +1127,18 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
         invio.send(messaggio("Scansione avviata", f"Scatola · {scatola}", obiettivo, stima))
 
     def recupero(riuscito):
-        if riuscito:
-            invio.send(messaggio("Recupero automatico riuscito", "IR libero. La scansione continua."))
-        else:
-            invio.send(messaggio("Recupero automatico avviato",
-                                  f"IR occupato. Fino a {protocollo.RECUPERO_SOLO_DC_MAX} tentativi con solo DC, poi "
-                                  f"al massimo {protocollo.RECUPERO_MAX} con DC e stepper."))
+        testo = None if riuscito else messaggio(
+            "Sensore IR occupato",
+            f"Il recupero automatico prova fino a {protocollo.RECUPERO_SOLO_DC_MAX} volte con solo DC, "
+            f"poi fino a {protocollo.RECUPERO_MAX} con DC e stepper.",
+            "Se l’IR resta occupato a scanner fermo, usa /ciclorecupero.",
+        )
+        invio.send(("recupero_ir", testo))
 
     with invio:
         precedente = None
         errore = None
+        recupero_esaurito = False
         try:
             precedente = leggi_json(FILE_STATO).get("sessione")
             avvia_scansione(scatola, totale=totale, arresto_richiesto=arresto.is_set,
@@ -1151,6 +1146,7 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
                             conserva_calibrazione=conserva, revisione_telegram=True, totale_sessione=True)
         except Exception as eccezione:
             errore = str(eccezione)
+            recupero_esaurito = isinstance(eccezione, RecuperoIREsaurito)
             registra_problema("Sessione avviata da Telegram terminata con errore", eccezione)
         try:
             stato = leggi_json(FILE_STATO)
@@ -1168,7 +1164,8 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
             riepilogo.append(progresso_scansione(stato))
         if stato.get("coda_ocr"):
             riepilogo.append(f"Carte in coda OCR alla fine · {stato['coda_ocr']}")
-        testo = messaggio(titolo, "\n".join(riepilogo), stato.get("ultimo_errore") or errore or causa)
+        dettaglio = causa if recupero_esaurito else stato.get("ultimo_errore") or errore or causa
+        testo = messaggio(titolo, "\n".join(riepilogo), dettaglio)
         try:
             accoda_fine_scansione(testo)
         except OSError as eccezione:
@@ -1327,6 +1324,8 @@ class ControlloScansione:
                                     ciclo=CICLI_MANUTENZIONE[comando], telemetria=aggiorna)
                 finally:
                     self.stato_recupero = None
+                if comando in {"piattaforma", "ciclorecupero"}:
+                    self.avvisi.append(("recupero_ir", None))
                 esito = {
                     "piattaforma": "Piattaforma richiusa. Il sensore IR è libero.",
                     "servo": "Ciclo del servomotore completato.",
@@ -1454,6 +1453,31 @@ class ControlloScansione:
                 processo.close()
 
 
+def inoltra_avvisi(invia, avvisi, cursore, conferma, *, token, chat_id):
+    while avvisi:
+        avviso = avvisi[0]
+        if isinstance(avviso, tuple) and avviso[0] == "recupero_ir":
+            recupero = avviso[1]
+            attivo = cursore.get("avviso_ir")
+            if not attivo or attivo[0] != chat_id:
+                attivo = None
+            if recupero is None:
+                if attivo:
+                    _, id_, data = attivo
+                    elimina_messaggio(token, {"chat_id": chat_id, "message_id": id_}, data)
+                    conferma(avviso_ir=None)
+            elif isinstance(recupero, list):
+                conferma(avviso_ir=recupero)
+            elif not attivo:
+                inviato = invia(recupero)
+                ricevuta = [chat_id, inviato["message_id"], inviato["date"]]
+                avvisi[0] = ("recupero_ir", ricevuta)
+                conferma(avviso_ir=ricevuta)
+        else:
+            invia(avviso)
+        avvisi.popleft()
+
+
 def inoltra_errori(invia, cursore, conferma, rimuovi):
     sincronizzato = 0
     with suppress(FileNotFoundError):
@@ -1493,7 +1517,7 @@ def inoltra_errori(invia, cursore, conferma, rimuovi):
                 if evento["fase"] == FASE_SINCRONIZZAZIONE:
                     with suppress(ValueError):
                         istante = int(datetime.fromisoformat(evento["data"]).timestamp() * 1_000_000_000)
-                if istante is None or istante >= sincronizzato:
+                if evento.get("inoltra_telegram") is not False and (istante is None or istante >= sincronizzato):
                     inviato = invia(messaggio("Errore del catalogatore", testo_errore(evento)))
                     if istante is not None:
                         attivi = [*attivi, [inviato["message_id"], istante, inviato["date"]]]
@@ -1969,9 +1993,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                 if not RESET_IN_CORSO.exists() and (lavoro_catalogo is None or not lavoro_catalogo.is_alive()):
                     consegna_foto = invii_foto.submit(invia_foto_in_attesa)
             try:
-                while scansione.avvisi:
-                    invia(scansione.avvisi[0])
-                    scansione.avvisi.popleft()
+                inoltra_avvisi(invia, scansione.avvisi, cursore, salva_cursore, token=token, chat_id=chat_id)
             except (OSError, ValueError) as errore:
                 registra_problema("Invio avvisi sospeso, riprovo", errore)
             try:

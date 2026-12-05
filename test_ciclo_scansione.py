@@ -12,7 +12,7 @@ from PIL import Image
 import ciclo_scansione as ciclo
 from archivio import stato
 from archivio.file_locali import apri_lettura_condivisa
-from archivio.stato import lavori_ocr, lavori_pronti
+from archivio.stato import lavori_ocr, lavori_pronti, metadati_lavoro
 
 
 class ArrestoScansioneTest(unittest.TestCase):
@@ -27,8 +27,10 @@ class ArrestoScansioneTest(unittest.TestCase):
         eventi = ["RECOVERING 1", "RECOVERING 2", "IR_CLEAR", "CAPTURE"]
         with patch.object(ciclo, "FOTO_DOPO_RECUPERO") as foto, \
                 patch.object(ciclo.protocollo.Collegamento, "verifica_collegamento", side_effect=eventi):
-            for evento in eventi:
+            for evento in eventi[:-1]:
                 self.assertEqual(collegamento.verifica_collegamento(), evento)
+            self.assertEqual(avviso.call_args_list, [call(False), call(True)])
+            self.assertEqual(collegamento.verifica_collegamento(), "CAPTURE")
         self.assertEqual(avviso.call_args_list, [call(False), call(True)])
         foto.touch.assert_called_once()
 
@@ -369,7 +371,7 @@ class TentativiFotoTest(unittest.TestCase):
         self.assertEqual(area, (.25, .125, .875, .625))
         self.assertEqual(json.loads(percorso.read_bytes()), list(area))
         lavoro, = lavori_pronti(self.pendente)
-        self.assertEqual(ciclo.metadati_lavoro(lavoro)["area_60"], list(area))
+        self.assertEqual(metadati_lavoro(lavoro)["area_60"], list(area))
 
     def test_rifiuto_del_crop_sblocca_l_ocr_della_prima_carta_gia_scaricata(self):
         self.fotografa.side_effect = iter(self.scatti.values())
@@ -379,7 +381,7 @@ class TentativiFotoTest(unittest.TestCase):
                                seleziona=Mock(side_effect=OSError("Calibrazione annullata.")),
                                conserva=True, area_precedente=precedente, catalogo=None)
         lavoro, = lavori_pronti(self.pendente)
-        self.assertEqual(ciclo.metadati_lavoro(lavoro)["area_60"], list(precedente))
+        self.assertEqual(metadati_lavoro(lavoro)["area_60"], list(precedente))
         self.assertFalse(self.pendente.exists())
 
     def test_recupero_durante_lo_scarico_rifotografa_prima_del_prossimo_begin(self):

@@ -75,7 +75,7 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/stopscan` | Ferma la scansione a fine carta. Il bot avvisa anche quando raggiunge il totale o scade l’attesa. |
 | `/status` | Mostra avanzamento, ESP32, livello IR, comandi ai motori e al servo, fotocamera Android, display e stato dei servizi. A riposo verifica la seriale e acquisisce una foto. |
 | `/riepilogo`, `/ultima`, `/errori` | Mostrano l’esito, i dati dell’ultima carta e gli errori recenti. `/ultima` include nome, codice set, codice univoco della carta, ID scansione e scatola. |
-| `/turing` | Mostra le carte scaricate e quelle riconosciute su Google Sheets, nello stesso ordine del display Turing. |
+| `/turing` | Mostra gli stessi conteggi del display Turing, per la scatola in scansione oppure per tutte le scatole a scanner fermo. |
 | `/foto` | Scatta una foto dal telefono Android USB, con i motori fermi. |
 | `/live` | Accende la webcam USB e mostra il pulsante per aprire la diretta nella Mini App. |
 | `/stoplive` | Chiude la diretta e libera la webcam. |
@@ -104,13 +104,15 @@ Per ripartire da un archivio vuoto, ferma la scansione e usa `/azzeracatalogo` n
 
 Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e totale, tocca **Sì** per catalogare anche la prima carta oppure **No** per usarla solo per calibrare. Il bot fotografa a 60°, scarica la carta e invia **Apri calibrazione**. Trascina il rettangolo intorno all’intera carta e salva entro cinque minuti. L’editor propone il ritaglio precedente, se disponibile. Le scansioni successive partono dopo la conferma. La Mini App usa `cloudflared` e verifica i dati firmati della chat autorizzata per accedere allo scatto. Da terminale si apre l’editor locale Windows.
 
-Il display Turing mostra in bianco gli scarichi della scatola e in turchese il totale **Carte riconosciute** di tutta la scheda Carte in Google Sheets. Il valore in turchese si aggiorna con la sincronizzazione, di norma ogni 20 secondi, e conserva l’ultimo dato ricevuto se il collegamento manca. Le bozze e le carte **🟨 Da riguardare** entrano nel totale quando sono complete e pubblicate. Una carta usata soltanto per calibrare viene scaricata e resta fuori dai conteggi della scatola.
+Il display Turing mostra in bianco le carte scaricate e in turchese le carte riconosciute completamente su Google Sheets. Durante la scansione entrambi i conteggi riguardano la scatola attiva. A scanner fermo mostrano i totali di tutte le scatole. Il bianco tiene conto degli azzeramenti e delle carte scaricate ancora in attesa di OCR o di revisione. Il turchese si aggiorna con la sincronizzazione, di norma ogni 20 secondi, e conserva l’ultimo dato ricevuto se il collegamento manca. Le bozze e le carte **🟨 Da riguardare** entrano nel turchese dopo il completamento e la pubblicazione. Una carta usata soltanto per calibrare resta fuori dai conteggi.
 
 Al termine dello scarico, Telegram indica l’ora, il motivo, il numero di carte scaricate e l’eventuale coda OCR. Se l’invio fallisce, il bot conserva l’avviso su disco e riprova. Il motivo resta visibile in `/riepilogo`.
 
 A fine sessione lo scanner salva in `dati/tempi_scansione.json` il numero di carte misurate e il tempo totale dei cicli completati. La media comprende anche le carte scansionate in modalità `auto` e prescinde dall’attesa di conferma del ritaglio.
 
 Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Prova fino a 5 volte con il solo motore DC al 60%. Se l’IR resta occupato, prova fino a 20 volte con il DC al 65% e lo stepper. Ogni tentativo dura fino a 4 secondi a motori avviati. Appena l’IR si libera, i motori si fermano. Dopo 250 ms di segnale libero stabile, lo scanner riparte dalla foto a 40° anche se il recupero è avvenuto durante lo scarico. Completa le foto e lo scarico prima di alimentare la carta successiva. Se la nuova foto mostra la piattaforma vuota, conserva eventuali scatti validi già acquisiti nella stessa scansione. Se l’IR resta occupato al termine dei tentativi, i motori restano fermi e il bot segnala il blocco. `/ciclorecupero` esegue lo sblocco da **Manutenzione**, a scanner fermo. Dopo lo sblocco, la prossima acquisizione parte dalla fotografia della piattaforma. Puoi anche scrivere `/ciclo recupero`. `/archiviapendente ID` richiede che il sensore IR sia libero.
+
+Telegram mostra un solo avviso quando inizia il recupero automatico e lo mantiene se il sensore resta occupato. Appena lo scanner conferma lo sblocco, anche dopo `/ciclorecupero` o `/piattaforma`, il bot cancella l’avviso. Telegram consente ai bot di cancellare i messaggi inviati da meno di 48 ore.
 
 ## Webcam USB e diretta Telegram
 

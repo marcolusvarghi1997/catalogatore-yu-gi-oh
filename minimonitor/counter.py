@@ -1,10 +1,14 @@
 import argparse
+import json
 import sys
 from array import array
+from contextlib import suppress
+from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from struct import pack
 from threading import Event
+from time import monotonic
 
 import serial
 from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -14,7 +18,8 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from archivio.file_locali import apri_lettura_condivisa
-from archivio.stato import COUNT_FILE, COUNT_SHEETS, blocco_esclusivo
+from archivio.stato import BLOCCO_SCANNER, COUNT_FILE, COUNT_SHEETS, FILE_STATO, blocco_esclusivo, leggi_json
+from catalogo.locale import FILE_CATALOGO, CatalogoLocale
 from porte_usb import display_turing
 
 WIDTH, HEIGHT = 480, 320
@@ -42,6 +47,45 @@ def read_count(path, previous):
     except (OSError, ValueError):
         pass
     return previous
+
+
+def scatola_in_scansione(stato):
+    scatola = stato.get("scatola")
+    if not isinstance(scatola, str) or not scatola or stato.get("fase") in (None, "fermo", "errore"):
+        return None
+    with suppress(ValueError, TypeError):
+        aggiornato = datetime.fromisoformat(stato.get("aggiornato"))
+        if datetime.now().astimezone() - aggiornato > timedelta(seconds=45):
+            with blocco_esclusivo(BLOCCO_SCANNER) as libero:
+                if libero:
+                    return None
+    return scatola
+
+
+def leggi_contatori(file_stato, file_sheets, file_catalogo, precedenti=(None, None, None), *, aggiorna_totale=True):
+    try:
+        stato = leggi_json(file_stato)
+        scatola = scatola_in_scansione(stato)
+    except (OSError, ValueError):
+        return precedenti
+    _, scaricate, riconosciute = precedenti if scatola == precedenti[0] else (None, None, None)
+    if scatola is not None:
+        carte = stato.get("carte")
+        if type(carte) is int and carte >= 0:
+            scaricate = carte
+    elif aggiorna_totale or precedenti[0] is not None:
+        with suppress(OSError, ValueError):
+            scaricate = CatalogoLocale(file_catalogo).scaricate_totali()
+    try:
+        with apri_lettura_condivisa(file_sheets) as source:
+            conteggi = json.load(source)
+        if isinstance(conteggi, dict):
+            totale = sum(conteggi.values()) if scatola is None else conteggi.get(scatola, 0)
+            if type(totale) is int and totale >= 0:
+                riconosciute = totale
+    except (OSError, TypeError, ValueError):
+        pass
+    return scatola, scaricate, riconosciute
 
 
 def layout(length, riga=0):
@@ -199,6 +243,8 @@ def run(count_file=COUNT_FILE, value=None, porta=None, *, stop=None):
     stop = stop if stop is not None else Event()
     count = 0 if value is None else value
     catalogate = 0
+    contatori = (None, None, None)
+    prossimo_totale = 0
     last_error = None
     while not stop.is_set():
         try:
@@ -218,9 +264,17 @@ def run(count_file=COUNT_FILE, value=None, porta=None, *, stop=None):
                         # Anche a conteggio fermo, un accesso alla porta rileva lo scollegamento.
                         port.in_waiting
                         if value is None:
-                            count = read_count(count_file, count)
                             if count_file == COUNT_FILE:
-                                catalogate = read_count(COUNT_SHEETS, catalogate)
+                                ora = monotonic()
+                                aggiorna_totale = contatori[0] is not None or ora >= prossimo_totale
+                                contatori = leggi_contatori(FILE_STATO, COUNT_SHEETS, FILE_CATALOGO, contatori,
+                                                            aggiorna_totale=aggiorna_totale)
+                                scatola, scaricate, riconosciute = contatori
+                                if scatola is None and aggiorna_totale:
+                                    prossimo_totale = ora + 5
+                                count, catalogate = scaricate or 0, riconosciute or 0
+                            else:
+                                count = read_count(count_file, count)
                         valori = count, catalogate
                         if valori != shown:
                             show_count(port, valori, shown)
@@ -250,9 +304,11 @@ def main():
     try:
         value = parse_count(args.value) if args.value is not None else None
         if args.preview:
-            count = read_count(args.count_file, 0) if value is None else value
-            catalogate = read_count(COUNT_SHEETS, 0) if value is None and args.count_file == COUNT_FILE else 0
-            render(count, catalogate).save(args.preview)
+            if value is None and args.count_file == COUNT_FILE:
+                _, count, catalogate = leggi_contatori(FILE_STATO, COUNT_SHEETS, FILE_CATALOGO)
+            else:
+                count, catalogate = read_count(args.count_file, 0) if value is None else value, 0
+            render(count or 0, catalogate or 0).save(args.preview)
         else:
             run(args.count_file, value, args.port)
     except (ValueError, OSError) as error:

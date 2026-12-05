@@ -13,7 +13,7 @@ from acquisizione.ocr import lingua_stampa
 from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, PROGRESSIVO_SCANSIONI, valida_scatola
 from archivio.stato import (
-    BLOCCO_OCR, CARTELLA_OCR, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, FILE_STATO,
+    BLOCCO_OCR, CARTELLA_OCR, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, COUNT_SHEETS, FILE_STATO,
     FOTO_DOPO_RECUPERO, PENDENTE, REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr,
     scrivi_json,
 )
@@ -22,7 +22,7 @@ from .cardmarket import quotazioni_euro
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, leggi_azzeramento
 from .schema import CELLE_VALORE, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, NUMERO, testo_cella
-from .sincronizzazione import CatalogoSincronizzato, I_EDITABILI, I_FONTE, MANUALE
+from .sincronizzazione import CatalogoSincronizzato, I_EDITABILI, I_FONTE, MANUALE, salva_conteggi_sheets
 from .stampe_prezzi import CATALOGO_EN, CATALOGO_IT, Stampa, StampaInglese, equivalenti_inglesi, leggi_carte
 from .tcgplayer import TCGPlayer
 
@@ -60,6 +60,7 @@ def reset_catalogo_google():
         intestazioni, online = google.leggi()
         google.migra(intestazioni)
         google.azzera(len(online) + 1)
+        salva_conteggi_sheets(locale.percorso.with_name(COUNT_SHEETS.name), {})
         return len(online)
 
 
@@ -100,11 +101,14 @@ def _reset_catalogo(locale, scatola):
     if scatola is None:
         google.migra(intestazioni)
         google.azzera(len(online) + 1)
+        online = {}
     elif da_sheets:
         google.elimina_righe([numero for numero, id_ in enumerate(online, 2) if id_ in da_sheets])
         _, rimaste = google.leggi()
         if list(rimaste) != [id_ for id_ in online if id_ not in da_sheets]:
             raise RuntimeError("Google Sheets non ha confermato la cancellazione delle righe della scatola.")
+        online = rimaste
+    salva_conteggi_sheets(dati / COUNT_SHEETS.name, online)
 
     with locale.transazione():
         if scatola is None:

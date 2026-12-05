@@ -1,13 +1,14 @@
 """Lettura e scrittura del catalogo CSV locale."""
 
 import csv
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from io import StringIO
 import json
+from zipfile import BadZipFile
 
 from archivio.file_locali import DATI, scrivi_atomico
-from archivio.foto import leggi_progressivo
-from archivio.stato import blocco_esclusivo, scrivi_json
+from archivio.foto import NOME_FOTO, bozze_foto, leggi_progressivo
+from archivio.stato import PENDENTE, blocco_esclusivo, lavori_pronti, metadati_lavoro, scrivi_json
 
 from .schema import (
     COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, campi_mancanti, leggi_catalogo, riga_da_dati, verifica_uguaglianza,
@@ -16,6 +17,7 @@ from .schema import (
 
 RESET_IN_CORSO = DATI / "azzera_catalogo.json"
 FILE_CATALOGO = DATI / "catalogo_locale.csv"
+I_SCATOLA = COLONNE.index("Scatola")
 
 
 def leggi_azzeramento(percorso):
@@ -26,6 +28,17 @@ def leggi_azzeramento(percorso):
     if not isinstance(azzeramento, dict):
         raise ValueError("Registro dell’azzeramento non valido.")
     return azzeramento
+
+
+def scarichi_in_attesa(lavori):
+    pendenti = {}
+    for lavoro in lavori:
+        with suppress(FileNotFoundError, BadZipFile, ValueError, KeyError):
+            pendenti[lavoro.stem] = metadati_lavoro(lavoro)["scatola"]
+    for bozza in bozze_foto():
+        if trovato := NOME_FOTO.fullmatch(bozza.stem):
+            pendenti[trovato[3]] = trovato[1]
+    return pendenti
 
 
 class CatalogoLocale:
@@ -61,10 +74,17 @@ class CatalogoLocale:
 
     @staticmethod
     def _righe_scatola(righe, scatola, dopo):
-        indice = COLONNE.index("Scatola")
         for id_, riga in righe.items():
-            if riga[indice].strip().upper() == scatola and CatalogoLocale._oltre_azzeramento(id_, dopo):
+            if riga[I_SCATOLA].strip().upper() == scatola and CatalogoLocale._oltre_azzeramento(id_, dopo):
                 yield riga
+
+    def scaricate_totali(self):
+        with self.transazione():
+            pendenti = scarichi_in_attesa(lavori_pronti(self.percorso.with_name(PENDENTE.name)))
+            _, righe = self.leggi()
+            azzeramenti = self._leggi_azzeramenti_scatole()
+            pendenti.update((id_, riga[I_SCATOLA].strip().upper()) for id_, riga in righe.items())
+            return sum(self._oltre_azzeramento(id_, azzeramenti.get(scatola)) for id_, scatola in pendenti.items())
 
     def catalogate_scatola(self, scatola):
         with self.transazione():

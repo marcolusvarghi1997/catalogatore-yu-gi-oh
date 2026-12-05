@@ -20,7 +20,7 @@ RICHIESTA_ARRESTO = DATI / "arresto_scanner.txt"
 PENDENTE = DATI / "scansione_pendente.json"
 CARTELLA_OCR = "ocr_pendente"
 COUNT_FILE = DATI / "conteggio.txt"
-COUNT_SHEETS = DATI / "conteggio_sheets.txt"
+COUNT_SHEETS = DATI / "conteggi_sheets.json"
 FOTO_DOPO_RECUPERO = DATI / "foto_dopo_recupero_ir"
 CODA_FINE_SCANSIONI = DATI / "telegram_fine_scansioni"
 CODA_ARCHIVIAZIONI = DATI / "telegram_archiviazioni"
@@ -85,6 +85,17 @@ def blocco_esclusivo(percorso, *, attesa=0):
             msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+def leggi_json(percorso):
+    try:
+        with apri_lettura_condivisa(percorso) as file:
+            dati = json.load(file)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(dati, dict):
+        raise ValueError(f"Contenuto non valido in {percorso.name}.")
+    return dati
+
+
 def scrivi_json(percorso, dati):
     contenuto = json.dumps(dati, ensure_ascii=False).encode("utf-8")
     scrivi_atomico(percorso, lambda file: file.write(contenuto))
@@ -121,11 +132,13 @@ def registra_evento(fase, messaggio, percorso=None):
         file.write(f"{data} [{fase}] {dettaglio}\n")
 
 
-def registra_errore(fase, messaggio, percorso=FILE_ERRORI):
+def registra_errore(fase, messaggio, percorso=FILE_ERRORI, *, inoltra_telegram=True):
     evento = {
         "data": datetime.now().astimezone().isoformat(timespec="microseconds"),
         "fase": fase, "messaggio": str(messaggio),
     }
+    if not inoltra_telegram:
+        evento["inoltra_telegram"] = False
     percorso.parent.mkdir(parents=True, exist_ok=True)
     with percorso.open("a", encoding="utf-8") as file:
         file.write(json.dumps(evento, ensure_ascii=False) + "\n")

@@ -5,24 +5,27 @@ from datetime import datetime
 from pathlib import Path
 from time import monotonic, sleep
 from uuid import uuid4
-from zipfile import BadZipFile
 
 from acquisizione.area import AREA_60, area_pixel, leggi_area, ruota_area, salva_area
 from acquisizione.fotocamera_android import FOTO_60_FLASH, fotografa, leggi_jpeg
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from acquisizione.retro import piattaforma_vuota
 from archivio.file_locali import riprova_permesso, scrivi_atomico
-from archivio.foto import LIMITE_SCANSIONI, NOME_FOTO, bozze_foto, salva_progressivo, valida_scatola
+from archivio.foto import LIMITE_SCANSIONI, salva_progressivo, valida_scatola
 from archivio.stato import (
     BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
-    aggiorna_tempi_scansione, blocco_esclusivo, lavori_pronti, metadati_lavoro, pubblica_stato, registra_errore,
+    aggiorna_tempi_scansione, blocco_esclusivo, lavori_pronti, pubblica_stato, registra_errore,
     registra_evento, salva_lavoro, scrivi_json,
 )
 from catalogo.google_sheets import CatalogoGoogle
-from catalogo.locale import FILE_CATALOGO, CatalogoLocale
+from catalogo.locale import FILE_CATALOGO, CatalogoLocale, scarichi_in_attesa
 from catalogo.sincronizzazione import CatalogoSincronizzato
 from esp32 import protocollo
 from esp32.windows import arresta, porta_esp32
+
+
+class RecuperoIREsaurito(protocollo.ErroreESP32):
+    pass
 
 
 def valida_parametri(totale):
@@ -81,7 +84,8 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
             fase = sessione.dati["fase"] if sessione else "avvio"
             messaggio = f"{type(errore).__name__}: {errore}"
             with suppress(OSError):
-                registra_errore(fase, messaggio)
+                registra_errore(fase, messaggio, inoltra_telegram=not (
+                    avviso_recupero and isinstance(errore, RecuperoIREsaurito)))
                 if sessione:
                     sessione.concludi("errore", ultimo_errore=messaggio)
             raise
@@ -191,7 +195,7 @@ class CollegamentoWindows(protocollo.Collegamento):
             self.aggiorna_coda()
         if riga.startswith("RECOVERING "):
             self.avvia_recupero()
-        elif riga == "CAPTURE":
+        elif riga in {"IR_CLEAR", "CAPTURE"}:
             self.concluso_recupero()
         fasi = {"FEEDING": "motori in movimento", "DETECTED": "carta rilevata", "CAPTURE": "fotografia",
                 "DONE": "scarico completato"}
@@ -215,8 +219,8 @@ def scarica_carta(collegamento, ir_active):
             raise protocollo.ErroreESP32("IR ancora occupato dopo lo scarico. Carica il nuovo catalogatore.ino "
                                         "per il recupero automatico senza riaprire la piattaforma. "
                                         "Usa /piattaforma per controllare lo scarico.") from errore
-        raise protocollo.ErroreESP32("IR ancora occupato dopo il recupero automatico. "
-                                    "Usa /ciclorecupero per un nuovo ciclo.") from errore
+        raise RecuperoIREsaurito("IR ancora occupato dopo il recupero automatico. "
+                                 "Usa /ciclorecupero per un nuovo ciclo.") from errore
     if esito == "CAPTURE":
         FOTO_DOPO_RECUPERO.touch()
         return False
@@ -249,8 +253,9 @@ def carica_carta(collegamento, sessione, pendente):
             return False
         if str(errore) == "IR_BLOCKED":
             FOTO_DOPO_RECUPERO.touch()
-            raise protocollo.ErroreESP32("IR ancora occupato dopo il recupero automatico. "
-                                        "Usa /ciclorecupero per un nuovo ciclo.") from errore
+            tipo = RecuperoIREsaurito if collegamento.recupero else protocollo.ErroreESP32
+            raise tipo("IR ancora occupato dopo il recupero automatico. "
+                       "Usa /ciclorecupero per un nuovo ciclo.") from errore
         raise
 
     pendente["fase"] = "carta sulla piattaforma"
@@ -404,13 +409,7 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
         sessione.aggiorna(foglio="sincronizzato all’avvio")
     lavori = lavori_pronti(PENDENTE)
     scatola = sessione.dati["scatola"]
-    pendenti = []
-    for lavoro in lavori:
-        with suppress(FileNotFoundError, BadZipFile, ValueError, KeyError):
-            if metadati_lavoro(lavoro)["scatola"] == scatola:
-                pendenti.append(lavoro.stem)
-    pendenti.extend(trovato[3] for bozza in bozze_foto()
-                    if (trovato := NOME_FOTO.fullmatch(bozza.stem)) and trovato[1] == scatola)
+    pendenti = [id_ for id_, codice in scarichi_in_attesa(lavori).items() if codice == scatola]
     iniziali, sessione.progressivo = catalogo_locale.stato_scatola(scatola, pendenti=pendenti)
     ultimo_zip = max((int(l.stem) for l in lavori if l.stem.isdigit() and len(l.stem) == 6), default=0)
     sessione.progressivo = max(sessione.progressivo, ultimo_zip)

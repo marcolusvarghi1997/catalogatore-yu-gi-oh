@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from . import manutenzione
 from .locale import CatalogoLocale
-from .schema import CELLE_VALORE, COLONNE, COLONNE_PRECEDENTI, riga_catalogo, riga_da_dati
+from .schema import CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_PRECEDENTI, riga_catalogo, riga_da_dati
 from .sincronizzazione import CatalogoSincronizzato
 
 
@@ -55,6 +55,10 @@ class AzzeramentoScatolaTest(unittest.TestCase):
             del self.online[righe[numero - 2]]
 
     def test_cancella_csv_sheets_foto_e_coda_soltanto_della_scatola(self):
+        completa = {"Nome carta": "Mago Nero", "Codice set": "LOB-EN001", CODICE_CARTA: "04674609"}
+        for id_, scatola in (("000002", "BOX7A"), ("000004", "SCT02")):
+            self.righe[id_][:] = riga_da_dati(completa | {"ID scansione": id_, "Scatola": scatola})
+        self.locale.scrivi(self.locali)
         self.google.elimina_righe.side_effect = self.elimina_da_sheets
         stato = self.dati / manutenzione.FILE_STATO.name
         conteggio = self.dati / manutenzione.COUNT_FILE.name
@@ -74,6 +78,7 @@ class AzzeramentoScatolaTest(unittest.TestCase):
         self.assertEqual(self.locale.stato_scatola("BOX7A"), (0, 6))
         self.assertFalse(stato.exists())
         self.assertEqual(conteggio.read_bytes(), b"0\n")
+        self.assertEqual((self.dati / manutenzione.COUNT_SHEETS.name).read_text(encoding="utf-8"), '{"SCT02": 1}')
         self.assertFalse(self.marker.exists())
 
     def test_riprova_la_stessa_scatola_dopo_una_risposta_persa_e_un_errore_locale(self):

@@ -1,5 +1,6 @@
 import io
 import json
+from collections import deque
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from functools import partial
@@ -722,14 +723,79 @@ class TestBot(TestCase):
 
         with patch.object(bot, "FILE_STATO", stato), patch("ciclo_scansione.avvia_scansione", side_effect=simula):
             bot.esegui_acquisizione("BOX01", None, Event(), invio, ("99:token", 123, True))
-        avvio, recupero = [chiamata.args[0] for chiamata in invio.send.call_args_list]
+        avvisi = deque(chiamata.args[0] for chiamata in invio.send.call_args_list)
+        data = int(bot.time())
+        cursore = {}
+        invia = Mock(return_value={"message_id": 81, "date": data})
+        with patch.object(bot, "api_telegram") as api:
+            bot.inoltra_avvisi(invia, avvisi, cursore, cursore.update, token="token", chat_id=123)
+        invia.assert_called_once()
+        self.assertIn("Sensore IR occupato", invia.call_args.args[0])
+        api.assert_called_once_with("token", "deleteMessage", {"chat_id": 123, "message_id": 81})
+        self.assertIsNone(cursore["avviso_ir"])
         consegna = Mock()
         bot.inoltra_fine_scansioni(consegna)
         fine = consegna.call_args.args[0]
-        self.assertIn("Recupero automatico avviato", avvio)
-        self.assertIn("Recupero automatico riuscito", recupero)
         self.assertIn("Scansione terminata per timeout", fine)
         self.assertIn("Carte scaricate · 2", fine)
+
+    def test_il_blocco_ir_restante_mantiene_un_avviso_fino_al_recupero_manuale(self):
+        from ciclo_scansione import RecuperoIREsaurito
+
+        invio = MagicMock()
+        errore = "IR ancora occupato dopo il recupero automatico."
+
+        def simula(_porta, _sessione, **opzioni):
+            opzioni["avviso_recupero"](False)
+            raise RecuperoIREsaurito(errore)
+
+        with patch("ciclo_scansione.porta_esp32"), patch("ciclo_scansione.esegui", side_effect=simula), \
+                patch("ciclo_scansione.registra_evento"), patch("ciclo_scansione.blocco_esclusivo") as blocco, \
+                patch("ciclo_scansione.PENDENTE", bot.PENDENTE), \
+                patch("ciclo_scansione.pubblica_stato", side_effect=partial(bot.scrivi_json, bot.FILE_STATO)), \
+                patch("ciclo_scansione.registra_errore", side_effect=partial(bot.registra_errore, percorso=self.errori)):
+            blocco.return_value.__enter__.return_value = True
+            bot.esegui_acquisizione("BOX01", None, Event(), invio, ("token", 123, True))
+
+        controllo = bot.ControlloScansione()
+        controllo.avvisi.extend(chiamata.args[0] for chiamata in invio.send.call_args_list)
+        cursore = {}
+        data = int(bot.time())
+        invia = Mock(return_value={"message_id": 81, "date": data})
+        inoltra = partial(bot.inoltra_avvisi, invia, controllo.avvisi, token="token", chat_id=123)
+        with self.assertRaises(PermissionError):
+            inoltra(cursore, Mock(side_effect=PermissionError))
+        inoltra(cursore, cursore.update)
+        invia.assert_called_once()
+        self.assertEqual(cursore["avviso_ir"], [123, 81, data])
+        self.assertIn("/ciclorecupero", invia.call_args.args[0])
+        bot.inoltra_errori(invia, cursore, cursore.update, Mock())
+        invia.assert_called_once()
+        self.assertIn(errore, bot.errori_recenti())
+        fine = Mock()
+        bot.inoltra_fine_scansioni(fine)
+        self.assertIn("Scansione interrotta", fine.call_args.args[0])
+        self.assertNotIn(errore, fine.call_args.args[0])
+
+        bot.scrivi_json(self.cursore, cursore)
+        cursore = bot.carica_cursore()
+        with patch("operazioni_scanner.controlla_esp32") as controlla, patch.object(bot, "api_telegram") as api:
+            controlla.side_effect = bot.protocollo.ErroreESP32("IR_BLOCKED")
+            controllo.manutenzione("ciclorecupero", None, False)
+            inoltra(cursore, cursore.update)
+            api.assert_not_called()
+            self.assertEqual(cursore["avviso_ir"], [123, 81, data])
+            controlla.side_effect = None
+            controllo.manutenzione("ciclorecupero", None, False)
+            api.side_effect = [OSError("Telegram non disponibile"), True]
+            with self.assertRaises(OSError):
+                inoltra(cursore, cursore.update)
+            self.assertEqual(cursore["avviso_ir"], [123, 81, data])
+            inoltra(cursore, cursore.update)
+        self.assertEqual(api.call_args_list, [call("token", "deleteMessage", {"chat_id": 123, "message_id": 81})] * 2)
+        self.assertIsNone(cursore["avviso_ir"])
+        self.assertEqual(invia.call_count, 3)
+        self.assertIn("Operazione conclusa", invia.call_args.args[0])
 
     def test_il_link_calibrazione_viene_accodato_sia_al_salvataggio_sia_al_timeout(self):
         messaggio = {"message_id": 42, "date": 100}
@@ -815,8 +881,10 @@ class TestBot(TestCase):
                     self.assertEqual(controlla.call_args.kwargs["ciclo"], ciclo)
                     self.assertEqual(controlla.call_args.kwargs["recupera"], comando == "piattaforma")
                     self.assertIn("Operazione conclusa", controllo.avvisi[-1])
-            self.assertIn("Motore DC e stepper fermi", controllo.avvisi.pop())
-            self.assertIn("sensore IR è libero", controllo.avvisi.pop())
+            avvisi = list(controllo.avvisi)
+            self.assertIn("Motore DC e stepper fermi", avvisi[-1])
+            self.assertIn("sensore IR è libero", avvisi[-3])
+            self.assertEqual(avvisi[2::2], [("recupero_ir", None)] * 2)
             controlla.side_effect = bot.protocollo.ErroreESP32("IR_BLOCKED")
             controllo.manutenzione("piattaforma", None, False)
             controllo.manutenzione("ciclorecupero", None, False)
@@ -1037,9 +1105,9 @@ class TestBot(TestCase):
                          {nome for _, comandi in bot.CATEGORIE.values() for nome in comandi})
 
     def test_turing_risponde_con_i_due_conteggi_solo_nella_chat_autorizzata(self):
-        scaricate, riconosciute = self.dati / "scaricate.txt", self.dati / "riconosciute.txt"
-        scaricate.write_text("41\n", encoding="ascii")
-        riconosciute.write_text("39\n", encoding="ascii")
+        conteggi = self.dati / "conteggi_sheets.json"
+        bot.scrivi_json(bot.FILE_STATO, {"scatola": "BOX01", "carte": 41, "fase": "fotografia"})
+        bot.scrivi_json(conteggi, {"BOX01": 39, "BOX02": 7})
         aggiornamenti = [{"update_id": id_, "message": {
             "chat": {"id": chat, "type": "private"}, "message_id": id_, "text": "/turing",
         }} for id_, chat in enumerate((456, 123), 1)]
@@ -1054,11 +1122,18 @@ class TestBot(TestCase):
                 risposte.append(payload["text"])
 
         with patch.object(bot, "api_telegram", side_effect=api), \
-                patch.multiple(bot, COUNT_FILE=scaricate, COUNT_SHEETS=riconosciute):
+                patch.object(bot, "COUNT_SHEETS", conteggi):
             self.assertEqual(bot.ascolta("token-finto", 123), 0)
-            riconosciute.write_text("corrotto", encoding="ascii")
+            bot.CatalogoLocale(bot.FILE_CATALOGO).registra({"ID scansione": 1, "Scatola": "BOX01"})
+            bot.scrivi_json(bot.FILE_STATO, {"scatola": "BOX01", "carte": 41, "fase": "fermo"})
+            totale = bot.risposta_comando("turing")
+            self.assertIn("Tutte le scatole", totale)
+            self.assertIn("Carte scaricate · 00001", totale)
+            self.assertIn("Riconosciute su Google Sheets · 00046", totale)
+            conteggi.write_text("corrotto", encoding="ascii")
             self.assertIn("Riconosciute su Google Sheets · Non disponibile", bot.risposta_comando("turing"))
         risposta, = risposte
+        self.assertIn("Scatola · BOX01", risposta)
         self.assertIn("Carte scaricate · 00041", risposta)
         self.assertIn("Riconosciute su Google Sheets · 00039", risposta)
 

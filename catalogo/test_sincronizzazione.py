@@ -4,12 +4,14 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from archivio.stato import leggi_json
+
 from .correzioni import CAMPI_OCR, MANUALE
 from .google_sheets import CatalogoGoogle
 from .locale import CatalogoLocale
 from .schema import (
     CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_ORIGINALI, COLONNE_PRECEDENTI, DA_RIGUARDARE, ESITO,
-    campi_mancanti, riga_catalogo,
+    campi_mancanti, riga_catalogo, riga_da_dati,
 )
 from . import sincronizzazione
 from .sincronizzazione import CatalogoSincronizzato
@@ -49,19 +51,28 @@ class TestSincronizzazione(TestCase):
         self.google.scrivi_celle.side_effect = scrivi
         return online
 
-    def test_il_servizio_pubblica_il_totale_del_foglio_e_lo_conserva_se_non_riceve_un_dato(self):
-        percorso = self.locale.percorso.with_name("conteggio_sheets.txt")
+    def test_il_servizio_pubblica_i_conteggi_per_scatola_e_li_conserva_se_sheets_non_risponde(self):
+        percorso = self.locale.percorso.with_name("conteggi_sheets.json")
+        completa = {"Nome carta": "Mago Nero", "Codice set": "LOB-EN001", CODICE_CARTA: "04674609"}
+        da_pubblicare = riga_da_dati(completa | {"ID scansione": "000001", "Scatola": "BOX01"})
+        self.locale.scrivi({da_pubblicare[0]: da_pubblicare})
+        online = [
+            riga_da_dati(completa | {"ID scansione": self.id_scansione, "Scatola": " box01 "}),
+            riga_da_dati({"ID scansione": "000002", "Scatola": "BOX02"}),
+            riga_da_dati(completa | {"ID scansione": "000003", "Scatola": "BOX02", ESITO: DA_RIGUARDARE}),
+            riga_da_dati(completa | {"ID scansione": "000004", "Scatola": "BOX02"}),
+        ]
         stop = Mock()
         stop.is_set.side_effect = [False, False, True]
-        self.google.totale_riconosciute.side_effect = [42, RuntimeError("Dato non disponibile")]
-        with patch.object(sincronizzazione, "COUNT_SHEETS", percorso), \
+        self.google.leggi.side_effect = [(COLONNE, {riga[0]: riga for riga in online}), RuntimeError("Foglio non disponibile")]
+        with patch.multiple(sincronizzazione, COUNT_SHEETS=percorso, FILE_CATALOGO=self.locale.percorso), \
                 patch.object(sincronizzazione, "RESET_IN_CORSO", self.locale.percorso.with_suffix(".reset")), \
                 patch.object(CatalogoGoogle, "da_ambiente", return_value=self.google), \
-                patch.object(CatalogoSincronizzato, "sincronizza", return_value=57), \
                 patch.object(sincronizzazione, "registra_errore"):
             sincronizzazione.esegui_sincronizzazione(stop)
-        self.assertEqual(percorso.read_text(encoding="ascii"), "42\n")
-        self.assertEqual(self.google.totale_riconosciute.call_count, 2)
+        self.assertEqual(leggi_json(percorso), {"BOX01": 2, "BOX02": 1})
+        self.google.scrivi.assert_called_once_with(6, [da_pubblicare])
+        self.assertEqual(self.google.leggi.call_count, 2)
 
     def test_revisione_salva_segnaposto_e_conserva_le_modifiche_manuali_al_foglio(self):
         nome_foto = f"BOX01_{self.id_scansione}.jpg"
@@ -187,18 +198,22 @@ class TestSincronizzazione(TestCase):
 
     def test_append_concorrente_conservato_e_pubblicato_al_giro_successivo(self):
         nuovo = "000003"
+        conteggi = self.locale.percorso.with_name("conteggi_sheets.json")
 
         def appendi():
-            self.locale.registra({"ID scansione": nuovo, "Nome carta": "Drago Bianco"})
+            self.locale.registra({"ID scansione": nuovo, "Nome carta": "Drago Bianco", "Scatola": "BOX02",
+                                  "Codice set": "LOB-EN001", CODICE_CARTA: "89631139"})
             return COLONNE, {self.id_scansione: self.riga}
 
         self.google.leggi.side_effect = appendi
-        self.assertEqual(self.catalogo.sincronizza(), 1)
+        self.assertEqual(self.catalogo.sincronizza(conteggi=conteggi), 1)
+        self.assertEqual(leggi_json(conteggi), {})
         riga = self.locale.leggi()[1][nuovo]
         self.google.scrivi.assert_not_called()
         self.google.leggi.side_effect = None
         self.google.leggi.return_value = COLONNE, {self.id_scansione: self.riga}
-        self.assertEqual(self.catalogo.sincronizza(), 2)
+        self.assertEqual(self.catalogo.sincronizza(conteggi=conteggi), 2)
+        self.assertEqual(leggi_json(conteggi), {"BOX02": 1})
         self.google.scrivi.assert_called_once_with(3, [riga])
 
     def test_append_concorrente_segnala_id_occupato_da_un_altra_carta(self):

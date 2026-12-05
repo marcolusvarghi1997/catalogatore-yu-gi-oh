@@ -1,16 +1,16 @@
 """Allineamento del CSV locale con Google Sheets per ID scansione."""
 
+from collections import Counter
 from contextlib import suppress
 import sys
 
-from archivio.file_locali import scrivi_atomico
-from archivio.stato import COUNT_SHEETS, registra_errore
+from archivio.stato import COUNT_SHEETS, registra_errore, scrivi_json
 
 from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi, dati_stampa_mancanti
 from .google_sheets import CatalogoGoogle
-from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
+from .locale import FILE_CATALOGO, I_SCATOLA, RESET_IN_CORSO, CatalogoLocale
 from .schema import (
-    CODICE_CARTA, COLONNE, COLONNE_VALORE, DA_COMPLETARE, DA_RIGUARDARE, ESITO, METADATI_SCANSIONE,
+    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_VALORE, DA_COMPLETARE, DA_RIGUARDARE, ESITO, METADATI_SCANSIONE,
     campi_mancanti, riga_da_dati, segnaposto_revisione, verifica_uguaglianza,
 )
 
@@ -18,7 +18,14 @@ CORREGGIBILI = (*CAMPI_EDITABILI, *CAMPI_DERIVATI, *CAMPI_OCR, *COLONNE_VALORE, 
 I_EDITABILI = tuple(COLONNE.index(campo) for campo in CAMPI_EDITABILI)
 I_FONTE = COLONNE.index("Fonte riconoscimento")
 I_ESITO = COLONNE.index(ESITO)
+I_RICONOSCIMENTO = tuple(COLONNE.index(campo) for campo in CAMPI_RICONOSCIMENTO)
 FASE_SINCRONIZZAZIONE = "sincronizzazione Google Sheets"
+
+
+def salva_conteggi_sheets(percorso, righe):
+    riconosciute = Counter(riga[I_SCATOLA].strip().upper() for riga in righe.values()
+                           if riga[I_ESITO] != DA_RIGUARDARE and all(riga[i] for i in I_RICONOSCIMENTO))
+    scrivi_json(percorso, riconosciute)
 
 
 def esegui_sincronizzazione(stop):
@@ -29,9 +36,7 @@ def esegui_sincronizzazione(stop):
             try:
                 if catalogo is None:
                     catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
-                totale = catalogo.sincronizza()
-                riconosciute = catalogo.google.totale_riconosciute()
-                scrivi_atomico(COUNT_SHEETS, lambda file: file.write(f"{riconosciute}\n".encode("ascii")))
+                totale = catalogo.sincronizza(conteggi=COUNT_SHEETS)
                 print(f"Google Sheets allineato · {totale} scansioni", flush=True)
                 ultimo_errore = None
             except Exception as errore:
@@ -48,12 +53,14 @@ class CatalogoSincronizzato:
         self.locale = locale
         self.google = google
 
-    def sincronizza(self, pendente=None):
+    def sincronizza(self, pendente=None, *, conteggi=None):
         with self.locale.allineamento():
-            totale = self._sincronizza(pendente)
+            online = self._sincronizza(pendente)
+            if conteggi is not None:
+                salva_conteggi_sheets(conteggi, online)
             with suppress(OSError):
                 self.locale.percorso.with_suffix(".sincronizzato").touch()
-            return totale
+            return len(online)
 
     def _sincronizza(self, pendente, tentativi=3):
         with self.locale.transazione():
@@ -69,11 +76,11 @@ class CatalogoSincronizzato:
                 return self._sincronizza(pendente, tentativi - 1)
             raise ValueError("Google Sheets è cambiato durante la sincronizzazione. Riprova.")
         self.google.evidenzia_revisioni()
-        totale = len(finali)
         with self.locale.transazione():
             intestazioni_locali, correnti = self.locale.leggi()
             if any(riga != correnti.get(identificativo) for identificativo, riga in locali.items()):
                 raise ValueError("Il CSV è cambiato durante la sincronizzazione. Riprova.")
+            aggiunte = {}
             for identificativo, riga in correnti.items():
                 if identificativo in locali:
                     continue
@@ -81,12 +88,13 @@ class CatalogoSincronizzato:
                     verifica_uguaglianza(riga, finali[identificativo], consenti_completamento=True,
                                          ignora=COLONNE_VALORE)
                 else:
-                    finali[identificativo] = riga
-            if (finali or intestazioni_locali) and (
-                intestazioni_locali != COLONNE or list(correnti.items()) != list(finali.items())
+                    aggiunte[identificativo] = riga
+            da_salvare = finali | aggiunte if aggiunte else finali
+            if (da_salvare or intestazioni_locali) and (
+                intestazioni_locali != COLONNE or list(correnti.items()) != list(da_salvare.items())
             ):
-                self.locale.scrivi(finali)
-        return totale
+                self.locale.scrivi(da_salvare)
+        return finali
 
     def _unisci(self, locali, online, pendente):
         unione = online.copy()

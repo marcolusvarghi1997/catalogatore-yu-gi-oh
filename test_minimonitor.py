@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -10,6 +11,8 @@ from unittest.mock import MagicMock, PropertyMock, call, patch
 
 from PIL import ImageChops
 
+from archivio.stato import PENDENTE, blocco_esclusivo, salva_lavoro, scrivi_json
+from catalogo.locale import CatalogoLocale
 from minimonitor import counter
 
 
@@ -33,25 +36,27 @@ class MinimonitorTest(unittest.TestCase):
 
         with TemporaryDirectory() as cartella:
             conteggio = Path(cartella) / "conteggio.txt"
-            conteggio.write_text("31\n", encoding="ascii")
-            sheets = Path(cartella) / "conteggio_sheets.txt"
-            sheets.write_text("7\n", encoding="ascii")
+            conteggio.write_text("99\n", encoding="ascii")
+            stato = Path(cartella) / "stato_scanner.json"
+            sheets = Path(cartella) / "conteggi_sheets.json"
+            scrivi_json(stato, {"scatola": "BOX01", "carte": 31, "fase": "fotografia"})
+            scrivi_json(sheets, {"BOX01": 7, "BOX02": 3})
 
             def ricollega(_secondi):
                 if seconda.__enter__.called:
-                    conteggio.write_text("34\n", encoding="ascii")
+                    scrivi_json(stato, {"scatola": "BOX02", "carte": 5, "fase": "fotografia"})
                     sheets.write_text("invalido\n", encoding="ascii")
                     stop.set()
                 elif prima.__exit__.called:
-                    conteggio.write_text("33\n", encoding="ascii")
+                    scrivi_json(stato, {"scatola": "BOX02", "carte": 4, "fase": "fotografia"})
                 elif prima.__enter__.called:
-                    conteggio.write_text("32\n", encoding="ascii")
-                    sheets.write_text("9\n", encoding="ascii")
+                    scrivi_json(stato, {"scatola": "BOX01", "carte": 32, "fase": "fotografia"})
+                    scrivi_json(sheets, {"BOX01": 9, "BOX02": 3})
 
             with patch.object(counter, "comports", side_effect=[[], [com3], [com6]]), \
                     patch.object(counter.serial, "Serial", side_effect=[prima, seconda]) as apri, \
                     patch.object(counter, "BLOCCO_DISPLAY", Path(cartella) / "minimonitor.lock"), \
-                    patch.multiple(counter, COUNT_FILE=conteggio, COUNT_SHEETS=sheets), \
+                    patch.multiple(counter, COUNT_FILE=conteggio, COUNT_SHEETS=sheets, FILE_STATO=stato), \
                     patch.object(counter, "initialize") as inizializza, \
                     patch.object(counter, "show_count") as mostra, \
                     patch.object(counter, "print"), patch.object(stop, "wait", side_effect=ricollega):
@@ -61,9 +66,51 @@ class MinimonitorTest(unittest.TestCase):
         self.assertEqual(inizializza.call_args_list, [call(prima), call(seconda)])
         self.assertEqual(mostra.call_args_list, [
             call(prima, (31, 7), None), call(prima, (32, 9), (31, 7)),
-            call(seconda, (33, 9), None), call(seconda, (34, 9), (33, 9)),
+            call(seconda, (4, 3), None), call(seconda, (5, 3), (4, 3)),
         ])
         seconda.__exit__.assert_called_once()
+
+    def test_cambio_scatola_senza_conteggio_non_riusa_quello_della_precedente(self):
+        with TemporaryDirectory() as cartella:
+            stato = Path(cartella) / "stato_scanner.json"
+            sheets = Path(cartella) / "conteggi_sheets.json"
+            catalogo = Path(cartella) / "catalogo.csv"
+            scrivi_json(stato, {"scatola": "BOX01", "carte": 4, "fase": "fotografia"})
+            scrivi_json(sheets, {"BOX01": 3})
+            prima = counter.leggi_contatori(stato, sheets, catalogo)
+            self.assertEqual(prima, ("BOX01", 4, 3))
+            scrivi_json(stato, {"scatola": "BOX02", "carte": 1, "fase": "fotografia"})
+            self.assertEqual(counter.leggi_contatori(stato, sheets, catalogo, prima), ("BOX02", 1, 0))
+            sheets.write_text("42\n", encoding="ascii")
+            self.assertEqual(counter.leggi_contatori(stato, sheets, catalogo, prima), ("BOX02", 1, None))
+
+    def test_lo_scanner_fermo_mostra_i_totali_locali_e_di_sheets(self):
+        dati = Path(self.enterContext(TemporaryDirectory()))
+        coda = dati / "telegram_foto"
+        stato, sheets, blocco = (dati / nome for nome in ("stato.json", "sheets.json", "scanner.lock"))
+        catalogo = CatalogoLocale(dati / "catalogo.csv")
+        pendente = dati / PENDENTE.name
+        for id_, scatola in enumerate(("BOX01", "BOX01", "BOX02"), 1):
+            catalogo.registra({"ID scansione": id_, "Scatola": scatola})
+        scrivi_json(catalogo.azzeramenti_scatole, {"BOX01": 1})
+        for id_, scatola in (("000003", "BOX02"), ("000004", "BOX01"), ("000006", "BOX02")):
+            salva_lavoro(pendente, {"id": id_, "scatola": scatola}, {})
+        scrivi_json(pendente, {"id": "000006"})
+        scrivi_json(coda / "BOX02_000005.jpg.bozza", {})
+        scrivi_json(sheets, {"BOX01": 1, "BOX02": 2})
+        vecchio = (datetime.now().astimezone() - timedelta(minutes=2)).isoformat()
+
+        def leggi():
+            return counter.leggi_contatori(stato, sheets, catalogo.percorso)
+
+        with patch("archivio.foto.CARTELLA_CODA_FOTO", coda), patch.object(counter, "BLOCCO_SCANNER", blocco):
+            self.assertEqual(leggi(), (None, 4, 3))
+            scrivi_json(stato, {"scatola": "BOX01", "carte": 2, "fase": "fotografia", "aggiornato": vecchio})
+            with blocco_esclusivo(blocco):
+                self.assertEqual(leggi(), ("BOX01", 2, 1))
+            self.assertEqual(leggi(), (None, 4, 3))
+            scrivi_json(stato, {"scatola": "BOX01", "carte": 2, "fase": "fermo"})
+            self.assertEqual(leggi(), (None, 4, 3))
 
     def test_i_due_contatori_hanno_colori_diversi_e_si_aggiornano_indipendentemente(self):
         precedente = counter.render(99999, 270)

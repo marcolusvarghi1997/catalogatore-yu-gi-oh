@@ -121,11 +121,12 @@
         <h2>Manutenzione da Telegram</h2>
         <p><code>/servo</code> aziona il servomotore per un ciclo completo. <code>/motore</code> fa girare il motore DC al 60% PWM per 0,5 secondi. <code>/piattaforma</code> apre e richiude la piattaforma e verifica l’IR.</p>
         <p><code>/ciclorecupero</code> avvia il recupero manuale con il firmware con protocollo 10. Il recupero automatico e quello manuale fanno fino a 5 tentativi con solo motore DC al 60%, poi fino a 20 con DC e stepper. I motori si fermano appena l’IR si libera. La scansione riparte dalle foto e completa lo scarico prima di alimentare un’altra carta.</p>
+        <p>Il bot invia un avviso quando inizia il recupero automatico e lo cancella quando lo scanner conferma che il sensore IR è libero. Se il blocco persiste, l’avviso resta in chat.</p>
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh/blob/main/esp32/firmware/catalogatore/catalogatore.ino">Firmware ESP32</a>
       </div>
       <div>
         <h2>Scansioni e contatori</h2>
-        <p>Il contatore turchese mostra il totale delle carte riconosciute su Google Sheets. Le carte segnate <strong>🟨 Da riguardare</strong> entrano nel totale dopo il completamento.</p>
+        <p>Il display mostra in bianco le carte scaricate e in turchese quelle riconosciute completamente su Google Sheets. Durante una scansione mostra i conteggi della scatola attiva. A scanner fermo mostra i totali di tutte le scatole. Le carte segnate <strong>🟨 Da riguardare</strong> entrano nel turchese dopo il completamento e la pubblicazione.</p>
         <p><code>/azzeracontatore</code> azzera il conteggio della scatola. Riprendendo la stessa scatola, il totale richiesto conta le nuove carte. Foto e righe precedenti restano disponibili e gli ID continuano dal progressivo globale.</p>
         <p>Il bot indica il motivo della fine scansione e l’eventuale coda OCR. In Webcam puoi avviare la diretta USB o chiedere uno snapshot. La webcam si libera anche se il bot si arresta all’improvviso.</p>
       </div>
