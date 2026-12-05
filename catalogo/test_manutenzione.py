@@ -403,7 +403,7 @@ class ManutenzioneTest(unittest.TestCase):
         italiano = {"id": 12527118, "name": "Cassimolare", "name_en": "Cassimolar", "card_sets": [
             {"set_code": "PHHY-IT093", "set_name": "Ipernova Fotonica"}]}
         base = "https://www.cardmarket.com/en/YuGiOh/Products/Singles/Photon-Hypernova/Cassimolar"
-        link_en, link_it = f"{base}?language=1", f"{base}?language=5"
+        link_en = f"{base}?language=1"
         _, riga = locale.registra({"ID scansione": "1", "Codice set": "PHHY-IT093",
                                    "Set": "Ipernova Fotonica", "Rarità": "Common", "Lingua": "IT",
                                    "Prezzo Cardmarket (€)": "0.15", "Link Cardmarket": link_en})
@@ -418,7 +418,7 @@ class ManutenzioneTest(unittest.TestCase):
                 patch.object(manutenzione, "leggi_carte", side_effect=([inglese], [italiano])), \
                 patch.object(manutenzione, "cambio_usd", return_value=Decimal("1")), \
                 patch.object(manutenzione, "TCGPlayer", return_value=provider), \
-                patch.object(manutenzione, "quotazioni_euro", return_value={chiave: (None, link_it)}):
+                patch.object(manutenzione, "quotazioni_euro", return_value={chiave: ("0.12", base)}):
             self.assertEqual(manutenzione.aggiorna_valori(), (1, 1))
         provider.offerte_usd.assert_called_once_with("PHHY-EN093", "Photon Hypernova", "Common", nome_carta="Cassimolar")
         self.assertEqual(locale.leggi()[1][riga[0]][CELLE_VALORE], ["0.1", "0.15", tcg_link, link_en])

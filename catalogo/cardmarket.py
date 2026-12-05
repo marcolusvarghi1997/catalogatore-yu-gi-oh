@@ -161,60 +161,69 @@ def quotazioni_euro(sessione, chiavi, *, catalogo=CATALOGO_EN, cache=DATI / "pre
             secondo = punteggi[1][0] if len(punteggi) > 1 else 0
             abbinate[gruppo] = espansione if migliore >= .8 and migliore - secondo >= .1 else None
         riferimenti = prodotti.get((abbinate[gruppo], nome), ())
-        if richiesta.lingua or richiesta.rarita:
-            if len(riferimenti) == 1:
-                collegamenti[chiave] = (equivalente.set, equivalente.nome)
-        if not richiesta.lingua and (not richiesta.rarita or len(riferimenti) == 1):
+        if len(riferimenti) == 1:
+            collegamenti[chiave] = (equivalente.set, equivalente.nome)
+        if riferimenti and (len(riferimenti) == 1 or not (richiesta.lingua or richiesta.rarita)):
             ids_per_carta[chiave] = riferimenti
 
-    ids = {id_ for riferimenti in ids_per_carta.values() for id_ in riferimenti}
-    prezzi = {}
-    if ids:
-        for quotazione in _feed(sessione, cache, "priceGuide/price_guide_3.json", "priceGuides"):
-            id_ = quotazione["idProduct"]
-            if id_ not in ids:
-                continue
-            for campo in ("low", "low-foil"):
-                if isinstance(quotazione.get(campo), (float, int)):
-                    prezzo = Decimal(str(quotazione[campo]))
-                    if prezzo.is_finite() and prezzo > 0:
-                        prezzi[id_, campo] = prezzo
     esito = {}
     offerte_sospese = False
     prezzi_filtrati = {}
     for chiave in chiavi:
         richiesta = Stampa(*chiave)
-        if richiesta.lingua:
-            prodotto = collegamenti.get(chiave)
-            if not prodotto:
-                esito[chiave] = None, None
-                continue
-            esito[chiave] = None, _link(*prodotto, richiesta.lingua)
-            for lingua in dict.fromkeys((richiesta.lingua, "EN")):
-                if lingua not in LINGUE:
-                    continue
-                link = _link(*prodotto, lingua)
-                if link not in prezzi_filtrati and not offerte_sospese:
-                    try:
-                        prezzi_filtrati[link] = _prezzo_in_lingua(sessione, link, lingua)
-                    except OSError as errore:
-                        risposta = getattr(errore, "response", None)
-                        if risposta is None or risposta.status_code in {401, 403, 429, 503}:
-                            offerte_sospese = True
-                        print(f"Offerte Cardmarket non disponibili · {lingua} · {type(errore).__name__}")
-                prezzo = prezzi_filtrati.get(link)
-                if prezzo is not None:
-                    esito[chiave] = testo_cella(prezzo, COLONNA_CARDMARKET), link
-                    break
-            continue
-        campi = ("low",) if richiesta.rarita else ("low", "low-foil")
-        minimo = min(((prezzi[id_, campo], id_) for id_ in ids_per_carta.get(chiave, ())
-                      for campo in campi if (id_, campo) in prezzi), default=None)
-        if minimo is None:
+        if not richiesta.lingua:
             esito[chiave] = "", ""
-        else:
+            continue
+        prodotto = collegamenti.get(chiave)
+        esito[chiave] = (None, _link(*prodotto, richiesta.lingua)) if prodotto else (None, None)
+        if not prodotto:
+            continue
+        for lingua in dict.fromkeys((richiesta.lingua, "EN")):
+            if lingua not in LINGUE:
+                continue
+            link = _link(*prodotto, lingua)
+            if link not in prezzi_filtrati and not offerte_sospese:
+                try:
+                    prezzi_filtrati[link] = _prezzo_in_lingua(sessione, link, lingua)
+                except OSError as errore:
+                    risposta = getattr(errore, "response", None)
+                    if risposta is None or risposta.status_code in {401, 403, 429, 503}:
+                        offerte_sospese = True
+                    print(f"Offerte Cardmarket non disponibili · {lingua} · {type(errore).__name__}")
+            prezzo = prezzi_filtrati.get(link)
+            if prezzo is not None:
+                esito[chiave] = testo_cella(prezzo, COLONNA_CARDMARKET), link
+                break
+
+    da_listino = {chiave: riferimenti for chiave, riferimenti in ids_per_carta.items() if not esito[chiave][0]}
+    if not da_listino:
+        return esito
+    try:
+        listino = _feed(sessione, cache, "priceGuide/price_guide_3.json", "priceGuides")
+    except (OSError, ValueError, KeyError, TypeError) as errore:
+        print(f"Listino Cardmarket non disponibile · {type(errore).__name__}")
+        return {chiave: (None, link or None) if chiave in da_listino else (prezzo, link)
+                for chiave, (prezzo, link) in esito.items()}
+    ids = {id_ for riferimenti in da_listino.values() for id_ in riferimenti}
+    prezzi = {}
+    for quotazione in listino:
+        id_ = quotazione["idProduct"]
+        if id_ not in ids:
+            continue
+        for campo in ("low", "low-foil"):
+            if isinstance(quotazione.get(campo), (float, int)):
+                prezzo = Decimal(str(quotazione[campo]))
+                if prezzo.is_finite() and prezzo > 0:
+                    prezzi[id_, campo] = prezzo
+    for chiave, riferimenti in da_listino.items():
+        richiesta = Stampa(*chiave)
+        campi = ("low",) if richiesta.rarita else ("low", "low-foil")
+        minimo = min(((prezzi[id_, campo], id_) for id_ in riferimenti
+                      for campo in campi if (id_, campo) in prezzi), default=None)
+        if minimo is not None:
             prezzo, prodotto = minimo
             nome = collegamenti.get(chiave)
+            # Il listino base non espone la lingua delle offerte.
             link = _link(*nome, "") if nome else f"https://www.cardmarket.com/en/YuGiOh/Products?idProduct={prodotto}"
             esito[chiave] = (testo_cella(prezzo, COLONNA_CARDMARKET), link)
     return esito

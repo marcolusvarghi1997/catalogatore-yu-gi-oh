@@ -242,9 +242,12 @@ def aggiorna_valori(preventivi=None):
         if prezzo is None:
             continue
         riga = righe[identificativo]
-        if prezzo[1] is None and riga[CELLE_VALORE][1]:
-            # Il link identifica la lingua del prezzo già pubblicato.
-            prezzo = (*prezzo[:3], None)
+        _, cm_attuale, _, link_attuale = riga[CELLE_VALORE]
+        filtro = r"[?&]language=[0-9]+(?:&|$)"
+        solo_listino = prezzo[1] and not re.search(filtro, prezzo[3] or "")
+        if cm_attuale and (prezzo[1] is None or (solo_listino and re.search(filtro, link_attuale))):
+            # Un prezzo da offerte filtrate conserva il suo link e prevale sul listino base.
+            prezzo = (prezzo[0], None, prezzo[2], None)
         if _prezzi_diversi(riga, prezzo):
             proposte[identificativo] = (_edizione(riga), prezzo)
     if not proposte:

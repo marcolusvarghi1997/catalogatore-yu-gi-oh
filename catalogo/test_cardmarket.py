@@ -45,10 +45,24 @@ class TestCardmarket(TestCase):
         sessione.reset_mock()
         blocco = requests.Response()
         blocco.status_code = 403
+        listino = {"priceGuides": [{"idProduct": 695357, "low": 0.32}]}
+
+        def sito_bloccato(url, **_):
+            if url == link_it:
+                raise requests.HTTPError(response=blocco)
+            self.assertTrue(url.endswith("/priceGuide/price_guide_3.json"))
+            return Mock(content=json.dumps(listino).encode(), **{"json.return_value": listino})
+
+        sessione.get.side_effect = sito_bloccato
+        self.assertEqual(quotazioni_euro(sessione, [it, en], cache=dati, inglesi=[inglese], equivalenti=stampe),
+                         {it: ("0.32", base), en: ("0.32", base)})
+        self.assertEqual(sessione.get.call_count, 2)
+
+        sessione.reset_mock()
+        (dati / "price_guide_3.json").unlink()
         sessione.get.side_effect = requests.HTTPError(response=blocco)
         self.assertEqual(quotazioni_euro(sessione, [it, en], cache=dati, inglesi=[inglese], equivalenti=stampe),
                          {it: (None, link_it), en: (None, link_en)})
-        sessione.get.assert_called_once()
 
     def test_minimo_in_euro_del_set_corretto_e_riuso_dei_feed(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
