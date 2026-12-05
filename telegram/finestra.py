@@ -75,6 +75,7 @@ def main():
           ExitStack() as file_aperti):
         radice = tk.Tk()
         radice.title("Catalogatore Yu-Gi-Oh!")
+        radice.iconbitmap(str(Path(__file__).with_name("bot-telegram.ico")))
         radice.minsize(480, 300)
         radice.geometry("1000x640")
         radice.state("zoomed")
