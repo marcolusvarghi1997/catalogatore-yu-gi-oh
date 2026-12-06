@@ -1,15 +1,42 @@
 """Console Windows per i processi di lavoro del bot."""
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from datetime import datetime
 import os
 from pathlib import Path
 import subprocess
 import sys
+from threading import Lock
 from traceback import print_exc
 
 
 CARTELLA_TERMINALI = "CATALOGATORE_CARTELLA_TERMINALI"
 PRINCIPALI = ("Telegram", "OCR", "Google Sheets", "Display Turing")
+
+
+class FlussoConData:
+    def __init__(self, flusso):
+        self.flusso = flusso
+        self.inizio_riga = True
+        self.blocco = Lock()
+
+    def write(self, testo):
+        with self.blocco:
+            for riga in testo.splitlines(keepends=True):
+                if self.inizio_riga and riga.strip():
+                    riga = f"[{datetime.now():%d/%m/%Y %H:%M:%S}] {riga}"
+                    self.inizio_riga = False
+                self.flusso.write(riga)
+                if riga.endswith(("\r", "\n")):
+                    self.inizio_riga = True
+        return len(testo)
+
+    def flush(self):
+        with self.blocco:
+            self.flusso.flush()
+
+    def __getattr__(self, nome):
+        return getattr(self.flusso, nome)
 
 
 def ultima_riga(percorso):
@@ -107,14 +134,15 @@ def processi_legati_al_bot(*, includi_processo_corrente=False):
 def esegui_in_terminale(titolo, funzione, args=(), kwargs=None):
     if cartella := os.environ.get(CARTELLA_TERMINALI):
         percorso = Path(cartella) / f"{titolo}.log"
-        with (percorso.open("a", encoding="utf-8", buffering=1, errors="replace") as log,
-              redirect_stdout(log), redirect_stderr(log)):
-            print(f"Avvio · {titolo}", flush=True)
-            try:
-                return funzione(*args, **(kwargs or {}))
-            except Exception:
-                print_exc()
-                raise
+        with percorso.open("a", encoding="utf-8", buffering=1, errors="replace") as log:
+            registro = FlussoConData(log)
+            with redirect_stdout(registro), redirect_stderr(registro):
+                print(f"Avvio · {titolo}", flush=True)
+                try:
+                    return funzione(*args, **(kwargs or {}))
+                except Exception:
+                    print_exc()
+                    raise
     if os.name == "nt":
         from ctypes import windll
 
@@ -122,7 +150,7 @@ def esegui_in_terminale(titolo, funzione, args=(), kwargs=None):
         console.FreeConsole()
         if console.AllocConsole():
             console.SetConsoleTitleW(f"Catalogatore Yu-Gi-Oh! - {titolo}")
-            sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1, errors="replace")
+            sys.stdout = FlussoConData(open("CONOUT$", "w", encoding="utf-8", buffering=1, errors="replace"))
             sys.stderr = sys.stdout
         else:
             print(f"Console separata non disponibile · {titolo}", file=sys.stderr, flush=True)
@@ -138,8 +166,15 @@ def mostra_log(titolo, percorso):
     avvio = ("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " if cartella else
              "$Host.UI.RawUI.WindowTitle = 'Catalogatore Yu-Gi-Oh! - ' + $env:CATALOGATORE_TITOLO_LOG; ")
     comando = ["powershell.exe", "-NoProfile", "-Command", avvio +
-               "Write-Output ('Avvio · ' + $env:CATALOGATORE_TITOLO_LOG); "
-               "Get-Content -LiteralPath $env:CATALOGATORE_FILE_LOG -Encoding UTF8 -Wait"]
+               "function Scrivi-Riga($riga) { "
+               "  if ([string]::IsNullOrWhiteSpace($riga)) { Write-Output $riga } else { "
+               "    $data = [datetime]::Now.ToString('dd/MM/yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture); "
+               "    '[{0}] {1}' -f $data, $riga "
+               "  } "
+               "}; "
+               "Scrivi-Riga ('Avvio · ' + $env:CATALOGATORE_TITOLO_LOG); "
+               "Get-Content -LiteralPath $env:CATALOGATORE_FILE_LOG -Encoding UTF8 -Wait 2>&1 | "
+               "ForEach-Object { Scrivi-Riga ([string]$_) }"]
     try:
         if cartella:
             with (Path(cartella) / f"{titolo}.log").open("ab") as log:

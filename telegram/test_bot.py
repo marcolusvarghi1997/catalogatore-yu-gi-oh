@@ -1246,8 +1246,9 @@ class TestBot(TestCase):
     def test_terminali_risponde_in_privato_da_comando_e_menu_con_le_righe_correnti(self):
         chat = {"id": 123, "type": "private"}
         token = "99:token-finto"
+        timbro = "[06/12/2026 13:43:02]"
         acquisizione = self.dati / "Acquisizione.log"
-        acquisizione.write_bytes(f"Prima riga\r\nRitaglio <60°> & {token}\r\n\r\n".encode("utf-8"))
+        acquisizione.write_bytes(f"Prima riga\r\n{timbro} Ritaglio <60°> & {token}\r\n\r\n".encode("utf-8"))
         (self.dati / "altro.txt").write_text("Estraneo", encoding="utf-8")
         aggiornamenti = [{"update_id": id_, "message": {
             "chat": origine, "message_id": id_, "text": "/terminali",
@@ -1268,25 +1269,28 @@ class TestBot(TestCase):
             if metodo in {"sendMessage", "editMessageText"}:
                 risposte.append(payload)
             if metodo == "sendMessage":
-                acquisizione.write_text("Scatto successivo", encoding="utf-8")
+                acquisizione.write_text(f"{timbro} Scatto successivo", encoding="utf-8")
 
         with patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: str(self.dati)}), \
-                patch.object(bot, "api_telegram", side_effect=api):
+                patch.object(bot, "api_telegram", side_effect=api), \
+                patch.object(terminali, "datetime", wraps=datetime) as orologio:
+            orologio.now.return_value = datetime(2026, 12, 6, 13, 43, 2)
             self.assertEqual(terminali.esegui_in_terminale("Telegram", bot.ascolta, (token, 123)), 0)
 
         comando, menu, pulsante = risposte
         self.assertIn({"text": "/terminali", "callback_data": "esegui:terminali"},
                       [riga[0] for riga in menu["reply_markup"]["inline_keyboard"]])
-        righe = ["Telegram · Bot del catalogatore in ascolto.", "OCR · Nessuna riga.",
+        righe = [f"Telegram · {timbro} Bot del catalogatore in ascolto.", "OCR · Nessuna riga.",
                  "Google Sheets · Nessuna riga.", "Display Turing · Nessuna riga."]
         self.assertEqual(comando["text"].split("\n\n")[1].splitlines(),
-                         [*righe, "Acquisizione · Ritaglio &lt;60°&gt; &amp; [token omesso]"])
+                         [*righe, f"Acquisizione · {timbro} Ritaglio &lt;60°&gt; &amp; [token omesso]"])
         self.assertEqual(pulsante["message_id"], 81)
         self.assertEqual(pulsante["text"].split("\n\n")[1].splitlines(),
-                         [*righe, "Acquisizione · Scatto successivo"])
+                         [*righe, f"Acquisizione · {timbro} Scatto successivo"])
 
     def test_terminali_mantiene_tutte_le_righe_entro_il_limite_di_telegram(self):
-        riga_lunga = "📸" * 5000
+        timbro = "[06/12/2026 13:43:02]"
+        riga_lunga = f"{timbro} " + "📸" * 5000
         log = self.dati / "Telegram.log"
         log.write_text(f"Prima riga\n{riga_lunga}\n\n", encoding="utf-8")
         with patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: str(self.dati)}):
@@ -1295,6 +1299,7 @@ class TestBot(TestCase):
         corpo = unescape(risposta.split("\n\n")[1])
         self.assertLessEqual(len(corpo.encode("utf-16-le")) // 2, 4096 - len("Terminali\n\n"))
         self.assertEqual([riga.partition(" · ")[0] for riga in corpo.splitlines()], list(terminali.PRINCIPALI))
+        self.assertTrue(corpo.splitlines()[0].startswith(f"Telegram · {timbro}"))
         self.assertTrue(corpo.splitlines()[0].endswith("…"))
 
     def test_terminali_indica_come_avviare_la_finestra_quando_mancano_i_registri(self):

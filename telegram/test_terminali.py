@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+from datetime import datetime
 import os
 from pathlib import Path
 import subprocess
@@ -67,9 +68,13 @@ with (patch.object(finestra, "processi_legati_al_bot", return_value=nullcontext(
                          [(x, y), (destra, y), (x, basso), (destra, basso)])
         self.assertEqual(len(finestra.schede.tabs()), 1)
 
-        terminali.esegui_in_terminale("Telegram", print, ("Bot in ascolto",))
+        with patch.object(terminali, "datetime", wraps=datetime) as orologio:
+            orologio.now.return_value = datetime(2026, 12, 6, 13, 43, 2)
+            for titolo in PRINCIPALI:
+                terminali.esegui_in_terminale(titolo, print, (f"Riga di {titolo}",))
         finestra.aggiorna()
-        self.assertIn("Bot in ascolto", finestra.pannelli["Telegram"].get("1.0", "end"))
+        for titolo in PRINCIPALI:
+            self.assertIn(f"[06/12/2026 13:43:02] Riga di {titolo}", finestra.pannelli[titolo].get("1.0", "end"))
         terminali.esegui_in_terminale("Acquisizione", print, ("Prima carta",))
         finestra.aggiorna()
         terminali.esegui_in_terminale("Acquisizione", print, ("Seconda carta",))
@@ -77,8 +82,8 @@ with (patch.object(finestra, "processi_legati_al_bot", return_value=nullcontext(
         self.assertEqual([finestra.schede.tab(tab, "text") for tab in finestra.schede.tabs()],
                          ["Console", "Acquisizione"])
         testo = finestra.pannelli["Acquisizione"].get("1.0", "end")
-        self.assertIn("Prima carta", testo)
-        self.assertIn("Seconda carta", testo)
+        self.assertRegex(testo, r"(?m)^\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] Prima carta$")
+        self.assertRegex(testo, r"(?m)^\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] Seconda carta$")
         self.assertEqual({pannello.cget("foreground") for pannello in finestra.pannelli.values()}, {"#ffffff"})
 
     def test_log_di_uno_strumento_esterno_arriva_nella_finestra(self):
@@ -97,9 +102,30 @@ with (patch.object(finestra, "processi_legati_al_bot", return_value=nullcontext(
                     if "Diretta avviata · qualità alta" in testo:
                         break
                     sleep(0.1)
-                self.assertIn("Diretta avviata · qualità alta", testo)
+                self.assertRegex(testo, r"(?m)^\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] Diretta avviata · qualità alta$")
             finally:
                 processo.terminate()
+
+
+class RegistroTerminaleTest(TestCase):
+    def test_data_e_ora_compaiono_una_volta_per_riga_su_stdout_e_stderr(self):
+        cartella = Path(self.enterContext(TemporaryDirectory()))
+
+        def emetti():
+            print("Prima", "riga", flush=True)
+            sys.stderr.write("Errore\n\nRipresa\rCompletato\n")
+
+        with patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: str(cartella)}), \
+                patch.object(terminali, "datetime", wraps=datetime) as orologio:
+            orologio.now.side_effect = [datetime(2026, 12, 6, 13, 43, secondi) for secondi in range(2, 7)]
+            terminali.esegui_in_terminale("Prezzi", emetti)
+        log = cartella / "Prezzi.log"
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), [
+            "[06/12/2026 13:43:02] Avvio · Prezzi", "[06/12/2026 13:43:03] Prima riga",
+            "[06/12/2026 13:43:04] Errore", "", "[06/12/2026 13:43:05] Ripresa",
+            "[06/12/2026 13:43:06] Completato",
+        ])
+        self.assertEqual(terminali.ultima_riga(log), "[06/12/2026 13:43:06] Completato")
 
 
 class ChiusuraBotTest(TestCase):
