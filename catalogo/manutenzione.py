@@ -266,10 +266,10 @@ def _valutabile(riga):
     return not rarita or not opzioni or rarita in {opzione.strip().casefold() for opzione in opzioni.split(",")}
 
 
-def aggiorna_valori(preventivi=None):
+def aggiorna_valori(preventivi=None, *, pubblica=None):
     locale = CatalogoLocale(FILE_CATALOGO)
-    google = CatalogoGoogle.da_ambiente()
-    CatalogoSincronizzato(locale, google).sincronizza()
+    if pubblica is None:
+        CatalogoSincronizzato(locale, CatalogoGoogle.da_ambiente()).sincronizza()
     with locale.transazione():
         _, righe = locale.leggi()
     da_valutare = {identificativo: _chiave_stampa(riga)
@@ -322,14 +322,16 @@ def aggiorna_valori(preventivi=None):
             proposte[identificativo] = (_edizione(riga), prezzo)
     if not proposte:
         return 0, len(da_valutare)
-    return pubblica_valori(locale, proposte), len(da_valutare)
+    aggiornate = pubblica_valori(locale, proposte) if pubblica is None else pubblica(proposte)
+    return aggiornate, len(da_valutare)
 
 
-def pubblica_valori(locale, proposte):
+def pubblica_valori(locale, proposte, *, google=None):
     with blocco_esclusivo(BLOCCO_PUBBLICAZIONE, attesa=2) as libero:
         if not libero or RESET_IN_CORSO.exists():
             raise OSError("Catalogo in manutenzione. Riprova l’aggiornamento prezzi tra poco.")
-        google = CatalogoGoogle.da_ambiente()
+        if google is None:
+            google = CatalogoGoogle.da_ambiente()
         with locale.allineamento():
             return _pubblica_valori(locale, google, proposte)
 

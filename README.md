@@ -75,6 +75,7 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/stopscan` | Ferma la scansione a fine carta. Il bot avvisa anche quando raggiunge il totale o scade l’attesa. |
 | `/status` | Mostra avanzamento, ESP32, livello IR, comandi ai motori e al servo, fotocamera Android, display e stato dei servizi. A riposo verifica la seriale e acquisisce una foto. |
 | `/riepilogo`, `/ultima`, `/errori` | Mostrano l’esito, i dati dell’ultima carta e gli errori recenti. `/ultima` include nome, codice set, codice univoco della carta, ID scansione e scatola. |
+| `/codaocr` | Mostra quante carte attendono o stanno completando l’OCR. Il comando è anche in **📊 Statistiche**. |
 | `/terminali` | Mostra l’ultima riga non vuota di ogni riquadro e scheda della finestra del catalogatore, nell’avvio con `Avvia catalogatore.cmd`. Il comando è anche in **📊 Statistiche**. |
 | `/turing` | Mostra gli stessi conteggi del display Turing, per la scatola in scansione oppure per tutte le scatole a scanner fermo. |
 | `/foto` | Scatta una foto dal telefono Android USB, con i motori fermi. |
@@ -167,7 +168,7 @@ Le carte capovolte vengono archiviate subito con nome, set e codice carta vuoti.
 
 Sotto ogni foto da verificare trovi le opzioni compatibili con i dati riconosciuti. Usa **Avanti** e **Indietro** per sfogliarle. **🗑 Scarta scansione** elimina foto e dati della bozza, per esempio quando la piattaforma era vuota. La bozza resta fuori da CSV e Google Sheets fino alla scelta. **📥 Archivia con dato mancante** salva la foto e i dati disponibili. Con **🟨 Da riguardare**, il bot conserva ID scansione, scatola, data, durata e foto e inserisce tre segnaposto univoci per nome, set e codice carta. Cerca **DA RIGUARDARE** nel CSV. In Google Sheets l’intera riga è gialla finché non compili nome, set e codice carta. Se il salvataggio fallisce, il bot ripropone la foto con **Carta ancora da aggiornare**. Puoi riaprire una foto disponibile con `/fotocarta ID`.
 
-Tocca **Compila a mano** e usa **Rispondi** sul messaggio con i campi richiesti. Puoi rispondere direttamente anche alla foto. Il pulsante è disponibile anche quando l’IR si è sbloccato e il catalogo non propone corrispondenze. Se manca un solo campo, scrivi direttamente il valore. Per più campi, usa `nome:`, `set:` e `id:` su righe separate. Gli errori di sincronizzazione vengono rimossi dalla chat dopo il successivo allineamento riuscito, entro il limite di cancellazione di Telegram. Restano consultabili nel registro locale.
+Tocca **Compila a mano** e usa **Rispondi** sul messaggio con i campi richiesti. Puoi rispondere direttamente anche alla foto. Il pulsante è disponibile anche quando l’IR si è sbloccato e il catalogo non propone corrispondenze. Se manca un solo campo, scrivi direttamente il valore. Per più campi, usa `nome:`, `set:` e `id:` su righe separate.
 
 ```text
 nome: Mago Nero
@@ -179,7 +180,9 @@ id: 46986414
 
 In caso di interruzione, `/pendente` mostra lo stato della carta sospesa e l’eventuale JPEG di recupero in `dati/`.
 
-Se correggi il nome, il codice set o il codice univoco direttamente in Google Sheets, il bot ricalcola i campi collegati, contrassegna i dati OCR come **Modifica manuale** e riallinea il CSV. Usa **Rarità possibili** per scegliere una variante nella colonna **Rarità**. Il bot controlla il foglio ogni 20 secondi e rinnova le quotazioni ogni 12 ore. Un cambio di rarità aggiorna la ricerca per entrambe le fonti. Usa `/aggiornavalori` per un aggiornamento manuale.
+Se correggi il nome, il codice set o il codice univoco direttamente in Google Sheets, il bot ricalcola i campi collegati, contrassegna i dati OCR come **Modifica manuale** e riallinea il CSV. Usa **Rarità possibili** per scegliere una variante nella colonna **Rarità**. Il bot controlla il foglio normalmente ogni 20 secondi. Il processo prezzi calcola le quotazioni dal CSV e passa gli aggiornamenti al processo Sheets. Le quotazioni vengono rinnovate ogni 12 ore. Un cambio di rarità aggiorna la ricerca per entrambe le fonti. Usa `/aggiornavalori` per un aggiornamento manuale.
+
+Se il catalogo è occupato, il ciclo automatico salta il giro. Dopo un errore temporaneo di collegamento il processo Sheets riprova dopo 20, 40, 80 e poi 120 secondi. Al terzo errore invia un avviso su Telegram. Il successivo allineamento riuscito ripristina la cadenza normale e rimuove gli avvisi di sincronizzazione dalla chat entro i limiti di Telegram. I dettagli restano nel registro locale.
 
 Le colonne sono **Prezzo TCGplayer (€)**, **Prezzo Cardmarket (€)**, **Link TCGplayer**, **Link Cardmarket**. I due listini usano il nome inglese e il set della stampa abbinata. TCGplayer usa il minimo della stampa inglese, convertito con il cambio BCE. Cardmarket prova prima le offerte nella lingua della carta, poi le offerte inglesi e infine il listino base, che pubblica il minimo senza indicare la lingua. Un prezzo già salvato con filtro ha priorità sul listino base. Il link usa il nome completo del set e riporta il filtro quando la quotazione proviene da offerte filtrate. Per le carte non inglesi, Google Sheets evidenzia in arancione chiarissimo le quotazioni inglesi o di base. I prezzi sono per singola carta e non includono la spedizione. [TCGplayer tramite TCGCSV](https://tcgcsv.com/docs) · [Cambio BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html) · [Listino Cardmarket](https://www.cardmarket.com/en/YuGiOh/Data/Price-Guide)
 

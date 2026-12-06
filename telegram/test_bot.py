@@ -32,16 +32,16 @@ def jpeg_di_prova():
         return file.getvalue()
 
 
-def ricerca_prezzi_lenta(avviata, riprendi, invio, preventivi):
-    def aggiorna_valori(cache):
+def ricerca_prezzi_lenta(avviata, riprendi, invio, preventivi, prezzi, automatica):
+    def aggiorna_valori(cache, *, pubblica):
         cache["pid"] = os.getpid()
         avviata.set()
         if not riprendi.wait(15):
             raise TimeoutError("Il test non ha sbloccato la ricerca prezzi.")
-        return 1, 1
+        return pubblica({"000001": "preventivo"}), 1
 
     with patch("catalogo.manutenzione.aggiorna_valori", side_effect=aggiorna_valori):
-        bot.esegui_aggiornamento_prezzi(invio, preventivi)
+        bot.esegui_aggiornamento_prezzi(invio, preventivi, prezzi, automatica)
 
 
 def acquisizione_finta(_scatola, _totale, _arresto, invio, _calibrazione):
@@ -645,6 +645,18 @@ class TestBot(TestCase):
             self.assertEqual(bot.comando_autorizzato({**privato, "text": testo}, 123), ("ciclorecupero", None))
         self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/piattaforma altro"}, 123))
         self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/ciclo altro"}, 123))
+
+    def test_codaocr_conta_le_carte_in_coda_ed_e_nel_menu_statistiche(self):
+        pulsanti = bot.tastiera("statistiche")["inline_keyboard"]
+        self.assertIn([{"text": "/codaocr", "callback_data": "esegui:codaocr"}], pulsanti)
+        comando = {"chat": {"id": 123, "type": "private"}, "text": "/codaocr"}
+        self.assertEqual(bot.comando_autorizzato(comando, 123), ("codaocr", None))
+        self.assertIn("Carte in coda · 0", bot.risposta_comando("codaocr"))
+
+        for identificativo in ("000001", "000002"):
+            salva_lavoro(bot.PENDENTE, {"id": identificativo}, {})
+        (self.dati / "ocr_pendente" / "in_scrittura.tmp").touch()
+        self.assertIn("Carte in coda · 2", bot.risposta_comando("codaocr"))
 
     def test_foto_retro_archiviata_senza_opzioni_anche_se_riaperta(self):
         foto = self.dati / "foto" / "SCT01" / "SCT01_20261202-100000_RETRO_aaaaaaaaaaaa.jpg"
@@ -1856,8 +1868,11 @@ class TestBot(TestCase):
 
     def test_ricerca_prezzi_e_scansione_possono_partire_in_parallelo(self):
         blocco = self.dati / "scanner.lock"
-        controllo = bot.ControlloScansione()
         contesto = get_context("spawn")
+        prezzi, sheets = contesto.Pipe()
+        self.enterContext(prezzi)
+        self.enterContext(sheets)
+        controllo = bot.ControlloScansione(prezzi=prezzi)
         ricerca_avviata, riprendi = contesto.Event(), contesto.Event()
         scansione_avviata = Event()
         ricerca = partial(ricerca_prezzi_lenta, ricerca_avviata, riprendi)
@@ -1868,13 +1883,21 @@ class TestBot(TestCase):
                 with bot.blocco_esclusivo(blocco) as libero:
                     self.assertTrue(libero)
                     self.assertIsNone(controllo.avvia_manutenzione("aggiornavalori"))
+                    self.assertTrue(sheets.poll(5))
+                    self.assertIsNone(sheets.recv())
+                    sheets.send((0, None))
                     self.assertTrue(ricerca_avviata.wait(5))
                 self.assertIn("Ricerca prezzi già in corso", controllo.avvia_manutenzione("aggiornavalori"))
                 self.assertIsNone(controllo.avvia("BOX7A", 1, ("99:token", 123, True)))
                 self.assertTrue(scansione_avviata.wait(5))
                 self.assertTrue(controllo.lavoro_prezzi.is_alive())
+                riprendi.set()
+                self.assertTrue(sheets.poll(5))
+                self.assertEqual(sheets.recv(), {"000001": "preventivo"})
+                sheets.send((1, None))
         finally:
             riprendi.set()
+            sheets.close()
             for lavoro in (controllo.lavoro, controllo.lavoro_prezzi):
                 if lavoro is not None:
                     lavoro.join(5)

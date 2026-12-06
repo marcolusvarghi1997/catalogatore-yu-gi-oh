@@ -324,17 +324,16 @@ class ManutenzioneTest(unittest.TestCase):
         self.assertTrue(manutenzione._prezzi_diversi(riga, (None, "", None, "")))
         self.assertTrue(manutenzione._prezzi_diversi(riga, ("", None, "", None)))
 
-        google = Mock()
-        google.leggi.return_value = locale.leggi()
+        pubblica = Mock(return_value=1)
         with patch.object(manutenzione, "FILE_CATALOGO", locale.percorso), \
-                patch.object(manutenzione.CatalogoGoogle, "da_ambiente", return_value=google), \
+                patch.object(manutenzione.CatalogoGoogle, "da_ambiente") as connetti, \
                 patch.object(manutenzione, "quotazioni_euro", return_value={chiave: ("", "")}), \
                 patch.object(manutenzione, "cambio_usd", return_value=Decimal("1")), \
-                patch.object(manutenzione, "minimo_euro", return_value=("", "")), \
-                patch.object(manutenzione, "pubblica_valori", return_value=1) as pubblica:
-            self.assertEqual(manutenzione.aggiorna_valori({chiave: ("", "", "", "")}), (1, 1))
+                patch.object(manutenzione, "minimo_euro", return_value=("", "")):
+            self.assertEqual(manutenzione.aggiorna_valori({chiave: ("", "", "", "")}, pubblica=pubblica), (1, 1))
+        connetti.assert_not_called()
         pubblica.assert_called_once()
-        proposta, valori = pubblica.call_args.args[1][identificativo]
+        proposta, valori = pubblica.call_args.args[0][identificativo]
         self.assertEqual(proposta[:2], (codice, nome_set))
         self.assertEqual(valori, ("", "", "", ""))
 

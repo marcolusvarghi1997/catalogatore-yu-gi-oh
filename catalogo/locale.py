@@ -20,6 +20,10 @@ RESET_IN_CORSO = DATI / "azzera_catalogo.json"
 FILE_CATALOGO = DATI / "catalogo_locale.csv"
 
 
+class CatalogoOccupato(OSError):
+    pass
+
+
 def leggi_azzeramento(percorso):
     try:
         azzeramento = json.loads(percorso.read_bytes())
@@ -50,7 +54,7 @@ class CatalogoLocale:
     def allineamento(self, *, attesa=2):
         with blocco_esclusivo(self.percorso.with_suffix(".allineamento.lock"), attesa=attesa) as libero:
             if not libero:
-                raise OSError("Catalogo in sincronizzazione. Riprova tra poco.")
+                raise CatalogoOccupato("Catalogo in sincronizzazione. Riprova tra poco.")
             yield
 
     def stato_scatola(self, scatola, *, azzera=False, pendenti=()):

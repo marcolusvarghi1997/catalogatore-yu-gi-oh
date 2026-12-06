@@ -1133,6 +1133,8 @@ def risposta_comando(comando):
         return stato_corrente()
     if comando == "riepilogo":
         return formatta_stato(leggi_json(FILE_STATO), riepilogo=True)
+    if comando == "codaocr":
+        return messaggio("Coda OCR", f"Carte in coda · {len(lavori_ocr(PENDENTE))}")
     if comando == "turing":
         from minimonitor.counter import MIN_DIGITS, leggi_contatori
 
@@ -1174,13 +1176,23 @@ def risposta_comando(comando):
         return errori_recenti()
 
 
-def esegui_aggiornamento_prezzi(invio, preventivi):
+def esegui_aggiornamento_prezzi(invio, preventivi, prezzi=None, automatica=False):
+    def pubblica(proposte):
+        prezzi.send(proposte)
+        aggiornate, dettaglio = prezzi.recv()
+        if aggiornate is None:
+            raise ValueError(dettaglio)
+        return aggiornate
+
     with invio:
         dettaglio = None
         try:
             from catalogo.manutenzione import aggiorna_valori
 
-            risultato = aggiorna_valori(preventivi)
+            if prezzi is not None and not automatica:
+                # Attendi il giro ordinario prima di leggere le correzioni manuali nel CSV.
+                pubblica(None)
+            risultato = aggiorna_valori(preventivi, pubblica=pubblica if prezzi is not None else None)
             aggiornate, esaminate = risultato
             print(f"Prezzi aggiornati · {aggiornate} su {esaminate} righe.", flush=True)
         except Exception as errore:
@@ -1301,7 +1313,7 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
 
 
 class ControlloScansione:
-    def __init__(self):
+    def __init__(self, *, prezzi=None):
         self.lavoro = None
         self.lavoro_foto = None
         self.lavoro_catalogo = None
@@ -1311,6 +1323,7 @@ class ControlloScansione:
         self.prossimo_aggiornamento = ora + INTERVALLO_VALORI
         self.prossime_nuove_carte = ora + INTERVALLO_NUOVE_CARTE
         self.preventivi = {}
+        self.prezzi = prezzi
         self.arresto = get_context("spawn").Event()
         self.avvisi = deque()
         self.arresti_in_attesa = []
@@ -1418,7 +1431,8 @@ class ControlloScansione:
                 ricezione, invio = contesto.Pipe(duplex=False)
                 with ricezione, invio:
                     processo = contesto.Process(target=esegui_in_terminale,
-                                               args=("Prezzi", esegui_aggiornamento_prezzi, (invio, self.preventivi)),
+                                               args=("Prezzi", esegui_aggiornamento_prezzi,
+                                                     (invio, self.preventivi, self.prezzi, automatica)),
                                                name="catalogatore-prezzi", daemon=True)
                     processo.start()
                     try:
@@ -1679,19 +1693,25 @@ def main():
             contesto = get_context("spawn")
             stop_servizi = contesto.Event()
             with ExitStack() as servizi:
+                prezzi_bot, prezzi_sheets = contesto.Pipe()
+                servizi.enter_context(prezzi_bot)
+                servizi.enter_context(prezzi_sheets)
                 ocr = ProcessoOCR(terminale=True)
                 ocr.avvia()
                 servizi.callback(ocr.termina)
                 try:
-                    for nome, titolo, funzione in (("display", "Display Turing", run),
-                                                   ("sheets", "Google Sheets", esegui_sincronizzazione)):
+                    for nome, titolo, funzione, opzioni in (
+                        ("display", "Display Turing", run, {}),
+                        ("sheets", "Google Sheets", esegui_sincronizzazione, {"prezzi": prezzi_sheets}),
+                    ):
                         processo = contesto.Process(target=esegui_in_terminale, daemon=True,
-                                                    args=(titolo, funzione, (), {"stop": stop_servizi}),
+                                                    args=(titolo, funzione, (), {"stop": stop_servizi, **opzioni}),
                                                     name=f"catalogatore-{nome}")
                         processo.start()
                         servizi.callback(processo.close)
                         servizi.callback(processo.join)
-                    return ascolta(*credenziali, verifica_ocr=ocr.verifica)
+                    prezzi_sheets.close()
+                    return ascolta(*credenziali, verifica_ocr=ocr.verifica, prezzi=prezzi_bot)
                 finally:
                     stop_servizi.set()
     return 0
@@ -1764,9 +1784,9 @@ def registra_problema(contesto, errore):
     print(f"{contesto} ({dettaglio}).", file=sys.stderr)
 
 
-def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
+def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
     avvio = int(time())
-    scansione = ControlloScansione()
+    scansione = ControlloScansione(prezzi=prezzi)
     diretta = Diretta(token, chat_id)
     richiesta_parametri = None
     richiesta_reset = None

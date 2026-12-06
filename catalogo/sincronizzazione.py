@@ -4,11 +4,13 @@ from collections import Counter
 from contextlib import suppress
 import sys
 
+import requests
+
 from archivio.stato import COUNT_SHEETS, registra_errore, scrivi_json
 
 from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi, dati_stampa_mancanti
 from .google_sheets import CatalogoGoogle
-from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
+from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, CatalogoOccupato
 from .schema import (
     CAMPI_GESTIONE_COPIA, CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE,
     DA_COMPLETARE, DA_RIGUARDARE, ESCLUSA, ESITO, I_STATO_COPIA, METADATI_SCANSIONE, campi_mancanti, riga_da_dati,
@@ -22,6 +24,8 @@ I_ESITO = COLONNE.index(ESITO)
 I_RICONOSCIMENTO = tuple(COLONNE.index(campo) for campo in CAMPI_RICONOSCIMENTO)
 I_GESTIONE_COPIA = tuple(COLONNE.index(campo) for campo in CAMPI_GESTIONE_COPIA)
 FASE_SINCRONIZZAZIONE = "sincronizzazione Google Sheets"
+INTERVALLO_SYNC = 20
+ATTESE_RETE = (INTERVALLO_SYNC, 40, 80, 120)
 
 
 def salva_conteggi_sheets(percorso, righe):
@@ -31,24 +35,61 @@ def salva_conteggi_sheets(percorso, righe):
     scrivi_json(percorso, riconosciute)
 
 
-def esegui_sincronizzazione(stop):
+def esegui_sincronizzazione(stop, *, prezzi=None):
     catalogo = None
     ultimo_errore = None
+    errori_rete = 0
     while not stop.is_set():
+        attesa = INTERVALLO_SYNC
+        allineato = False
         if not RESET_IN_CORSO.exists():
             try:
                 if catalogo is None:
                     catalogo = CatalogoSincronizzato(CatalogoLocale(FILE_CATALOGO), CatalogoGoogle.da_ambiente())
-                totale = catalogo.sincronizza(conteggi=COUNT_SHEETS)
+                totale = catalogo.sincronizza(conteggi=COUNT_SHEETS, attesa=0)
                 print(f"Google Sheets allineato · {totale} scansioni", flush=True)
+                allineato = True
                 ultimo_errore = None
+                errori_rete = 0
+            except CatalogoOccupato:
+                pass
             except Exception as errore:
                 messaggio = f"{type(errore).__name__}: {errore}"
-                if messaggio != ultimo_errore:
+                if isinstance(errore, (requests.Timeout, requests.ConnectionError, TimeoutError)) or (
+                    isinstance(errore, requests.HTTPError) and errore.response is not None
+                    and (errore.response.status_code == 429 or 500 <= errore.response.status_code < 600)
+                ):
+                    attesa = ATTESE_RETE[min(errori_rete, len(ATTESE_RETE) - 1)]
+                    errori_rete += 1
+                    print(f"Google Sheets · {messaggio} · nuovo tentativo tra {attesa} s", file=sys.stderr, flush=True)
+                    registra_errore(FASE_SINCRONIZZAZIONE, messaggio, inoltra_telegram=errori_rete == 3)
+                elif messaggio != ultimo_errore:
                     print(f"Google Sheets · {messaggio}", file=sys.stderr, flush=True)
                     registra_errore(FASE_SINCRONIZZAZIONE, messaggio)
                     ultimo_errore = messaggio
-        stop.wait(20)
+        if prezzi is not None:
+            try:
+                if prezzi.poll():
+                    proposte = prezzi.recv()
+                    prezzi.send(_esito_prezzi(catalogo if allineato else None, proposte))
+            except (BrokenPipeError, EOFError):
+                prezzi = None
+        stop.wait(attesa)
+
+
+def _esito_prezzi(catalogo, proposte):
+    if catalogo is None:
+        return None, "Attendi il prossimo allineamento con Google Sheets."
+    if proposte is None:
+        return 0, None
+    from .manutenzione import pubblica_valori
+
+    try:
+        return pubblica_valori(catalogo.locale, proposte, google=catalogo.google), None
+    except Exception as errore:
+        print(f"Google Sheets · pubblicazione prezzi · {type(errore).__name__}", file=sys.stderr, flush=True)
+        dettaglio = str(errore) if isinstance(errore, ValueError) else "Controlla il terminale e riprova."
+        return None, dettaglio
 
 
 class CatalogoSincronizzato:
@@ -56,8 +97,8 @@ class CatalogoSincronizzato:
         self.locale = locale
         self.google = google
 
-    def sincronizza(self, pendente=None, *, conteggi=None):
-        with self.locale.allineamento():
+    def sincronizza(self, pendente=None, *, conteggi=None, attesa=2):
+        with self.locale.allineamento(attesa=attesa):
             online = self._sincronizza(pendente)
             if conteggi is not None:
                 salva_conteggi_sheets(conteggi, online)

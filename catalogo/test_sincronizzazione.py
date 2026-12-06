@@ -3,14 +3,16 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+
+import requests
 
 from acquisizione.ocr import dati_stampati
 from archivio.stato import leggi_json
 
 from .correzioni import CAMPI_OCR, MANUALE
 from .google_sheets import CatalogoGoogle
-from .locale import CatalogoLocale
+from .locale import CatalogoLocale, CatalogoOccupato
 from .schema import (
     CELLE_VALORE, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_CON_EDIZIONE_ESTESA, COLONNE_ORIGINALI,
     COLONNE_PRECEDENTI, DA_RIGUARDARE, ESCLUSA, ESITO, I_SCATOLA_DESTINAZIONE, I_STATO_COPIA,
@@ -76,6 +78,45 @@ class TestSincronizzazione(TestCase):
         self.assertEqual(leggi_json(percorso), {"BOX01": 2, "BOX02": 1})
         self.google.scrivi.assert_called_once_with(6, [da_pubblicare])
         self.assertEqual(self.google.leggi.call_count, 2)
+
+    def test_il_servizio_salta_il_blocco_e_avvisa_una_volta_per_interruzione_di_rete(self):
+        quota = requests.Response()
+        quota.status_code = 429
+        errore_quota = requests.HTTPError("Quota superata", response=quota)
+        tentativi = [requests.ReadTimeout, CatalogoOccupato, requests.ConnectionError, errore_quota,
+                     requests.ReadTimeout, requests.ReadTimeout, 1,
+                     requests.ReadTimeout, requests.ReadTimeout, requests.ReadTimeout]
+        stop = Mock()
+        stop.is_set.side_effect = [False] * len(tentativi) + [True]
+        catalogo = Mock()
+        catalogo.sincronizza.side_effect = tentativi
+        with patch.object(sincronizzazione, "RESET_IN_CORSO", self.locale.percorso.with_suffix(".reset")), \
+                patch.object(sincronizzazione, "CatalogoSincronizzato", return_value=catalogo), \
+                patch.object(CatalogoGoogle, "da_ambiente", return_value=self.google), \
+                patch.object(sincronizzazione, "registra_errore") as registra:
+            sincronizzazione.esegui_sincronizzazione(stop)
+        self.assertEqual(stop.wait.call_args_list, [call(s) for s in (20, 20, 40, 80, 120, 120, 20, 20, 40, 80)])
+        self.assertEqual([c.kwargs["inoltra_telegram"] for c in registra.call_args_list],
+                         [False, False, True, False, False, False, False, True])
+        catalogo.sincronizza.assert_called_with(conteggi=sincronizzazione.COUNT_SHEETS, attesa=0)
+
+    def test_il_servizio_pubblica_i_prezzi_solo_dopo_una_sincronizzazione_riuscita(self):
+        stop = Mock()
+        stop.is_set.side_effect = [False, False, True]
+        prezzi = Mock()
+        prezzi.recv.side_effect = [{"000001": "prima proposta"}, {"000002": "seconda proposta"}]
+        catalogo = Mock(locale=self.locale, google=self.google)
+        catalogo.sincronizza.side_effect = [requests.ReadTimeout, 1]
+        with patch.object(sincronizzazione, "RESET_IN_CORSO", self.locale.percorso.with_suffix(".reset")), \
+                patch.object(sincronizzazione, "CatalogoSincronizzato", return_value=catalogo), \
+                patch.object(CatalogoGoogle, "da_ambiente", return_value=self.google), \
+                patch.object(sincronizzazione, "registra_errore"), \
+                patch("catalogo.manutenzione.pubblica_valori", return_value=1) as pubblica:
+            sincronizzazione.esegui_sincronizzazione(stop, prezzi=prezzi)
+        pubblica.assert_called_once_with(self.locale, {"000002": "seconda proposta"}, google=self.google)
+        self.assertEqual(prezzi.send.call_args_list, [
+            call((None, "Attendi il prossimo allineamento con Google Sheets.")), call((1, None)),
+        ])
 
     def test_revisione_salva_segnaposto_e_conserva_le_modifiche_manuali_al_foglio(self):
         nome_foto = f"BOX01_{self.id_scansione}.jpg"
