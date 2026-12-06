@@ -21,7 +21,7 @@ from archivio.stato import salva_lavoro
 from ciclo_scansione import Sessione
 from elabora_scansioni import elabora_scansione
 from minimonitor import counter
-from telegram import bot
+from telegram import bot, terminali
 
 
 def jpeg_di_prova():
@@ -1107,6 +1107,64 @@ class TestBot(TestCase):
         self.assertIn("Scegli una categoria", modifiche[-1]["text"])
         self.assertEqual(set(bot.COMANDI) - {"help", "start"},
                          {nome for _, comandi in bot.CATEGORIE.values() for nome in comandi})
+
+    def test_terminali_risponde_in_privato_da_comando_e_menu_con_le_righe_correnti(self):
+        chat = {"id": 123, "type": "private"}
+        token = "99:token-finto"
+        acquisizione = self.dati / "Acquisizione.log"
+        acquisizione.write_bytes(f"Prima riga\r\nRitaglio <60°> & {token}\r\n\r\n".encode("utf-8"))
+        (self.dati / "altro.txt").write_text("Estraneo", encoding="utf-8")
+        aggiornamenti = [{"update_id": id_, "message": {
+            "chat": origine, "message_id": id_, "text": "/terminali",
+        }} for id_, origine in enumerate((chat | {"id": 456}, chat | {"type": "group"}, chat), 1)]
+        for id_, azione, utente in ((4, "menu:statistiche", 123), (5, "esegui:terminali", 456),
+                                    (6, "esegui:terminali", 123)):
+            aggiornamenti.append({"update_id": id_, "callback_query": {
+                "id": str(id_), "from": {"id": utente}, "data": azione,
+                "message": {"chat": chat, "message_id": 81},
+            }})
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                if payload["offset"] > 6:
+                    raise KeyboardInterrupt
+                return aggiornamenti
+            if metodo in {"sendMessage", "editMessageText"}:
+                risposte.append(payload)
+            if metodo == "sendMessage":
+                acquisizione.write_text("Scatto successivo", encoding="utf-8")
+
+        with patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: str(self.dati)}), \
+                patch.object(bot, "api_telegram", side_effect=api):
+            self.assertEqual(terminali.esegui_in_terminale("Telegram", bot.ascolta, (token, 123)), 0)
+
+        comando, menu, pulsante = risposte
+        self.assertIn({"text": "/terminali", "callback_data": "esegui:terminali"},
+                      [riga[0] for riga in menu["reply_markup"]["inline_keyboard"]])
+        righe = ["Telegram · Bot del catalogatore in ascolto.", "OCR · Nessuna riga.",
+                 "Google Sheets · Nessuna riga.", "Display Turing · Nessuna riga."]
+        self.assertEqual(comando["text"].split("\n\n")[1].splitlines(),
+                         [*righe, "Acquisizione · Ritaglio &lt;60°&gt; &amp; [token omesso]"])
+        self.assertEqual(pulsante["message_id"], 81)
+        self.assertEqual(pulsante["text"].split("\n\n")[1].splitlines(),
+                         [*righe, "Acquisizione · Scatto successivo"])
+
+    def test_terminali_mantiene_tutte_le_righe_entro_il_limite_di_telegram(self):
+        riga_lunga = "📸" * 5000
+        log = self.dati / "Telegram.log"
+        log.write_text(f"Prima riga\n{riga_lunga}\n\n", encoding="utf-8")
+        with patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: str(self.dati)}):
+            self.assertEqual(terminali.ultima_riga(log), riga_lunga)
+            risposta = bot.terminali_recenti("99:token-finto")
+        corpo = unescape(risposta.split("\n\n")[1])
+        self.assertLessEqual(len(corpo.encode("utf-16-le")) // 2, 4096 - len("Terminali\n\n"))
+        self.assertEqual([riga.partition(" · ")[0] for riga in corpo.splitlines()], list(terminali.PRINCIPALI))
+        self.assertTrue(corpo.splitlines()[0].endswith("…"))
+
+    def test_terminali_indica_come_avviare_la_finestra_quando_mancano_i_registri(self):
+        with patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: ""}):
+            self.assertIn("Avvia catalogatore.cmd", bot.terminali_recenti("99:token-finto"))
 
     def test_turing_risponde_con_i_due_conteggi_solo_nella_chat_autorizzata(self):
         conteggi = self.dati / "conteggi_sheets.json"

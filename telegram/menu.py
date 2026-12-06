@@ -28,6 +28,7 @@ COMANDI = {
     "ultima": "Nome, set e identificativi dell’ultima carta catalogata",
     "pendente": "Scansione in corso o da verificare",
     "errori": "Ultimi tre errori del catalogatore",
+    "terminali": "Ultima riga di ogni terminale nella finestra del catalogatore",
     "puliscichat": "Cancella i messaggi recenti della chat privata (entro 48 ore)",
     "help": "Elenco dei comandi disponibili",
     "start": "Apri la guida del catalogatore",
@@ -36,7 +37,7 @@ COMANDI = {
 CATEGORIE = {
     "scansione": ("📸 Scansione", ("startscan", "stopscan", "status", "foto", "pendente")),
     "webcam": ("🎥 Webcam", ("live", "stoplive", "snapshot", "livestatus")),
-    "statistiche": ("📊 Statistiche", ("riepilogo", "turing", "ultima", "errori")),
+    "statistiche": ("📊 Statistiche", ("riepilogo", "turing", "ultima", "errori", "terminali")),
     "archivio": ("🗂️ Archivio", ("catalogo", "catalogocsv", "fotocarta", "aggiornavalori")),
     "manutenzione": ("🛠️ Manutenzione", ("servo", "motore", "piattaforma", "ciclorecupero", "sincronizza", "archiviapendente")),
     "impostazioni": ("⚙️ Impostazioni", ("azzeracontatore", "azzerascatola", "azzeracatalogo",

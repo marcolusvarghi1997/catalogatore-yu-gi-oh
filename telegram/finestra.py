@@ -9,10 +9,7 @@ from tempfile import TemporaryDirectory
 import tkinter as tk
 from tkinter import ttk
 
-from telegram.terminali import CARTELLA_TERMINALI, esegui_in_terminale, processi_legati_al_bot
-
-
-PRINCIPALI = ("Telegram", "OCR", "Google Sheets", "Display Turing")
+from telegram.terminali import CARTELLA_TERMINALI, PRINCIPALI, esegui_in_terminale, processi_legati_al_bot
 
 
 def esegui_bot(cartella):

@@ -50,7 +50,7 @@ from esp32.windows import diagnostica_esp32, porta_esp32
 from servizio_ocr import ProcessoOCR
 from telegram.diretta import Diretta
 from telegram.menu import CATEGORIE, COMANDI, categoria_comando, tastiera
-from telegram.terminali import esegui_in_terminale
+from telegram.terminali import esegui_in_terminale, ultime_righe_terminali
 
 
 CURSORE = DATI / "telegram_cursore.json"
@@ -998,6 +998,20 @@ def errori_recenti():
     return messaggio("Errori recenti", *reversed(ultimi))
 
 
+def terminali_recenti(token):
+    titolo = "Terminali"
+    righe = [f"{nome} · {riga.replace(token, '[token omesso]')}"
+             for nome, riga in ultime_righe_terminali().items()]
+    if not righe:
+        return messaggio(titolo, "Avvia l’app con Avvia catalogatore.cmd per leggere i terminali.")
+    testo = "\n".join(righe)
+    limite = 4096 - len(titolo) - 2
+    if len(testo.encode("utf-16-le")) > limite * 2:
+        per_riga = (limite - len(righe) + 1) // len(righe)
+        testo = "\n".join(limita_testo(riga, per_riga) for riga in righe)
+    return messaggio(titolo, testo)
+
+
 def risposta_comando(comando):
     if comando == "catalogo":
         id_foglio = quote(id_foglio_configurato(), safe="")
@@ -1809,6 +1823,9 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
             elif comando == "status":
                 testo = stato_corrente(scansione.stato_recupero)
                 riuscito = True
+            elif comando == "terminali":
+                testo = terminali_recenti(token)
+                riuscito = True
             elif comando == "live":
                 url = diretta.avvia()
                 menu = tastiera("webcam")
@@ -2041,7 +2058,9 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                         risposta = richiesta_parametri
                     if richiesta or risposta:
                         comando, argomento = richiesta or (risposta[1], testo_ricevuto)
-                        print(f"Comando Telegram · /{comando}")
+                        # La lettura non deve sovrascrivere l'ultimo evento nel riquadro Telegram.
+                        if comando != "terminali":
+                            print(f"Comando Telegram · /{comando}")
                         if comando in comandi_diretti or comando in {"stopscan", "salva_calibrazione"}:
                             # Una risposta persa non deve rieseguire un comando con effetti.
                             salva_cursore(update=offset, update_salvato_il=int(time()))

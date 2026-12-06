@@ -9,6 +9,42 @@ from traceback import print_exc
 
 
 CARTELLA_TERMINALI = "CATALOGATORE_CARTELLA_TERMINALI"
+PRINCIPALI = ("Telegram", "OCR", "Google Sheets", "Display Turing")
+
+
+def ultima_riga(percorso):
+    try:
+        with percorso.open("rb") as file:
+            posizione = file.seek(0, os.SEEK_END)
+            blocchi = []
+            while posizione:
+                dimensione = min(posizione, 8192)
+                posizione -= dimensione
+                file.seek(posizione)
+                blocco = file.read(dimensione)
+                if not blocchi:
+                    blocco = blocco.rstrip(b" \t\r\n")
+                    if not blocco:
+                        continue
+                separatore = max(blocco.rfind(b"\n"), blocco.rfind(b"\r"))
+                blocchi.append(blocco[separatore + 1:])
+                if separatore >= 0:
+                    break
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return "Registro non disponibile."
+    return b"".join(reversed(blocchi)).decode("utf-8-sig", errors="replace")
+
+
+def ultime_righe_terminali():
+    if not (cartella := os.environ.get(CARTELLA_TERMINALI)):
+        return {}
+    directory = Path(cartella)
+    titoli = (*PRINCIPALI, *(percorso.stem for percorso in sorted(directory.glob("*.log"))
+                            if percorso.stem not in PRINCIPALI and percorso.is_file()))
+    return {titolo: ultima_riga(directory / f"{titolo}.log") or "Nessuna riga."
+            for titolo in titoli}
 
 
 @contextmanager

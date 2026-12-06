@@ -75,6 +75,7 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/stopscan` | Ferma la scansione a fine carta. Il bot avvisa anche quando raggiunge il totale o scade l’attesa. |
 | `/status` | Mostra avanzamento, ESP32, livello IR, comandi ai motori e al servo, fotocamera Android, display e stato dei servizi. A riposo verifica la seriale e acquisisce una foto. |
 | `/riepilogo`, `/ultima`, `/errori` | Mostrano l’esito, i dati dell’ultima carta e gli errori recenti. `/ultima` include nome, codice set, codice univoco della carta, ID scansione e scatola. |
+| `/terminali` | Mostra l’ultima riga non vuota di ogni riquadro e scheda della finestra del catalogatore, nell’avvio con `Avvia catalogatore.cmd`. Il comando è anche in **📊 Statistiche**. |
 | `/turing` | Mostra gli stessi conteggi del display Turing, per la scatola in scansione oppure per tutte le scatole a scanner fermo. |
 | `/foto` | Scatta una foto dal telefono Android USB, con i motori fermi. |
 | `/live` | Accende la webcam USB e mostra il pulsante per aprire la diretta nella Mini App. |
