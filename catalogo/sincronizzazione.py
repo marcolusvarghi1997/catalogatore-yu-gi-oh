@@ -8,10 +8,11 @@ from archivio.stato import COUNT_SHEETS, registra_errore, scrivi_json
 
 from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi, dati_stampa_mancanti
 from .google_sheets import CatalogoGoogle
-from .locale import FILE_CATALOGO, I_SCATOLA, RESET_IN_CORSO, CatalogoLocale
+from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
 from .schema import (
-    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE, DA_COMPLETARE, DA_RIGUARDARE,
-    ESITO, METADATI_SCANSIONE, campi_mancanti, riga_da_dati, segnaposto_revisione, verifica_uguaglianza,
+    CAMPI_GESTIONE_COPIA, CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE,
+    DA_COMPLETARE, DA_RIGUARDARE, ESCLUSA, ESITO, I_STATO_COPIA, METADATI_SCANSIONE, campi_mancanti, riga_da_dati,
+    scatola_corrente, segnaposto_revisione, verifica_uguaglianza,
 )
 
 CORREGGIBILI = (*CAMPI_EDITABILI, *CAMPI_DERIVATI, *CAMPI_OCR, *COLONNE_VALORE, COLONNA_EDIZIONE)
@@ -19,12 +20,14 @@ I_EDITABILI = tuple(COLONNE.index(campo) for campo in CAMPI_EDITABILI)
 I_FONTE = COLONNE.index("Fonte riconoscimento")
 I_ESITO = COLONNE.index(ESITO)
 I_RICONOSCIMENTO = tuple(COLONNE.index(campo) for campo in CAMPI_RICONOSCIMENTO)
+I_GESTIONE_COPIA = tuple(COLONNE.index(campo) for campo in CAMPI_GESTIONE_COPIA)
 FASE_SINCRONIZZAZIONE = "sincronizzazione Google Sheets"
 
 
 def salva_conteggi_sheets(percorso, righe):
-    riconosciute = Counter(riga[I_SCATOLA].strip().upper() for riga in righe.values()
-                           if riga[I_ESITO] != DA_RIGUARDARE and all(riga[i] for i in I_RICONOSCIMENTO))
+    riconosciute = Counter(scatola_corrente(riga) for riga in righe.values()
+                           if riga[I_STATO_COPIA] != ESCLUSA and riga[I_ESITO] != DA_RIGUARDARE
+                           and all(riga[i] for i in I_RICONOSCIMENTO))
     scrivi_json(percorso, riconosciute)
 
 
@@ -102,7 +105,8 @@ class CatalogoSincronizzato:
         if riga_pendente is not None and riga_pendente[0] in locali:
             presente = locali[riga_pendente[0]]
             verifica_uguaglianza(riga_pendente, presente, consenti_completamento=True,
-                                 ignora=CORREGGIBILI if presente[I_FONTE] == MANUALE else COLONNE_VALORE)
+                                 ignora=(*CAMPI_GESTIONE_COPIA,
+                                         *(CORREGGIBILI if presente[I_FONTE] == MANUALE else COLONNE_VALORE)))
         da_sincronizzare = locali.copy()
         if pendente is not None:
             da_sincronizzare.setdefault(riga_pendente[0], riga_pendente)
@@ -126,7 +130,8 @@ class CatalogoSincronizzato:
                 continue
             manuale = riga_online[I_FONTE] == MANUALE
             verifica_uguaglianza(precedente, riga_online, consenti_completamento=True,
-                                 ignora=CORREGGIBILI if cambiata or manuale else COLONNE_VALORE)
+                                 ignora=(*CAMPI_GESTIONE_COPIA,
+                                         *(CORREGGIBILI if cambiata or manuale else COLONNE_VALORE)))
             if cambiata:
                 if catalogo is None:
                     catalogo = carica_catalogo()
@@ -136,6 +141,17 @@ class CatalogoSincronizzato:
                 if celle:
                     correzioni[numero] = celle
                 unione[identificativo] = aggiornata
+        for numero, (identificativo, riga_online) in enumerate(online.items(), 2):
+            precedente = da_sincronizzare.get(identificativo)
+            if precedente is None:
+                continue
+            celle = {i + 1: precedente[i] for i in I_GESTIONE_COPIA if riga_online[i] != precedente[i]}
+            if celle:
+                aggiornata = unione[identificativo].copy()
+                for colonna, valore in celle.items():
+                    aggiornata[colonna - 1] = valore
+                unione[identificativo] = aggiornata
+                correzioni.setdefault(numero, {}).update(celle)
         if correzioni:
             if self.google.scrivi_celle(correzioni, attesi=online) is False:
                 return None

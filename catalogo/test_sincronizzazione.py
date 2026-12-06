@@ -13,7 +13,8 @@ from .google_sheets import CatalogoGoogle
 from .locale import CatalogoLocale
 from .schema import (
     CELLE_VALORE, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_CON_EDIZIONE_ESTESA, COLONNE_ORIGINALI,
-    COLONNE_PRECEDENTI, DA_RIGUARDARE, ESITO, campi_mancanti, riga_catalogo, riga_da_dati,
+    COLONNE_PRECEDENTI, DA_RIGUARDARE, ESCLUSA, ESITO, I_SCATOLA_DESTINAZIONE, I_STATO_COPIA,
+    campi_mancanti, riga_catalogo, riga_da_dati,
 )
 from . import sincronizzazione
 from .sincronizzazione import CatalogoSincronizzato
@@ -139,6 +140,27 @@ class TestSincronizzazione(TestCase):
         with self.assertRaisesRegex(ValueError, "Conflitto.*Scatola"):
             self.catalogo.sincronizza()
 
+    def test_sposta_esclude_e_ripristina_una_copia_nei_conteggi_locali_e_sheets(self):
+        identificativo = self.id_scansione
+        foto = f"BOX01_{identificativo}.jpg"
+        riga = riga_da_dati({"ID scansione": identificativo, "Scatola": "BOX01", "File foto": foto,
+                             "Nome carta": "Mago Nero", "Codice set": "LOB-EN001", CODICE_CARTA: "04674609"})
+        self.locale.scrivi({identificativo: riga})
+        online = self.modifica_google(riga)
+        conteggi = self.locale.percorso.with_suffix(".conteggi")
+        for esclusa in (True, False):
+            with self.subTest(esclusa=esclusa):
+                modificata = self.locale.gestisci_copia(identificativo, esclusa=esclusa, scatola="box02")
+                self.assertEqual(modificata["File foto"], foto)
+                self.assertEqual(modificata["Scatola"], "BOX01")
+                self.assertEqual(self.locale.stato_scatola("BOX01")[0], 0)
+                self.assertEqual(self.locale.stato_scatola("BOX02")[0], int(not esclusa))
+                self.assertEqual(self.locale.scaricate_totali(), int(not esclusa))
+                self.catalogo.sincronizza(conteggi=conteggi)
+                self.assertEqual(online[I_SCATOLA_DESTINAZIONE], "BOX02")
+                self.assertEqual(online[I_STATO_COPIA], ESCLUSA if esclusa else "")
+                self.assertEqual(leggi_json(conteggi), {} if esclusa else {"BOX02": 1})
+
     def test_conserva_modifica_rarita_durante_la_scrittura_e_invalida_i_prezzi(self):
         self.riga[CELLE_VALORE] = ["0.02", "0.14", "https://example.test/tcg", "https://example.test/cardmarket"]
         self.locale.scrivi({self.id_scansione: self.riga})
@@ -236,7 +258,9 @@ class TestSincronizzazione(TestCase):
         precedente = self.riga.copy()
         precedente[indice_edizione] = "Prima edizione"
         with self.locale.percorso.open("w", encoding="utf-8-sig", newline="") as file:
-            csv.writer(file, delimiter=";").writerows((COLONNE_CON_EDIZIONE_ESTESA, precedente))
+            csv.writer(file, delimiter=";").writerows((
+                COLONNE_CON_EDIZIONE_ESTESA, precedente[:len(COLONNE_CON_EDIZIONE_ESTESA)],
+            ))
         self.google.leggi.return_value = COLONNE, {self.id_scansione: precedente}
         dati = dati_stampati([], [("Limitierte Auflage", .95)]) | {
             "ID scansione": "000002", "Nome carta": "Kuriboh", "Codice set": "PROVA-DE001", CODICE_CARTA: "40640057",

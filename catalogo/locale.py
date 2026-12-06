@@ -7,17 +7,17 @@ import json
 from zipfile import BadZipFile
 
 from archivio.file_locali import DATI, scrivi_atomico
-from archivio.foto import NOME_FOTO, bozze_foto, leggi_progressivo
+from archivio.foto import NOME_FOTO, bozze_foto, leggi_progressivo, valida_scatola
 from archivio.stato import PENDENTE, blocco_esclusivo, lavori_pronti, metadati_lavoro, scrivi_json
 
 from .schema import (
-    COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, campi_mancanti, leggi_catalogo, riga_da_dati, verifica_uguaglianza,
+    COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESCLUSA, ESITO, I_SCATOLA, I_SCATOLA_DESTINAZIONE, I_STATO_COPIA,
+    campi_mancanti, leggi_catalogo, riga_da_dati, scatola_corrente, verifica_uguaglianza,
 )
 
 
 RESET_IN_CORSO = DATI / "azzera_catalogo.json"
 FILE_CATALOGO = DATI / "catalogo_locale.csv"
-I_SCATOLA = COLONNE.index("Scatola")
 
 
 def leggi_azzeramento(percorso):
@@ -75,7 +75,8 @@ class CatalogoLocale:
     @staticmethod
     def _righe_scatola(righe, scatola, dopo):
         for id_, riga in righe.items():
-            if riga[I_SCATOLA].strip().upper() == scatola and CatalogoLocale._oltre_azzeramento(id_, dopo):
+            if (riga[I_STATO_COPIA] != ESCLUSA and scatola_corrente(riga) == scatola
+                    and CatalogoLocale._oltre_azzeramento(id_, dopo)):
                 yield riga
 
     def scaricate_totali(self):
@@ -83,7 +84,11 @@ class CatalogoLocale:
             pendenti = scarichi_in_attesa(lavori_pronti(self.percorso.with_name(PENDENTE.name)))
             _, righe = self.leggi()
             azzeramenti = self._leggi_azzeramenti_scatole()
-            pendenti.update((id_, riga[I_SCATOLA].strip().upper()) for id_, riga in righe.items())
+            for id_, riga in righe.items():
+                if riga[I_STATO_COPIA] == ESCLUSA:
+                    pendenti.pop(id_, None)
+                else:
+                    pendenti[id_] = scatola_corrente(riga)
             return sum(self._oltre_azzeramento(id_, azzeramenti.get(scatola)) for id_, scatola in pendenti.items())
 
     def catalogate_scatola(self, scatola):
@@ -135,6 +140,22 @@ class CatalogoLocale:
         scrittore.writerow(COLONNE)
         scrittore.writerows(catalogo.values())
         scrivi_atomico(self.percorso, lambda file: file.write(testo.getvalue().encode("utf-8-sig")))
+
+    def gestisci_copia(self, identificativo, *, esclusa=None, scatola=None):
+        destinazione = valida_scatola(scatola) if scatola is not None else None
+        with self.allineamento(), self.transazione():
+            _, righe = self.leggi()
+            if identificativo not in righe:
+                raise ValueError("Scansione non presente nel catalogo.")
+            riga = righe[identificativo]
+            prima = riga.copy()
+            if esclusa is not None:
+                riga[I_STATO_COPIA] = ESCLUSA if esclusa else ""
+            if destinazione is not None:
+                riga[I_SCATOLA_DESTINAZIONE] = "" if destinazione == riga[I_SCATOLA].strip().upper() else destinazione
+            if riga != prima:
+                self.scrivi(righe)
+            return dict(zip(COLONNE, riga))
 
     def registra(self, dati, *, consenti_esistente=False):
         riga = riga_da_dati(dati)

@@ -21,7 +21,10 @@ from archivio.stato import (
 from .cardmarket import quotazioni_euro
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, leggi_azzeramento
-from .schema import CELLE_VALORE, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESITO, NUMERO, testo_cella
+from .schema import (
+    CELLE_VALORE, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESCLUSA, ESITO, I_SCATOLA, I_STATO_COPIA, NUMERO,
+    scatola_corrente, testo_cella,
+)
 from .sincronizzazione import CatalogoSincronizzato, I_EDITABILI, I_FONTE, MANUALE, salva_conteggi_sheets
 from .stampe_prezzi import CATALOGO_EN, CATALOGO_IT, Stampa, StampaInglese, equivalenti_inglesi, leggi_carte
 from .tcgplayer import TCGPlayer
@@ -31,7 +34,7 @@ BCE = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 BLOCCO_PUBBLICAZIONE = FILE_CATALOGO.with_name("prezzi.lock")
 I_CODICE = COLONNE.index("Codice set")
 I_SET = COLONNE.index("Set")
-I_SCATOLA = COLONNE.index("Scatola")
+I_FOTO = COLONNE.index("File foto")
 I_RARITA = COLONNE.index("Rarità")
 I_RARITA_POSSIBILI = COLONNE.index("Rarità possibili")
 I_LINGUA = COLONNE.index("Lingua")
@@ -70,8 +73,8 @@ def _reset_catalogo(locale, scatola):
     ocr = dati / CARTELLA_OCR
     bersaglio_foto = foto / scatola if scatola is not None else foto
     code_telegram = tuple(dati / coda.name for coda in (CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, REGISTRO_CARTE_CHAT))
-    cartelle = (foto, coda, ocr, *code_telegram) if scatola is None else (bersaglio_foto,)
-    if any(cartella.resolve() != cartella for cartella in (foto, coda, *cartelle)):
+    cartelle = (foto, coda, ocr, *code_telegram) if scatola is None else ()
+    if any(cartella.resolve() != cartella for cartella in (foto, coda, bersaglio_foto, *cartelle)):
         raise ValueError("L’archivio foto contiene un percorso reindirizzato.")
     if scatola is not None and lavori_ocr(dati / PENDENTE.name):
         raise ValueError("Ci sono scansioni in attesa di OCR. Riprendile prima di azzerare una scatola.")
@@ -90,12 +93,34 @@ def _reset_catalogo(locale, scatola):
     if scatola is None:
         da_csv, da_sheets = locali.keys(), online.keys()
     else:
-        da_csv = {id_ for id_, riga in locali.items() if riga[I_SCATOLA].strip().upper() == scatola}
-        da_sheets = {id_ for id_, riga in online.items() if riga[I_SCATOLA].strip().upper() == scatola}
+        da_csv = {id_ for id_, riga in locali.items() if scatola_corrente(riga) == scatola}
+        da_sheets = {id_ for id_, riga in online.items() if scatola_corrente(riga) == scatola}
         if (da_csv ^ da_sheets) & (locali.keys() & online.keys()):
             raise ValueError("Scatole diverse per la stessa scansione in CSV e Google Sheets. Verifica i dati.")
-    if azzeramento is None:
+        if azzeramento is None or "scansioni" not in azzeramento:
+            scansioni = da_csv | da_sheets
+            nomi_foto = set()
+            for id_ in scansioni:
+                riga = locali.get(id_) or online[id_]
+                nome = riga[I_FOTO]
+                trovato = NOME_FOTO.fullmatch(nome)
+                if trovato and (trovato[1], trovato[3]) == (riga[I_SCATOLA].strip().upper(), id_):
+                    nomi_foto.add(nome)
+        else:
+            scansioni = set(azzeramento["scansioni"])
+            nomi_foto = set(azzeramento["foto"])
+            if scansioni & ((locali.keys() - da_csv) | (online.keys() - da_sheets)):
+                raise ValueError("Scatola modificata durante l’azzeramento. Verifica i dati.")
+            da_csv &= scansioni
+            da_sheets &= scansioni
+        da_conservare = (locali.keys() | online.keys()) - scansioni
+    nuovo_azzeramento = azzeramento is None
+    if nuovo_azzeramento:
         azzeramento = {"id_foglio": google.id_foglio, "scatola": scatola, "righe": len(da_csv | da_sheets)}
+    if scatola is not None and "scansioni" not in azzeramento:
+        azzeramento.update(scansioni=sorted(scansioni), foto=sorted(nomi_foto))
+        scrivi_json(RESET_IN_CORSO, azzeramento)
+    elif nuovo_azzeramento:
         scrivi_json(RESET_IN_CORSO, azzeramento)
 
     if scatola is None:
@@ -133,23 +158,49 @@ def _reset_catalogo(locale, scatola):
             with suppress(FileNotFoundError):
                 rmtree(cartella)
         if scatola is not None:
-            for richiesta in coda.glob(f"{scatola}_*"):
-                if (richiesta.suffix in {".da_inviare", ".inviata", ".invio_fallito", ".bozza", ".jpeg"}
-                        and NOME_FOTO.fullmatch(richiesta.stem)):
-                    richiesta.unlink(missing_ok=True)
+            _cancella_foto_scatola(foto, coda, scatola, nomi_foto, da_conservare)
         for archivio in dati.glob(f"{PENDENTE.stem}.*{PENDENTE.suffix}"):
-            if not re.fullmatch(ID_SCANSIONE, archivio.stem.removeprefix(PENDENTE.stem + ".")):
+            id_ = archivio.stem.removeprefix(PENDENTE.stem + ".")
+            if not re.fullmatch(ID_SCANSIONE, id_):
                 continue
             if scatola is not None:
+                if id_ in da_conservare:
+                    continue
                 try:
                     sospesa = json.loads(archivio.read_bytes())
                 except (FileNotFoundError, UnicodeError, json.JSONDecodeError):
                     continue
-                if not isinstance(sospesa, dict) or sospesa.get("scatola") != scatola:
+                if not isinstance(sospesa, dict) or (sospesa.get("scatola") != scatola and id_ not in scansioni):
                     continue
             archivio.unlink(missing_ok=True)
     RESET_IN_CORSO.unlink()
     return azzeramento["righe"]
+
+
+def _cancella_foto_scatola(foto, coda, scatola, nomi_foto, da_conservare):
+    bersaglio = foto / scatola
+    foto_scatola = [(percorso, nome) for percorso in bersaglio.glob("*.jpg")
+                    if (nome := NOME_FOTO.fullmatch(percorso.name))]
+    if any(nome[3] in da_conservare for _, nome in foto_scatola):
+        for percorso, nome in foto_scatola:
+            if nome[1] == scatola and nome[3] not in da_conservare:
+                percorso.unlink(missing_ok=True)
+    else:
+        with suppress(FileNotFoundError):
+            rmtree(bersaglio)
+    for nome in nomi_foto:
+        trovato = NOME_FOTO.fullmatch(nome)
+        if trovato and trovato[1] != scatola and trovato[3] not in da_conservare:
+            percorso = foto / trovato[1] / nome
+            if percorso.resolve() != percorso:
+                raise ValueError("L’archivio foto contiene un percorso reindirizzato.")
+            percorso.unlink(missing_ok=True)
+    for richiesta in coda.glob("*"):
+        nome = NOME_FOTO.fullmatch(richiesta.stem)
+        if (richiesta.suffix in {".da_inviare", ".inviata", ".invio_fallito", ".bozza", ".jpeg"}
+                and nome and nome[3] not in da_conservare
+                and (nome[1] == scatola or richiesta.stem in nomi_foto)):
+            richiesta.unlink(missing_ok=True)
 
 
 def cambio_usd(sessione):
@@ -201,11 +252,12 @@ def _chiave_stampa(riga):
 
 
 def _edizione(riga):
-    return (*_chiave_stampa(riga), *(riga[indice] for indice in I_EDITABILI), riga[COLONNE.index("Data e ora")])
+    return (*_chiave_stampa(riga), *(riga[indice] for indice in I_EDITABILI),
+            riga[COLONNE.index("Data e ora")], riga[I_STATO_COPIA])
 
 
 def _valutabile(riga):
-    if riga[COLONNE.index(ESITO)] == DA_RIGUARDARE or not riga[I_CODICE].strip():
+    if riga[I_STATO_COPIA] == ESCLUSA or riga[COLONNE.index(ESITO)] == DA_RIGUARDARE or not riga[I_CODICE].strip():
         return False
     if riga[I_FONTE] == MANUALE and not riga[I_SET]:
         return False
@@ -295,7 +347,7 @@ def _pubblica_valori(locale, google, proposte):
     confermate = {}
     for numero, (identificativo, riga) in enumerate(online.items(), 2):
         proposta = proposte.get(identificativo)
-        if proposta and proposta[0] == _edizione(riga):
+        if proposta and riga[I_STATO_COPIA] != ESCLUSA and proposta[0] == _edizione(riga):
             prezzo = _prezzi_da_scrivere(riga, proposta[1])
             confermate[identificativo] = (proposta[0], prezzo)
             if _prezzi_diversi(riga, prezzo):

@@ -83,9 +83,12 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/snapshot` | Invia un JPEG della webcam USB, anche durante una diretta. |
 | `/livestatus` | Mostra lo stato della diretta, il profilo video e il numero di spettatori. |
 | `/fotocarta ID` | Invia il JPEG archiviato. Per esempio, `/fotocarta 123` apre la scansione `000123`. |
+| `/rivedi` | Mostra bozze e scansioni ancora da verificare, dalla più recente. Tocca una riga per riaprire la foto. |
+| `/spostacarta ID SCATOLA` | Sposta una copia già archiviata nella scatola indicata. Per esempio, `/spostacarta 123 BOX02`. |
 | `/aggiornavalori` | Avvia un aggiornamento prezzi in un processo separato, anche durante una scansione. A bot aperto le nuove carte vengono controllate circa ogni minuto e le quotazioni vengono rinnovate ogni 12 ore. |
 | `/catalogo` | Invia il link al catalogo configurato su Google Sheets. |
 | `/catalogocsv` | Invia nella chat privata una copia aggiornata del CSV locale come allegato. |
+| `/backup` | Salva uno ZIP della collezione sul PC del bot e comunica il percorso nella chat. |
 | `/puliscichat` | Cerca i messaggi da cancellare negli ultimi 500 ID della chat privata, incluso il comando. Telegram consente la cancellazione entro 48 ore. |
 | `/sincronizza` | Allinea CSV e Google Sheets e completa eventuali salvataggi interrotti. |
 | `/azzeracatalogo` | Richiede l’azzeramento completo. Invia `/azzeraconferma CODICE` entro 5 minuti per eliminare il CSV, svuotare la scheda Carte, eliminare foto, code e scansioni sospese e azzerare contatori e progressivo. |
@@ -96,6 +99,21 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/ciclorecupero` | Prova a liberare l’IR con massimo 5 tentativi di solo motore DC al 60%, seguiti, se serve, da massimo 20 con DC e stepper. |
 
 Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Telegram apre automaticamente la risposta al messaggio del bot. Inserisci i valori entro cinque minuti. Il bot elimina la domanda quando il flusso passa alla successiva. Dopo la calibrazione rimuove anche **Apri calibrazione**. Per **Foto** e **Manutenzione** ricevi direttamente l’esito.
+
+Su una foto aperta con `/rivedi` o `/fotocarta`, **Escludi** toglie la copia dai conteggi e dal valore della collezione conservando la riga, l’ID e la foto. **Ripristina** la reintegra. Gli spostamenti aggiornano i conteggi per scatola e compaiono nella colonna **Spostata in scatola**. La colonna **Scatola** conserva la provenienza del JPEG.
+
+### Backup e ripristino
+
+A scanner fermo, `/backup` salva nella cartella `Backup catalogatore Yu-Gi-Oh!` del profilo Windows. Lo ZIP contiene il CSV, i JPEG, le bozze, il progressivo degli ID e le acquisizioni OCR in sospeso. Esegui il backup prima di confermare un azzeramento se vuoi conservare la collezione.
+
+Da PowerShell, nella cartella del catalogatore, puoi creare lo ZIP o ripristinarlo in una cartella nuova.
+
+```powershell
+.\.venv\Scripts\python.exe -m catalogo.backup crea
+.\.venv\Scripts\python.exe -m catalogo.backup ripristina "C:\percorso\collezione.zip" "C:\percorso\collezione-ripristinata"
+```
+
+Per ricaricare il backup dopo un azzeramento completo, chiudi il catalogatore e copia il contenuto verificato della cartella ripristinata in `dati`. Poi riavvia e usa `/sincronizza` per pubblicare le carte sul foglio svuotato.
 
 Usa **❌** sotto un messaggio del bot per eliminarlo. Per le foto delle carte da archiviare, scegli una delle azioni sotto la foto. I comandi che scrivi e le risposte ai parametri restano visibili mentre l’operazione è in corso. Il bot li elimina dopo l’esecuzione riuscita. Per **/startscan** aspetta che la scansione parta e per **/stopscan** che si fermi. Telegram permette la cancellazione entro 48 ore. [Regole di cancellazione di Telegram](https://core.telegram.org/bots/api#deletemessage)
 

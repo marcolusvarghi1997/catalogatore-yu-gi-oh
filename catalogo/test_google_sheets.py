@@ -216,11 +216,12 @@ class TestScritturaGoogle(TestCase):
         self.assertEqual(font["range"], {"sheetId": 7})
         self.assertEqual(font["cell"]["userEnteredFormat"]["textFormat"], {"fontFamily": "Arial", "fontSize": 10})
         self.assertEqual([c["userEnteredValue"]["stringValue"] for c in intestazioni["values"]], list(COLONNE))
-        self.assertEqual(statistiche["values"][1]["userEnteredValue"], {"formulaValue": "=COUNTA(A3:A)"})
+        self.assertEqual(statistiche["values"][1]["userEnteredValue"],
+                         {"formulaValue": '=SUMPRODUCT((A3:A<>"")*(BL3:BL<>"Esclusa"))'})
         self.assertEqual(statistiche["values"][5:], [
             {"userEnteredValue": {"stringValue": "Valutazione collezione"}},
-            {"userEnteredValue": {"formulaValue": "=SUM(G3:G)"}},
-            {"userEnteredValue": {"formulaValue": "=SUM(H3:H)"}},
+            {"userEnteredValue": {"formulaValue": '=SUMPRODUCT(N(G3:G)*(BL3:BL<>"Esclusa"))'}},
+            {"userEnteredValue": {"formulaValue": '=SUMPRODUCT(N(H3:H)*(BL3:BL<>"Esclusa"))'}},
         ])
         self.assertEqual(catalogo._intervallo(2, 2).split(":")[0], "'Carte'!A3")
         self.assertFalse(catalogo.migra(COLONNE))
@@ -239,7 +240,7 @@ class TestScritturaGoogle(TestCase):
         sessione.post.assert_not_called()
 
         sessione.get.return_value.json.return_value = {
-            "values": [statistiche, list(COLONNE_CON_EDIZIONE_ESTESA), precedente],
+            "values": [statistiche, list(COLONNE_CON_EDIZIONE_ESTESA), precedente[:len(COLONNE_CON_EDIZIONE_ESTESA)]],
         }
 
         intestazioni, righe = catalogo.leggi()
@@ -296,7 +297,8 @@ class TestScritturaGoogle(TestCase):
         celle = richieste[0]["updateCells"]["rows"][0]["values"]
         self.assertEqual(celle[2:4], [{}, {"userEnteredValue": {"stringValue": "Carte riconosciute"}}])
         formula = celle[4]["userEnteredValue"]["formulaValue"]
-        self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*(K3:K<>"DA RIGUARDARE"))')
+        self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
+                                  '(K3:K<>"DA RIGUARDARE")*(BL3:BL<>"Esclusa"))')
 
     def test_completamento_scrive_solo_i_campi_scelti_e_conserva_gli_zeri(self):
         sessione = Mock()

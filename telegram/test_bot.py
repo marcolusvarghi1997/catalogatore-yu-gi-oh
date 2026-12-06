@@ -119,6 +119,106 @@ class TestBot(TestCase):
                     self.assertTrue(all(len(riga[0]["callback_data"].encode()) <= 64 for riga in tastiera))
                     self.assertTrue((self.coda / f"{foto.name}.inviata").is_file())
 
+    def test_pulsanti_ocr_compilano_la_bozza_anche_con_codice_set_fuori_catalogo(self):
+        locale = self.prepara_pulsanti()
+        identificativo = "000001"
+        pendente = {"id": identificativo, "scatola": "SCT01", "destinazione": "locale",
+                    "data": "2026-12-05T14:00:00+01:00", "durata": 1, "revisione_telegram": True}
+        lavoro = salva_lavoro(bot.PENDENTE, pendente, {60: jpeg_di_prova()})
+        letture = {"Codice set OCR": "FUORI-IT001", "Passcode OCR": "01234567",
+                   "Dettaglio OCR (JSON)": json.dumps([{
+                       "angolo": 60, "righe": [["KURIBOH", .93], ["Effetto", .99]],
+                       "coordinate": [["KURIBOH", .19, .10], ["Effetto", .19, .67]],
+                   }])}
+        with patch("elabora_scansioni.riconosci_carta", return_value=(letture, [], "Carta da verificare", False)):
+            riga, _ = elabora_scansione(lavoro, Mock(), locale, None, bot.accoda_foto)
+        bozza = bot.bozza_foto(riga["File foto"])
+        self.assertTrue(bozza.is_file())
+        riga, opzioni = bot.verifica_foto(identificativo, riga["File foto"])
+        tasti = opzioni["tastiera"]["inline_keyboard"]
+        self.assertEqual([riga[0]["text"] for riga in tasti[-4:]], [
+            "🗑 Scarta scansione", "OCR · Nome carta · KURIBOH",
+            "OCR · Codice set · FUORI-IT001", "OCR · Codice univoco carta · 01234567",
+        ])
+        self.assertTrue(all(len(riga[0]["callback_data"].encode()) <= 64 for riga in tasti[-3:]))
+
+        foto = {"chat": {"id": 123, "type": "private"}, "message_id": 81, "date": 100,
+                "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
+                "caption": f"ID scansione · {identificativo}", "reply_markup": opzioni["tastiera"]}
+        azioni = deque(riga[0]["callback_data"] for riga in tasti[-3:])
+        didascalie = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                if not azioni:
+                    raise KeyboardInterrupt
+                return [{"update_id": len(didascalie) + 1, "callback_query": {
+                    "id": str(len(didascalie) + 1), "from": {"id": 123}, "data": azioni.popleft(), "message": dict(foto),
+                }}]
+            if metodo == "editMessageCaption":
+                self.assertEqual(payload["message_id"], 81)
+                foto.update(caption=payload["caption"], reply_markup=payload["reply_markup"])
+                didascalie.append(payload["caption"])
+
+        google = Mock()
+        google.leggi.return_value = bot.COLONNE, {}
+        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "inoltra_foto"), \
+                patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google):
+            self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
+        self.assertFalse(bozza.exists())
+        self.assertEqual(locale.leggi()[1][identificativo][1:4], ["KURIBOH", "FUORI-IT001", "01234567"])
+        self.assertEqual(len(didascalie), 3)
+        self.assertIn("Nome carta · KURIBOH", didascalie[0])
+        self.assertIn("Codice set · FUORI-IT001", didascalie[1])
+        self.assertIn("Carta archiviata", didascalie[2])
+        self.assertEqual(foto["reply_markup"], bot.tastiera_elimina())
+
+    def test_rivedi_riapre_la_foto_e_permette_di_escludere_e_ripristinare(self):
+        locale = self.prepara_pulsanti()
+        identificativo = "000001"
+        jpeg = self.registra_foto_per_pulsanti(locale, identificativo, **{"Nome carta": "Kuriboh"})
+        chat = {"id": 123, "type": "private"}
+        autore = {"id": 99, "is_bot": True}
+        lista = {"chat": chat, "from": autore, "message_id": 40}
+        foto = {"chat": chat, "from": autore, "message_id": 41, "photo": [{"file_id": "foto"}],
+                "caption": f"ID scansione · {identificativo}"}
+        passaggi = deque(("comando", "apririvedi:", ":escludi:", ":ripristina:"))
+        stati = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "sendMessage":
+                lista.update(reply_markup=payload["reply_markup"])
+                return lista
+            if metodo == "editMessageCaption":
+                foto.update(caption=payload["caption"], reply_markup=payload["reply_markup"])
+                stati.append(locale.scaricate_totali())
+            if metodo == "getUpdates":
+                if not passaggi:
+                    raise KeyboardInterrupt
+                passo = passaggi.popleft()
+                id_update = 4 - len(passaggi)
+                if passo == "comando":
+                    return [{"update_id": id_update, "message": {"chat": chat, "text": "/rivedi", "message_id": 50}}]
+                origine = lista if passo == "apririvedi:" else foto
+                dato = next(p["callback_data"] for r in origine["reply_markup"]["inline_keyboard"] for p in r
+                            if passo in p["callback_data"])
+                return [{"update_id": id_update, "callback_query": {
+                    "id": str(id_update), "from": {"id": 123}, "data": dato, "message": dict(origine),
+                }}]
+
+        def anteprima(*_args, tastiera):
+            foto["reply_markup"] = tastiera
+            risposta = Mock()
+            risposta.json.return_value = {"ok": True, "result": foto}
+            return risposta
+
+        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "foto_scansione", return_value=jpeg), \
+                patch.object(bot, "invia_anteprima_archiviata", side_effect=anteprima):
+            self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
+        self.assertEqual(stati, [0, 1])
+        self.assertTrue(jpeg.is_file())
+        self.assertIn("Copia ripristinata", foto["caption"])
+
     def test_scarta_o_archivia_solo_dopo_la_scelta_sulla_bozza_ocr(self):
         locale = self.prepara_pulsanti()
         for identificativo, scelta in (("000001", "scarta"), ("000002", "-")):
@@ -1417,7 +1517,7 @@ class TestBot(TestCase):
 
         self.assertEqual(len(moduli), 6)
         self.assertIn("da 1 a 100000", moduli[1])
-        invia.assert_called_once_with("99:token-finto", 123, "000123")
+        invia.assert_called_once_with("99:token-finto", 123, "000123", gestione=True)
         self.assertEqual(manutenzione.call_args_list, [
             call("archiviapendente", "000124", eseguito=ANY), call("azzeracatalogo", eseguito=ANY),
         ])

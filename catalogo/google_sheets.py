@@ -7,9 +7,9 @@ from urllib.parse import quote
 from archivio.file_locali import DATI
 
 from .schema import (
-    COLONNA_CARDMARKET, COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, DA_RIGUARDARE, ESITO,
+    COLONNA_CARDMARKET, COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, DA_RIGUARDARE, ESCLUSA, ESITO,
     LINK_CARDMARKET, LINK_TCGPLAYER,
-    NUMERO, RINOMINA_COLONNE, VECCHIO_LINK, VECCHIO_PREZZO,
+    I_STATO_COPIA, NUMERO, RINOMINA_COLONNE, VECCHIO_LINK, VECCHIO_PREZZO,
     leggi_catalogo, riga_catalogo, testo_cella,
     verifica_uguaglianza,
 )
@@ -43,11 +43,15 @@ def colonna_a1(numero):
 
 
 COLONNA_ESITO_A1 = colonna_a1(COLONNE.index(ESITO) + 1)
+COLONNA_COPIA_A1 = colonna_a1(I_STATO_COPIA + 1)
+COPIE_ATTIVE = f'({COLONNA_COPIA_A1}3:{COLONNA_COPIA_A1}<>"{ESCLUSA}")'
 STATISTICHE = (
-    ETICHETTA_STATISTICHE, "=COUNTA(A3:A)", "", "Carte riconosciute",
+    ETICHETTA_STATISTICHE, f'=SUMPRODUCT((A3:A<>"")*{COPIE_ATTIVE})', "", "Carte riconosciute",
     f'=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
-    f'({COLONNA_ESITO_A1}3:{COLONNA_ESITO_A1}<>"{DA_RIGUARDARE}"))',
-    "Valutazione collezione", "=SUM(G3:G)", "=SUM(H3:H)",
+    f'({COLONNA_ESITO_A1}3:{COLONNA_ESITO_A1}<>"{DA_RIGUARDARE}")*{COPIE_ATTIVE})',
+    "Valutazione collezione",
+    f'=SUMPRODUCT(N(G3:G)*{COPIE_ATTIVE})',
+    f'=SUMPRODUCT(N(H3:H)*{COPIE_ATTIVE})',
 )
 
 

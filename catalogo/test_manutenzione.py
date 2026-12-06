@@ -9,7 +9,10 @@ from unittest.mock import Mock, patch
 
 from . import manutenzione
 from .locale import CatalogoLocale
-from .schema import CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_PRECEDENTI, riga_catalogo, riga_da_dati
+from .schema import (
+    CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_PRECEDENTI, ESCLUSA, SCATOLA_DESTINAZIONE, STATO_COPIA,
+    riga_catalogo, riga_da_dati,
+)
 from .sincronizzazione import CatalogoSincronizzato
 
 
@@ -109,7 +112,7 @@ class AzzeramentoScatolaTest(unittest.TestCase):
 
     def test_ferma_la_cancellazione_se_la_stessa_scansione_appartiene_a_due_scatole(self):
         riga = self.online["000002"].copy()
-        riga[COLONNE.index("Scatola")] = "SCT02"
+        riga[COLONNE.index(SCATOLA_DESTINAZIONE)] = "SCT02"
         self.online["000002"] = riga
 
         with self.assertRaisesRegex(ValueError, "Scatole diverse"):
@@ -120,8 +123,47 @@ class AzzeramentoScatolaTest(unittest.TestCase):
         self.assertTrue(all(percorso.is_file() for percorso in self.da_eliminare))
         self.assertFalse(self.marker.exists())
 
+    def test_reset_ripreso_elimina_la_foto_spostata_in_entrata_e_conserva_quella_in_uscita(self):
+        spostata_in = self.crea_archivi("SCT02", "000004")
+        spostata_fuori = self.da_eliminare[:5]
+        duplicato = self.dati / "foto" / "SCT02" / "SCT02_000004.jpg"
+        duplicato.touch()
+        for id_, origine, destinazione, foto in (
+            ("000002", "BOX7A", "SCT02", spostata_fuori[0]),
+            ("000004", "SCT02", "BOX7A", spostata_in[0]),
+        ):
+            self.righe[id_][:] = riga_da_dati({"ID scansione": id_, "Scatola": origine, "File foto": foto.name,
+                                               SCATOLA_DESTINAZIONE: destinazione})
+        self.locale.scrivi(self.locali)
+        self.google.elimina_righe.side_effect = self.elimina_da_sheets
+
+        with patch.object(manutenzione, "_cancella_foto_scatola", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                manutenzione.reset_catalogo("BOX7A")
+        self.assertNotIn("000004", self.locale.leggi(durante_azzeramento=True)[1])
+        self.assertNotIn("000004", self.online)
+
+        self.assertEqual(manutenzione.reset_catalogo("BOX7A"), 4)
+        self.assertEqual(list(self.online), ["000001", "000002"])
+        self.assertEqual(self.locale.leggi()[1], self.online)
+        self.assertTrue(all(not percorso.exists() for percorso in [*spostata_in, *self.da_eliminare[5:]]))
+        self.assertTrue(all(percorso.is_file() for percorso in [*spostata_fuori, *self.da_conservare, duplicato]))
+
 
 class ManutenzioneTest(unittest.TestCase):
+    def test_aggiornamento_prezzi_salta_le_copie_escluse(self):
+        dati = Path(self.enterContext(TemporaryDirectory()))
+        locale = CatalogoLocale(dati / "catalogo_locale.csv")
+        locale.registra({"ID scansione": "1", "Codice set": "LOB-EN001", STATO_COPIA: ESCLUSA})
+        google = Mock()
+        google.leggi.side_effect = locale.leggi
+        with patch.object(manutenzione, "FILE_CATALOGO", locale.percorso), \
+                patch.object(manutenzione.CatalogoGoogle, "da_ambiente", return_value=google), \
+                patch.object(manutenzione, "leggi_carte") as leggi_carte:
+            self.assertEqual(manutenzione.aggiorna_valori(), (0, 0))
+        leggi_carte.assert_not_called()
+        google.scrivi_valori.assert_not_called()
+
     def test_contatori_scatola_deduplicano_zip_e_csv_e_rispettano_l_azzeramento(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         locale = CatalogoLocale(dati / "catalogo_locale.csv")
