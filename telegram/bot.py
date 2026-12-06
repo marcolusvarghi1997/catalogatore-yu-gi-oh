@@ -1126,12 +1126,11 @@ def terminali_recenti(token):
              for nome, riga in ultime_righe_terminali().items()]
     if not righe:
         return messaggio(titolo, "Avvia l’app con Avvia catalogatore.cmd per leggere i terminali.")
-    testo = "\n".join(righe)
-    limite = 4096 - len(titolo) - 2
-    if len(testo.encode("utf-16-le")) > limite * 2:
-        per_riga = (limite - len(righe) + 1) // len(righe)
-        testo = "\n".join(limita_testo(riga, per_riga) for riga in righe)
-    return messaggio(titolo, testo)
+    limite_righe = 4096 - len(titolo) - 2 * len(righe)
+    if sum(len(riga.encode("utf-16-le")) for riga in righe) > limite_righe * 2:
+        per_riga = limite_righe // len(righe)
+        righe = [limita_testo(riga, per_riga) for riga in righe]
+    return messaggio(titolo, *righe)
 
 
 def risposta_comando(comando):

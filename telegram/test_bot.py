@@ -1282,25 +1282,27 @@ class TestBot(TestCase):
                       [riga[0] for riga in menu["reply_markup"]["inline_keyboard"]])
         righe = [f"Telegram · {timbro} Bot del catalogatore in ascolto.", "OCR · Nessuna riga.",
                  "Google Sheets · Nessuna riga.", "Display Turing · Nessuna riga."]
-        self.assertEqual(comando["text"].split("\n\n")[1].splitlines(),
+        self.assertEqual(comando["text"].split("\n\n")[1:],
                          [*righe, f"Acquisizione · {timbro} Ritaglio &lt;60°&gt; &amp; [token omesso]"])
         self.assertEqual(pulsante["message_id"], 81)
-        self.assertEqual(pulsante["text"].split("\n\n")[1].splitlines(),
+        self.assertEqual(pulsante["text"].split("\n\n")[1:],
                          [*righe, f"Acquisizione · {timbro} Scatto successivo"])
 
     def test_terminali_mantiene_tutte_le_righe_entro_il_limite_di_telegram(self):
         timbro = "[06/12/2026 13:43:02]"
         riga_lunga = f"{timbro} " + "📸" * 5000
-        log = self.dati / "Telegram.log"
-        log.write_text(f"Prima riga\n{riga_lunga}\n\n", encoding="utf-8")
+        for titolo in terminali.PRINCIPALI:
+            (self.dati / f"{titolo}.log").write_text(f"Prima riga\n{riga_lunga}\n\n", encoding="utf-8")
         with patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: str(self.dati)}):
-            self.assertEqual(terminali.ultima_riga(log), riga_lunga)
+            self.assertEqual(terminali.ultima_riga(self.dati / "Telegram.log"), riga_lunga)
             risposta = bot.terminali_recenti("99:token-finto")
-        corpo = unescape(risposta.split("\n\n")[1])
+        corpo = unescape(risposta.split("\n\n", 1)[1])
         self.assertLessEqual(len(corpo.encode("utf-16-le")) // 2, 4096 - len("Terminali\n\n"))
-        self.assertEqual([riga.partition(" · ")[0] for riga in corpo.splitlines()], list(terminali.PRINCIPALI))
-        self.assertTrue(corpo.splitlines()[0].startswith(f"Telegram · {timbro}"))
-        self.assertTrue(corpo.splitlines()[0].endswith("…"))
+        righe = corpo.split("\n\n")
+        self.assertEqual([riga.partition(" · ")[0] for riga in righe], list(terminali.PRINCIPALI))
+        for titolo, riga in zip(terminali.PRINCIPALI, righe, strict=True):
+            self.assertTrue(riga.startswith(f"{titolo} · {timbro}"))
+            self.assertTrue(riga.endswith("…"))
 
     def test_terminali_indica_come_avviare_la_finestra_quando_mancano_i_registri(self):
         with patch.dict(os.environ, {terminali.CARTELLA_TERMINALI: ""}):
