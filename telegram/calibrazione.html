@@ -18,7 +18,7 @@
   #stato { margin-top: 12px; }
 </style>
 <p>Trascina un rettangolo intorno a tutta la carta.</p>
-<div id="campo" tabindex="0" aria-label="Ritaglio. Usa le frecce per spostare e Maiusc più freccia per ridimensionare.">
+<div id="campo" tabindex="0" aria-label="Ritaglio. Usa le frecce per spostare, Maiusc più freccia per ridimensionare e Invio per salvare.">
   <img id="foto" alt="Scatto della piattaforma a 60 gradi" draggable="false">
   <div id="selezione" hidden></div>
 </div>
@@ -61,6 +61,11 @@
   campo.addEventListener('pointerup', evento => { trascina(evento); inizio = null; });
   campo.addEventListener('pointercancel', () => { inizio = null; });
   campo.addEventListener('keydown', evento => {
+    if (evento.key === 'Enter' && !salva.disabled) {
+      evento.preventDefault();
+      salva.click();
+      return;
+    }
     const delta = {ArrowUp: [0, -.01], ArrowDown: [0, .01], ArrowLeft: [-.01, 0], ArrowRight: [.01, 0]}[evento.key];
     if (!caricata || !delta) return;
     evento.preventDefault();
@@ -75,8 +80,9 @@
     try {
       const risposta = await fetch('/area', {method: 'POST', headers: {...intestazioni, 'Content-Type': 'application/json'},
         body: JSON.stringify(area)});
-      if (!risposta.ok) throw new Error();
+      if (!risposta.ok || !(await risposta.json()).ok) throw new Error();
       stato.textContent = 'Ritaglio acquisito.';
+      fetch('/conferma', {method: 'POST', headers: intestazioni, keepalive: true}).catch(() => {});
       tg?.close();
     } catch { stato.textContent = 'Salvataggio non riuscito. Riprova o riapri la calibrazione dal bot.'; salva.disabled = false; }
   });

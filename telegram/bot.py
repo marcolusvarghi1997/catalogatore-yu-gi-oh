@@ -1087,8 +1087,7 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
             nonlocal inviato
             inviato = api_telegram(token, "sendMessage", {
                 "chat_id": chat_id, "text": "Seleziona il ritaglio a 60° per avviare la scansione.",
-                "reply_markup": tastiera_elimina(
-                    {"inline_keyboard": [[{"text": "Apri calibrazione", "web_app": {"url": url}}]]}),
+                "reply_markup": {"inline_keyboard": [[{"text": "Apri calibrazione", "web_app": {"url": url}}]]},
             })
         try:
             return seleziona_area(foto, token, chat_id, annuncia, area_precedente=area_precedente,
@@ -1644,9 +1643,9 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
 
     accoda_cancellazione = partial(accoda_messaggi_da_eliminare, chat_id)
 
-    def invia(testo, *, menu=None, modifica=None, risponde_a=None, chiedi_risposta=False):
+    def invia(testo, *, menu=None, modifica=None, risponde_a=None, reply_markup=None):
         payload = {"chat_id": chat_id, "text": testo, "parse_mode": "HTML",
-                   "reply_markup": {"force_reply": True} if chiedi_risposta else tastiera_elimina(menu)}
+                   "reply_markup": tastiera_elimina(menu) if reply_markup is None else reply_markup}
         if risponde_a is not None:
             payload["reply_parameters"] = {"message_id": risponde_a}
         if modifica is None:
@@ -1679,7 +1678,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                               esempio)
         else:
             testo = messaggio(f"Parametri /{comando}", errore, PARAMETRI_COMANDI[comando])
-        inviato = invia(testo, chiedi_risposta=True)
+        inviato = invia(testo, reply_markup={"force_reply": True})
         richiesta_parametri = inviato, comando, scatola, monotonic() + 300, messaggi
 
     def chiedi_carta_calibrazione(scatola, totale, messaggi):
@@ -1690,7 +1689,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None):
                           "Vuoi catalogare anche la prima carta? Con No viene usata solo per calibrare.")
         menu = {"inline_keyboard": [[{"text": "Sì", "callback_data": "calibrazione:si"},
                                      {"text": "No", "callback_data": "calibrazione:no"}]]}
-        inviato = invia(testo, menu=menu)
+        inviato = invia(testo, reply_markup=menu)
         richiesta_parametri = (inviato, "salva_calibrazione", (scatola, totale),
                                monotonic() + 300, messaggi)
 

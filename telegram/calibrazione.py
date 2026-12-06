@@ -22,7 +22,7 @@ PAGINA = Path(__file__).with_name("calibrazione.html")
 INTESTAZIONI = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
-def app_calibrazione(foto, token, chat_id, area_scelta, area_precedente=None):
+def app_calibrazione(foto, token, chat_id, area_scelta, conferma_ricevuta, area_precedente=None):
     def autorizza(richiesta):
         dati = richiesta.headers.get("X-Telegram-Init-Data", "")
         if not convalida_accesso(dati, token, chat_id, int(time())):
@@ -43,12 +43,22 @@ def app_calibrazione(foto, token, chat_id, area_scelta, area_precedente=None):
         except ValueError as errore:
             raise web.HTTPBadRequest(text=str(errore)) from errore
         if area_scelta.done():
-            raise web.HTTPConflict(text="Calibrazione già conclusa.")
-        area_scelta.set_result(area)
+            if area_scelta.result() != area:
+                raise web.HTTPConflict(text="Calibrazione già conclusa.")
+        else:
+            area_scelta.set_result(area)
         return web.json_response({"ok": True}, headers=INTESTAZIONI)
 
+    async def conferma(richiesta):
+        autorizza(richiesta)
+        if not area_scelta.done():
+            raise web.HTTPConflict(text="Nessun ritaglio da confermare.")
+        conferma_ricevuta.set()
+        return web.Response(status=204, headers=INTESTAZIONI)
+
     app = web.Application(client_max_size=1024)
-    app.add_routes([web.get("/", pagina), web.get("/foto", immagine), web.post("/area", salva)])
+    app.add_routes([web.get("/", pagina), web.get("/foto", immagine), web.post("/area", salva),
+                    web.post("/conferma", conferma)])
     return app
 
 
@@ -86,7 +96,8 @@ async def attendi_tunnel(processo, log, arresto_richiesto):
 
 async def servi(foto, token, chat_id, annuncia, area_precedente, arresto_richiesto):
     area = asyncio.get_running_loop().create_future()
-    runner = web.AppRunner(app_calibrazione(foto, token, chat_id, area, area_precedente),
+    conferma_ricevuta = asyncio.Event()
+    runner = web.AppRunner(app_calibrazione(foto, token, chat_id, area, conferma_ricevuta, area_precedente),
                            access_log=None, shutdown_timeout=2)
     cloudflared = eseguibile("cloudflared")
     await runner.setup()
@@ -110,9 +121,14 @@ async def servi(foto, token, chat_id, annuncia, area_precedente, arresto_richies
                         vivo((proc, log))
                         esiti, _ = await asyncio.wait((area,), timeout=.5)
                         if esiti:
-                            return area.result()
+                            break
             except TimeoutError as errore:
                 raise OSError("Tempo della calibrazione scaduto.") from errore
+            else:
+                # Il tunnel deve restare aperto finché il browser riceve la risposta al salvataggio.
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(conferma_ricevuta.wait(), timeout=5)
+                return area.result()
             finally:
                 termina(proc)
                 if terminale is not None:

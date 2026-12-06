@@ -822,6 +822,10 @@ class TestBot(TestCase):
                     bot.esegui_acquisizione("BOX01", 2, Event(), invio, ("99:token", 123, True))
 
                 api.assert_called_once_with("99:token", "sendMessage", ANY)
+                self.assertEqual(api.call_args.args[2]["reply_markup"], {
+                    "inline_keyboard": [[{"text": "Apri calibrazione",
+                                          "web_app": {"url": "https://calibrazione.example"}}]],
+                })
                 self.assertEqual(invio.send.call_args_list[0], call(messaggio))
                 if scaduta:
                     invio.send.assert_called_once()
@@ -1308,7 +1312,10 @@ class TestBot(TestCase):
                         patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
                         patch.object(controllo, "avvia", return_value=None) as avvia:
                     self.assertEqual(bot.ascolta("99:token", 123), 0)
-                self.assertEqual([p["text"] for p in richiesta["reply_markup"]["inline_keyboard"][0]], ["Sì", "No"])
+                self.assertEqual(richiesta["reply_markup"]["inline_keyboard"], [
+                    [{"text": "Sì", "callback_data": "calibrazione:si"},
+                     {"text": "No", "callback_data": "calibrazione:no"}],
+                ])
                 avvia.assert_called_once_with("BOX01", 12, ("99:token", 123, conserva), eseguito=ANY)
                 self.assertIn("text", risposte[0])
                 self.assertNotIn("text", risposte[1])

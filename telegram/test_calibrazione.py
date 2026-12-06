@@ -7,7 +7,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from urllib.parse import urlencode
 
-from aiohttp import ClientConnectionError
+from aiohttp import ClientConnectionError, ClientSession
 from aiohttp.test_utils import TestClient, TestServer
 
 from telegram import calibrazione
@@ -44,9 +44,10 @@ class CalibrazioneTest(IsolatedAsyncioTestCase):
 
     async def test_foto_privata_crop_valido_e_un_solo_salvataggio(self):
         area = asyncio.get_running_loop().create_future()
+        conferma = asyncio.Event()
         jpeg = b"anteprima-test"
         precedente = (.1, .2, .9, .8)
-        app = calibrazione.app_calibrazione(jpeg, "token-test", 42, area, precedente)
+        app = calibrazione.app_calibrazione(jpeg, "token-test", 42, area, conferma, precedente)
         with patch.object(calibrazione, "time", return_value=1000):
             async with TestClient(TestServer(app)) as client:
                 for headers in ({}, dati_telegram(43, 1000), dati_telegram(42, 600)):
@@ -54,7 +55,11 @@ class CalibrazioneTest(IsolatedAsyncioTestCase):
                         self.assertEqual(risposta.status, 403)
                     async with client.post("/area", headers=headers, json=precedente) as risposta:
                         self.assertEqual(risposta.status, 403)
+                    async with client.post("/conferma", headers=headers) as risposta:
+                        self.assertEqual(risposta.status, 403)
                 headers = dati_telegram(42, 1000)
+                async with client.post("/conferma", headers=headers) as risposta:
+                    self.assertEqual(risposta.status, 409)
                 async with client.get("/foto", headers=headers) as risposta:
                     self.assertEqual(await risposta.read(), jpeg)
                     self.assertEqual(json.loads(risposta.headers["X-Area"]), list(precedente))
@@ -62,8 +67,47 @@ class CalibrazioneTest(IsolatedAsyncioTestCase):
                 async with client.post("/area", headers=headers, json=[0, 0, .01, .01]) as risposta:
                     self.assertEqual(risposta.status, 400)
                     self.assertFalse(area.done())
-                async with client.post("/area", headers=headers, json=precedente) as risposta:
-                    self.assertEqual(await risposta.json(), {"ok": True})
-                    self.assertEqual(area.result(), precedente)
+                for _ in range(2):
+                    async with client.post("/area", headers=headers, json=precedente) as risposta:
+                        self.assertEqual(await risposta.json(), {"ok": True})
+                        self.assertEqual(area.result(), precedente)
                 async with client.post("/area", headers=headers, json=[0, 0, 1, 1]) as risposta:
                     self.assertEqual(risposta.status, 409)
+                self.assertFalse(conferma.is_set())
+                async with client.post("/conferma", headers=headers) as risposta:
+                    self.assertEqual(risposta.status, 204)
+                self.assertTrue(conferma.is_set())
+
+    async def test_il_tunnel_si_chiude_dopo_la_conferma_del_browser(self):
+        loop = asyncio.get_running_loop()
+        annunciato = loop.create_future()
+        processo = Mock()
+        processo.poll.return_value = None
+        area = (.1, .2, .9, .8)
+        headers = dati_telegram(42, 1000)
+
+        def annuncia(url):
+            loop.call_soon_threadsafe(annunciato.set_result, url)
+
+        with patch.object(calibrazione, "time", return_value=1000), \
+                patch.object(calibrazione, "eseguibile", return_value="cloudflared"), \
+                patch.object(calibrazione.subprocess, "Popen", return_value=processo) as popen, \
+                patch.object(calibrazione, "mostra_log", return_value=None), \
+                patch.object(calibrazione, "attendi_tunnel") as attendi:
+            attendi.side_effect = lambda *_: popen.call_args.args[0][-1]
+            servizio = asyncio.create_task(calibrazione.servi(b"foto", "token-test", 42, annuncia, None, lambda: False))
+            try:
+                url = await asyncio.wait_for(annunciato, timeout=2)
+                async with ClientSession() as client:
+                    async with client.post(f"{url}/area", headers=headers, json=area) as risposta:
+                        self.assertEqual(await risposta.json(), {"ok": True})
+                    conclusi, _ = await asyncio.wait((servizio,), timeout=.05)
+                    self.assertFalse(conclusi)
+                    processo.terminate.assert_not_called()
+                    async with client.post(f"{url}/conferma", headers=headers) as risposta:
+                        self.assertEqual(risposta.status, 204)
+                self.assertEqual(await asyncio.wait_for(servizio, timeout=2), area)
+                processo.terminate.assert_called_once_with()
+            finally:
+                servizio.cancel()
+                await asyncio.gather(servizio, return_exceptions=True)
