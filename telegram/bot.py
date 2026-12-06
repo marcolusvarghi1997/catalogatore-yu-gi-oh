@@ -40,12 +40,15 @@ from archivio.stato import (
 
 from catalogo.correzioni import opzioni_completamento
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
-from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
+from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, CatalogoOccupato
 from catalogo.schema import (
     CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, DA_RIGUARDARE, ESCLUSA, ESITO, SCATOLA_DESTINAZIONE, STATO_COPIA,
     campi_mancanti, carta_capovolta,
 )
-from catalogo.sincronizzazione import FASE_SINCRONIZZAZIONE, CatalogoSincronizzato, esegui_sincronizzazione
+from catalogo.sincronizzazione import (
+    FASE_SINCRONIZZAZIONE, CatalogoSincronizzato, errore_sheets_temporaneo, esegui_sincronizzazione,
+    ultima_sincronizzazione,
+)
 from esp32 import protocollo
 from esp32.windows import diagnostica_esp32, porta_esp32
 from servizio_ocr import ProcessoOCR
@@ -976,10 +979,7 @@ def salva_scelta_foto(dati):
     if dati["scelta"] == ["rivedi", "-"]:
         catalogo.segna_da_riguardare(dati["id"], dati["nome"])
     else:
-        try:
-            catalogo.completa(dati["id"], campi, attesa=10, pubblica=True)
-        except (requests.ConnectionError, requests.Timeout):
-            catalogo.completa(dati["id"], campi, attesa=10, pubblica=True)
+        catalogo.completa(dati["id"], campi, attesa=10, pubblica=True)
 
 
 def inoltra_archiviazioni(token, chat_id):
@@ -991,6 +991,9 @@ def inoltra_archiviazioni(token, chat_id):
     for percorso in sorted(CODA_ARCHIVIAZIONI.glob(f"{chat_id}-*.json")):
         try:
             dati = leggi_json(percorso)
+            dopo = dati.get("ritenta_dopo_sync")
+            if dopo is not None and ultima_sincronizzazione(FILE_CATALOGO) <= dopo:
+                continue
             if dati["fase"] == "scarta":
                 if not risolvi_bozza(dati["nome"], dati["impronta"], conserva=False):
                     percorso.unlink()
@@ -1020,12 +1023,18 @@ def inoltra_archiviazioni(token, chat_id):
             incompleta = dati["scelta"] == ["-", "-"]
             destinazione = {"chat_id": chat_id, "message_id": dati["messaggio"]}
             if dati["fase"] == "salva":
+                dati.pop("ritenta_dopo_sync", None)
                 try:
                     risolvi_bozza(nome, dati.get("impronta"), conserva=True)
                     if not incompleta:
                         salva_scelta_foto(dati)
                 except Exception as errore:
                     registra_problema("Catalogazione tramite pulsante interrotta", errore)
+                    if isinstance(errore, CatalogoOccupato) or errore_sheets_temporaneo(errore):
+                        if not incompleta:
+                            dati["ritenta_dopo_sync"] = time_ns()
+                            scrivi_json(percorso, dati)
+                        continue
                     dati["fase"] = "riproponi"
                 else:
                     dati["fase"] = "archiviata"
@@ -1626,18 +1635,20 @@ def inoltra_avvisi(invia, avvisi, cursore, conferma, *, token, chat_id):
 
 
 def inoltra_errori(invia, cursore, conferma, rimuovi):
-    sincronizzato = 0
-    with suppress(FileNotFoundError):
-        sincronizzato = FILE_CATALOGO.with_suffix(".sincronizzato").stat().st_mtime_ns
+    sincronizzato = ultima_sincronizzazione(FILE_CATALOGO)
     tracciati = cursore.get("errori_sync", [])
     attivi = []
     for messaggio_id, istante, data in tracciati:
         if time() - data >= LIMITE_CANCELLAZIONE_TELEGRAM:
             continue
         if istante < sincronizzato:
-            rimuovi(messaggio_id, data)
-        else:
-            attivi.append([messaggio_id, istante, data])
+            try:
+                rimuovi(messaggio_id, data)
+            except (OSError, ValueError) as errore:
+                registra_problema("Cancellazione dell’avviso di sincronizzazione in attesa", errore)
+            else:
+                continue
+        attivi.append([messaggio_id, istante, data])
     if attivi != tracciati:
         conferma(errori_sync=attivi)
 
@@ -1662,8 +1673,10 @@ def inoltra_errori(invia, cursore, conferma, rimuovi):
             if evento := evento_errore(riga):
                 istante = None
                 if evento["fase"] == FASE_SINCRONIZZAZIONE:
-                    with suppress(ValueError):
+                    try:
                         istante = int(datetime.fromisoformat(evento["data"]).timestamp() * 1_000_000_000)
+                    except (ValueError, OverflowError, OSError):
+                        istante = time_ns()
                 if evento.get("inoltra_telegram") is not False and (istante is None or istante >= sincronizzato):
                     inviato = invia(messaggio("Errore del catalogatore", testo_errore(evento)))
                     if istante is not None:

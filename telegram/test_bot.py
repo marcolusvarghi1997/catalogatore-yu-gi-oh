@@ -335,7 +335,7 @@ class TestBot(TestCase):
         self.assertTrue(any("Webcam non disponibile" in testo for testo in risposte))
         self.assertTrue(any("Operazione conclusa" in testo for testo in risposte))
 
-    def test_pulsante_da_riguardare_usa_la_coda_e_il_catalogo_della_foto(self):
+    def test_pulsante_da_riguardare_ritenta_senza_riproporre_la_foto(self):
         locale = self.prepara_pulsanti()
         jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Nome carta": "Kuriboh"})
         _, opzioni = bot.verifica_foto("000001", jpeg.name)
@@ -346,11 +346,24 @@ class TestBot(TestCase):
                 "caption": "ID scansione · 000001", "reply_markup": tastiera}
 
         with patch.object(bot, "CatalogoSincronizzato") as catalogo, \
-                patch.object(bot.CatalogoGoogle, "da_ambiente"), patch.object(bot, "api_telegram") as api:
+                patch.object(bot.CatalogoGoogle, "da_ambiente"), patch.object(bot, "api_telegram") as api, \
+                patch.object(bot, "invia_anteprima_archiviata") as reinvia:
+            salva = catalogo.return_value.segna_da_riguardare
+            salva.side_effect = [bot.CatalogoOccupato, requests.ReadTimeout, None]
             self.assertIsNone(bot.archivia_foto_con_pulsante("99:token-finto", 123, foto, dato.partition(":")[2]))
             bot.inoltra_archiviazioni("99:token-finto", 123)
+            lavoro, = bot.CODA_ARCHIVIAZIONI.glob("*.json")
+            for tentativi in (1, 2):
+                dati = bot.leggi_json(lavoro)
+                self.assertEqual(dati["fase"], "salva")
+                bot.inoltra_archiviazioni("99:token-finto", 123)
+                self.assertEqual(salva.call_count, tentativi)
+                with patch.object(bot, "ultima_sincronizzazione", return_value=dati["ritenta_dopo_sync"] + 1):
+                    bot.inoltra_archiviazioni("99:token-finto", 123)
+            self.assertEqual(bot.leggi_json(lavoro.with_suffix(".conclusa"))["fase"], "archiviata")
         api.assert_called_once_with("99:token-finto", "deleteMessage", {"chat_id": 123, "message_id": 81})
-        catalogo.return_value.segna_da_riguardare.assert_called_once_with("000001", jpeg.name)
+        self.assertEqual(salva.call_args_list, [call("000001", jpeg.name)] * 3)
+        reinvia.assert_not_called()
         self.assertTrue(jpeg.is_file())
 
     def test_vecchia_foto_blue_eyes_corregge_il_passcode_di_una_carta_estranea(self):
@@ -511,6 +524,14 @@ class TestBot(TestCase):
                 patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), \
                 patch.object(bot, "inoltra_foto", side_effect=inoltro_lento):
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
+            lavoro, = bot.CODA_ARCHIVIAZIONI.glob("*.json")
+            dati = bot.leggi_json(lavoro)
+            self.assertEqual(dati["fase"], "salva")
+            bot.inoltra_archiviazioni("99:token-finto", 123)
+            self.assertEqual(google.leggi.call_count, 1)
+            with patch.object(bot, "ultima_sincronizzazione", return_value=dati["ritenta_dopo_sync"] + 1):
+                bot.inoltra_archiviazioni("99:token-finto", 123)
+            self.assertEqual(bot.leggi_json(lavoro.with_suffix(".conclusa"))["fase"], "archiviata")
         esito = bot.COLONNE.index(bot.ESITO) + 1
         fonte = bot.COLONNE.index("Fonte riconoscimento") + 1
         google.completa.assert_called_once_with(2, {2: "Kuriboh", 4: "12345678",
@@ -520,7 +541,7 @@ class TestBot(TestCase):
         self.assertEqual([metodo for metodo, _ in chiamate].count("deleteMessage"), 1)
         self.assertNotIn("sendMessage", [metodo for metodo, _ in chiamate])
 
-    def test_pulsante_ripropone_la_foto_a_ogni_errore_e_puo_ritentare_la_consegna(self):
+    def test_pulsante_ripropone_la_foto_se_la_scelta_richiede_intervento(self):
         locale = self.prepara_pulsanti()
         jpeg = self.registra_foto_per_pulsanti(locale, "000001", **{"Nome carta": "Kuriboh", "Passcode": "12345678"})
         _, opzioni = bot.verifica_foto("000001", jpeg.name)
@@ -1048,15 +1069,18 @@ class TestBot(TestCase):
 
     def test_con_la_risincronizzazione_rimuove_solo_gli_avvisi_sheets_e_ritenta_la_cancellazione(self):
         fase = bot.FASE_SINCRONIZZAZIONE
-        bot.registra_errore(fase, "Prima sincronizzazione fallita", self.errori)
+        bot.registra_errore(fase, "ReadTimeout: prima sincronizzazione fallita", self.errori)
+        bot.registra_errore(fase, "CatalogoOccupato: catalogo in sincronizzazione", self.errori)
+        with self.errori.open("a", encoding="utf-8") as file:
+            file.write(json.dumps({"fase": fase, "data": "data non valida", "messaggio": "Errore HTTP"}) + "\n")
         bot.registra_errore("OCR", "Errore distinto", self.errori)
-        invia = Mock(side_effect=[{"message_id": 21, "date": int(bot.time())}, {"message_id": 22}])
-        rimuovi = Mock(side_effect=[OSError("Telegram non disponibile"), True])
+        invia = Mock(side_effect=[{"message_id": n, "date": int(bot.time())} for n in (21, 22, 23, 24)])
+        rimuovi = Mock(side_effect=[OSError("Telegram non disponibile"), True, True, True])
         cursore = {}
         bot.inoltra_errori(invia, cursore, cursore.update, rimuovi)
-        self.assertEqual(invia.call_count, 2)
+        self.assertEqual(invia.call_count, 4)
         rimuovi.assert_not_called()
-        self.assertEqual(cursore["errori_sync"][0][0], 21)
+        self.assertEqual([voce[0] for voce in cursore["errori_sync"]], [21, 22, 23])
         self.cursore.write_text(json.dumps(cursore), encoding="utf-8")
         cursore = bot.carica_cursore()
 
@@ -1064,14 +1088,13 @@ class TestBot(TestCase):
         google = Mock()
         google.leggi.return_value = bot.COLONNE, {}
         bot.CatalogoSincronizzato(locale, google).sincronizza()
-        with self.assertRaises(OSError):
-            bot.inoltra_errori(invia, cursore, cursore.update, rimuovi)
-        self.assertEqual(cursore["errori_sync"][0][0], 21)
         bot.inoltra_errori(invia, cursore, cursore.update, rimuovi)
-        self.assertEqual([c.args[0] for c in rimuovi.call_args_list], [21, 21])
+        self.assertEqual([voce[0] for voce in cursore["errori_sync"]], [21])
+        bot.inoltra_errori(invia, cursore, cursore.update, rimuovi)
+        self.assertEqual([c.args[0] for c in rimuovi.call_args_list], [21, 22, 23, 21])
         self.assertEqual(cursore["errori_sync"], [])
-        self.assertEqual(invia.call_count, 2)
-        self.assertIn("Prima sincronizzazione fallita", self.errori.read_text(encoding="utf-8"))
+        self.assertEqual(invia.call_count, 4)
+        self.assertIn("prima sincronizzazione fallita", self.errori.read_text(encoding="utf-8"))
 
     def test_impaginazione_rispetta_il_limite_senza_spezzare_caratteri_o_entita(self):
         testo = bot.messaggio("Scansione", "<carta> & 🃏" * 1000, limite=1024)

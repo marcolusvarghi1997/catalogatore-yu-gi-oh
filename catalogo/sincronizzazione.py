@@ -2,7 +2,9 @@
 
 from collections import Counter
 from contextlib import suppress
+import os
 import sys
+from time import time_ns
 
 import requests
 
@@ -35,6 +37,20 @@ def salva_conteggi_sheets(percorso, righe):
     scrivi_json(percorso, riconosciute)
 
 
+def ultima_sincronizzazione(percorso):
+    try:
+        return percorso.with_suffix(".sincronizzato").stat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+
+
+def errore_sheets_temporaneo(errore):
+    return isinstance(errore, (requests.Timeout, requests.ConnectionError, TimeoutError)) or (
+        isinstance(errore, requests.HTTPError) and errore.response is not None
+        and (errore.response.status_code == 429 or 500 <= errore.response.status_code < 600)
+    )
+
+
 def esegui_sincronizzazione(stop, *, prezzi=None):
     catalogo = None
     ultimo_errore = None
@@ -55,10 +71,7 @@ def esegui_sincronizzazione(stop, *, prezzi=None):
                 pass
             except Exception as errore:
                 messaggio = f"{type(errore).__name__}: {errore}"
-                if isinstance(errore, (requests.Timeout, requests.ConnectionError, TimeoutError)) or (
-                    isinstance(errore, requests.HTTPError) and errore.response is not None
-                    and (errore.response.status_code == 429 or 500 <= errore.response.status_code < 600)
-                ):
+                if errore_sheets_temporaneo(errore):
                     attesa = ATTESE_RETE[min(errori_rete, len(ATTESE_RETE) - 1)]
                     errori_rete += 1
                     print(f"Google Sheets · {messaggio} · nuovo tentativo tra {attesa} s", file=sys.stderr, flush=True)
@@ -102,8 +115,6 @@ class CatalogoSincronizzato:
             online = self._sincronizza(pendente)
             if conteggi is not None:
                 salva_conteggi_sheets(conteggi, online)
-            with suppress(OSError):
-                self.locale.percorso.with_suffix(".sincronizzato").touch()
             return len(online)
 
     def _sincronizza(self, pendente, tentativi=3):
@@ -138,6 +149,11 @@ class CatalogoSincronizzato:
                 intestazioni_locali != COLONNE or list(correnti.items()) != list(da_salvare.items())
             ):
                 self.locale.scrivi(da_salvare)
+        with suppress(OSError):
+            indicatore = self.locale.percorso.with_suffix(".sincronizzato")
+            indicatore.touch()
+            istante = time_ns()
+            os.utime(indicatore, ns=(istante, istante))
         return finali
 
     def _unisci(self, locali, online, pendente):

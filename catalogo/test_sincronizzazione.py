@@ -415,3 +415,4 @@ class TestSincronizzazione(TestCase):
         self.assertEqual(self.locale.leggi()[1], online)
         self.assertEqual(online[self.id_scansione][COLONNE.index(CODICE_CARTA)], "04674609")
         self.google.scrivi.assert_called_once()
+        self.assertGreater(sincronizzazione.ultima_sincronizzazione(self.locale.percorso), 0)
