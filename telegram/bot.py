@@ -31,9 +31,9 @@ from acquisizione.ocr import CODICE_GREZZO, MINIMO_TITOLO_FOTO, Riconoscitore, c
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from archivio.file_locali import DATI, apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import (
-    CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, TITOLO_PROBLEMI_FOTO,
+    CARTELLA_CODA_FOTO, FUSO_ROMA, ID_SCANSIONE, NOME_FOTO, TITOLO_PROBLEMI_FOTO,
     accoda_foto, bozza_foto, bozze_foto, foto_scansione, motivo_foto_senza_recupero, normalizza_id_scansione,
-    salva_foto, valida_scatola,
+    ora_di_roma, salva_foto, valida_scatola,
 )
 from archivio.stato import (
     BLOCCO_SCANNER, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, COUNT_SHEETS, FILE_ERRORI, FILE_STATO, PENDENTE,
@@ -369,8 +369,8 @@ def verifica_foto(identificativo, nome, pagina=0, *, riga=None, gestione=False):
 
 def data_foto(riga):
     with suppress(TypeError, ValueError):
-        istante = datetime.fromisoformat(riga.get("Data e ora"))
-        return f"Scatto · {istante:%d/%m/%Y %H:%M:%S %z}".rstrip()
+        istante = ora_di_roma(datetime.fromisoformat(riga.get("Data e ora")))
+        return f"Scatto · {istante:%d/%m/%Y %H:%M:%S}"
     return ""
 
 
@@ -646,7 +646,7 @@ def formatta_stato(stato, riepilogo=False, componenti=""):
     if stato.get("ultimo_errore"):
         data_errore = ""
         if stato.get("aggiornato"):
-            data_errore = datetime.fromisoformat(stato["aggiornato"]).strftime(" · %d/%m/%Y %H:%M:%S")
+            data_errore = ora_di_roma(datetime.fromisoformat(stato["aggiornato"])).strftime(" · %d/%m/%Y %H:%M:%S")
         errore = f"Ultimo errore registrato{data_errore}\n{stato['ultimo_errore']}"
     if not riepilogo and fase in {None, "fermo", "errore"}:
         return messaggio(titolo, "Nessuna scansione attiva.", fine, componenti, errore)
@@ -1190,7 +1190,7 @@ def evento_errore(riga):
 def testo_errore(evento):
     data = evento["data"]
     with suppress(ValueError):
-        data = datetime.fromisoformat(data).strftime("%d/%m/%Y · %H:%M:%S")
+        data = ora_di_roma(datetime.fromisoformat(data)).strftime("%d/%m/%Y · %H:%M:%S")
     return f"{data}\nFase · {evento['fase']}\n{evento['messaggio']}"
 
 
@@ -1354,7 +1354,7 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
                 durata = round(restanti * media)
                 ore, secondi = divmod(durata, 3600)
                 minuti, secondi = divmod(secondi, 60)
-                fine = datetime.fromtimestamp(time() + durata)
+                fine = datetime.fromtimestamp(time() + durata, FUSO_ROMA)
                 stima = (f"Tempo previsto · {ore}:{minuti:02d}:{secondi:02d} "
                          f"({restanti} da scansionare × {round(media, 1):g} s)\n"
                          f"Fine prevista · {fine:%d/%m/%Y %H:%M:%S}")
@@ -1394,7 +1394,8 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
         if motivo == "totale_raggiunto" and not avviata:
             invio.send(True)
         titolo, causa = MOTIVI_FINE.get(motivo, MOTIVI_FINE["errore"])
-        fine = datetime.fromisoformat(stato["aggiornato"]) if stato.get("aggiornato") else datetime.now().astimezone()
+        fine = (ora_di_roma(datetime.fromisoformat(stato["aggiornato"])) if stato.get("aggiornato")
+                else datetime.now(FUSO_ROMA))
         riepilogo = [f"Scatola · {scatola}", f"Fine · {fine:%d/%m/%Y %H:%M:%S}"]
         if "carte" in stato:
             riepilogo.append(progresso_scansione(stato))
@@ -1678,7 +1679,7 @@ class ControlloScansione:
                             raise TimeoutError("Android USB non ha fornito una foto in tempo.")
 
                     immagine = fotografa(verifica_tempo)
-                    istante = datetime.now().astimezone().strftime("%d/%m/%Y · %H:%M:%S")
+                    istante = datetime.now(FUSO_ROMA).strftime("%d/%m/%Y · %H:%M:%S")
             except PrecedenzaScansione as errore:
                 self.avvisi.append(messaggio("Foto interrotta", str(errore)))
                 return

@@ -16,7 +16,7 @@ from acquisizione.fotocamera_android import FOTO_60_FLASH
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from acquisizione.qualita import analizza_foto_60
 from archivio.file_locali import riprova_permesso, scrivi_atomico
-from archivio.foto import TITOLO_PROBLEMI_FOTO, bozza_foto, motivo_foto_senza_recupero, salva_foto
+from archivio.foto import TITOLO_PROBLEMI_FOTO, bozza_foto, motivo_foto_senza_recupero, ora_di_roma, salva_foto
 from archivio.stato import registra_evento, scrivi_json
 from catalogo.schema import da_verificare
 
@@ -40,13 +40,13 @@ def leggi_fotogramma(archivio, nome):
 
 
 def istante_scatto(foto, data_scansione):
-    scansione = datetime.fromisoformat(data_scansione)
+    scatto = datetime.fromisoformat(data_scansione)
     with suppress(TypeError, ValueError):
         exif = foto.getexif().get_ifd(ExifTags.IFD.Exif)
         ora = datetime.strptime(exif.get(ExifTags.Base.DateTimeOriginal), "%Y:%m:%d %H:%M:%S")
         fuso = exif.get(ExifTags.Base.OffsetTimeOriginal)
-        return datetime.fromisoformat(ora.isoformat() + fuso) if fuso else ora.replace(tzinfo=scansione.tzinfo)
-    return scansione
+        scatto = datetime.fromisoformat(ora.isoformat() + fuso) if fuso else ora
+    return ora_di_roma(scatto)
 
 
 def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verificare, *, id_foglio=None):

@@ -70,7 +70,7 @@ class ElaboraScansioniTest(TestCase):
         dati, angolo = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, None)
 
         self.assertEqual(angolo, 60)
-        self.assertEqual(dati["Data e ora"], "2026-12-03T22:00:00")
+        self.assertEqual(dati["Data e ora"], "2026-12-03T22:00:00+01:00")
         foto, = (self.foto / "BOX01").glob("*.jpg")
         self.assertEqual(foto.name, "BOX01_000001.jpg")
         self.assertEqual(foto.name, dati["File foto"])
@@ -261,7 +261,7 @@ class ElaboraScansioniTest(TestCase):
     def test_riprova_la_segnalazione_senza_ripetere_ocr_o_catalogazione(self):
         exif = Image.Exif()
         exif[ExifTags.IFD.Exif] = {
-            ExifTags.Base.DateTimeOriginal: "2026:12:03 22:00:12", ExifTags.Base.OffsetTimeOriginal: "+01:00",
+            ExifTags.Base.DateTimeOriginal: "2026:12:03 21:00:12", ExifTags.Base.OffsetTimeOriginal: "+00:00",
         }
         with BytesIO() as file:
             Image.new("RGB", (60, 100)).save(file, "JPEG", exif=exif)

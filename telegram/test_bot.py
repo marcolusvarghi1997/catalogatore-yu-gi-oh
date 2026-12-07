@@ -658,6 +658,15 @@ class TestBot(TestCase):
         invia.assert_not_called()
         self.assertFalse(duplicato.exists())
 
+    def test_data_foto_mostra_ora_solare_e_legale_di_roma_senza_offset(self):
+        for data, atteso in (
+            ("2026-12-07T22:57:10Z", "07/12/2026 23:57:10"),
+            ("2026-07-07T22:57:10Z", "08/07/2026 00:57:10"),
+            ("2026-07-08T00:57:10", "08/07/2026 00:57:10"),
+        ):
+            with self.subTest(data=data):
+                self.assertEqual(bot.data_foto({"Data e ora": data}), f"Scatto · {atteso}")
+
     def test_invia_un_avviso_rifiutato_come_documento_o_come_anteprima_piu_piccola(self):
         foto = self.dati / "foto" / "SCT01" / "SCT01_000012.jpg"
         foto.parent.mkdir(parents=True)
@@ -665,7 +674,7 @@ class TestBot(TestCase):
         bot.CatalogoLocale(bot.FILE_CATALOGO).registra({"ID scansione": "000012", "File foto": foto.name,
                                                        "Nome carta": "Kuriboh", "Codice set": "LOB-EN001",
                                                        "Passcode": "12345678",
-                                                       "Data e ora": "2026-12-07T23:57:10+01:00"})
+                                                       "Data e ora": "2026-12-07T22:57:10+00:00"})
         motivo = "Problemi nella foto\n60° · foto sfocata"
         successo = requests.Response()
         successo.status_code = 200
@@ -690,7 +699,8 @@ class TestBot(TestCase):
                                  [("sendPhoto", (1600, 2000)), (metodo, dimensioni)])
                 for _, _, didascalia in tentativi:
                     self.assertIn("60° · foto sfocata", didascalia)
-                    self.assertIn("Scatto · 07/12/2026 23:57:10 +0100", didascalia)
+                    self.assertIn("Scatto · 07/12/2026 23:57:10", didascalia)
+                    self.assertNotIn("+0100", didascalia)
                 ricevuta = self.coda / f"{foto.name}.inviata"
                 self.assertTrue(ricevuta.is_file())
                 ricevuta.unlink()

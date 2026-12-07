@@ -12,7 +12,7 @@ from acquisizione.fotocamera_android import FOTO_60_FLASH, fotografa, leggi_jpeg
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from acquisizione.retro import piattaforma_vuota
 from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scrivi_atomico
-from archivio.foto import LIMITE_SCANSIONI, salva_progressivo, valida_scatola
+from archivio.foto import FUSO_ROMA, LIMITE_SCANSIONI, salva_progressivo, valida_scatola
 from archivio.stato import (
     BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, PENDENTE, RICHIESTA_ARRESTO, RICHIESTA_PAUSA,
     aggiorna_tempi_scansione, lavori_pronti, pubblica_stato, registra_errore,
@@ -238,7 +238,7 @@ def scarica_carta(collegamento, ir_active):
 
 
 def nuova_carta(sessione, foglio, ir_active, locale):
-    istante = datetime.now().astimezone()
+    istante = datetime.now(FUSO_ROMA)
     pendente = {"id": sessione.prossimo_id(), "scatola": sessione.dati["scatola"],
                 "data": istante.isoformat(), "ir_active": ir_active,
                 "destinazione": "locale" if locale else "CSV e Google Sheets", "fase": "attesa carta"}
