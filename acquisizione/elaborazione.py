@@ -1,5 +1,7 @@
 """Riconosce una carta dagli scatti già acquisiti."""
 
+from statistics import multimode
+
 from catalogo.schema import campi_mancanti, da_verificare
 
 from .area import area_pixel
@@ -9,6 +11,35 @@ from .orientamento import rotazione_riferimenti, ruota_foto
 from .retro import is_retro_tcg
 
 
+def rotazione_condivisa(letture, fotogrammi=None):
+    riferimento_60 = next((r["rotazione_riferimenti"] for r in letture
+                           if r["angolo"] == 60 and r.get("rotazione_riferimenti") is not None), None)
+    ocr, piattaforma = {}, {}
+    for lettura in letture:
+        rotazione = lettura.get("rotazione")
+        if rotazione is None:
+            continue
+        angolo = lettura["angolo"]
+        riferimento = lettura.get("rotazione_riferimenti")
+        if riferimento is not None and riferimento_60 is not None:
+            rotazione = (rotazione - riferimento + riferimento_60) % 360
+        elif fotogrammi is not None and angolo != 60:
+            foto, principale = fotogrammi[angolo], fotogrammi[60]
+            # shortcut: senza entrambi i riferimenti, gli scatti dello stesso formato condividono il montaggio fisso.
+            if (foto.width > foto.height) != (principale.width > principale.height):
+                continue
+        voti = ocr if lettura.get("orientamento_ocr", True) else piattaforma
+        voti[angolo] = rotazione
+
+    for voti in (ocr, piattaforma):
+        migliori = multimode(voti.values())
+        if len(migliori) == 1:
+            return migliori[0]
+        if voti.get(60) in migliori:
+            return voti[60]
+    return None
+
+
 def riconosci_carta(riconoscitore, fotogrammi, area_60):
     rotazioni = {angolo: rotazione_riferimenti(foto) for angolo, foto in fotogrammi.items()}
     foto_ocr = {angolo: ruota_foto(foto.crop(area_pixel(area_60, foto.size))
@@ -16,8 +47,10 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
                 for angolo, foto in fotogrammi.items()}
 
     if any(is_retro_tcg(foto) for foto in foto_ocr.values()):
+        riferimenti = [{"angolo": angolo, "rotazione": rotazione, "rotazione_riferimenti": rotazione,
+                        "orientamento_ocr": False} for angolo, rotazione in rotazioni.items() if rotazione is not None]
         return {"Esito riconoscimento": "Carta capovolta",
-                "Fonte riconoscimento": "Riconoscimento visivo del retro"}, [], "", True
+                "Fonte riconoscimento": "Riconoscimento visivo del retro"}, riferimenti, "", True
 
     letture = []
     for angolo, foto in foto_ocr.items():
@@ -27,6 +60,7 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
         else:
             lettura = riconoscitore.leggi_fotogramma(foto, angolo, orientata=True)
             lettura["rotazione"] = (rotazione + (lettura.get("rotazione") or 0)) % 360
+            lettura["rotazione_riferimenti"] = rotazione
         if angolo in (60, FOTO_60_FLASH) and area_60 is not None:
             lettura = dict(lettura, zona="ritaglio fisso")
         letture.append(lettura)
@@ -45,6 +79,8 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
             if area_60 is not None:
                 originale = originale.crop(area_pixel(area_60, originale.size))
             rilettura = riconoscitore.rileggi_fotogramma(originale, 60, preferita.get("rotazione"))
+            if rotazioni[60] is not None:
+                rilettura["rotazione_riferimenti"] = rotazioni[60]
             letture.append(rilettura)
             riletti, nuovo_motivo = abbina()
             titolo = chiave(riletti.get("Nome OCR", ""))

@@ -218,6 +218,19 @@ class ElaboraScansioniTest(TestCase):
                 with Image.open(self.foto / "BOX01" / dati["File foto"]) as jpeg:
                     self.assertEqual(jpeg.size, dimensioni)
 
+    def test_il_jpeg_archiviato_usa_la_rotazione_da_ognuno_dei_quattro_scatti(self):
+        angoli = (40, 60, "60-flash", 80)
+        self.fotogrammi = dict.fromkeys(angoli, self.fotogrammi[60])
+        for numero, sorgente in enumerate(angoli, 1):
+            with self.subTest(sorgente=sorgente):
+                self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo: {
+                    "angolo": angolo, "rotazione": 90 if angolo == sorgente else None,
+                }
+                dati, _ = elabora.elabora_scansione(self.accoda(f"{numero:06d}"), self.riconoscitore, self.csv,
+                                                   (.1, .2, .8, .7), None)
+                with Image.open(self.foto / "BOX01" / dati["File foto"]) as jpeg:
+                    self.assertEqual(jpeg.size, (30, 70))
+
     def test_l_ocr_corregge_un_fronte_capovolto_anche_con_riferimento_e_ritaglio(self):
         foto = Image.new("RGB", (800, 600), "gray")
         for alto, basso, colore in ((220, 267, "white"), (269, 313, "orange"),

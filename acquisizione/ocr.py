@@ -177,12 +177,14 @@ class Riconoscitore:
                     uniche.append(riga)
 
             capovolta = self.orientamento_ocr(uniche)
+            orientamento_ocr = capovolta is not None
             if capovolta is None and orientata:
                 capovolta = False
             if capovolta:
                 uniche = [(testo, score, 1 - x, 1 - y) for testo, score, x, y in uniche]
             rotazione = None if capovolta is None else (gradi + 180 * capovolta) % 360
             return {"angolo": angolo, "zona": "foto intera", "rotazione": rotazione,
+                    "orientamento_ocr": orientamento_ocr,
                     "righe": [(testo, score) for testo, score, _, _ in uniche],
                     "titoli": [(testo, score) for testo, score, _, y in uniche if y < .42],
                     "fondo": [(testo, score) for testo, score, _, y in uniche
@@ -217,7 +219,7 @@ class Riconoscitore:
             # Il classificatore può orientare le righe senza decifrare correttamente i caratteri.
             altra = self.leggi_fotogramma(ruota_foto(foto_contrastata, correzione), angolo, orientata=True)
             if altra["rotazione"] == 0:
-                lettura = dict(altra, rotazione=correzione)
+                lettura = dict(altra, rotazione=correzione, orientamento_ocr=lettura.get("orientamento_ocr", True))
         if lettura["rotazione"] is not None:
             lettura["rotazione"] = (gradi + lettura["rotazione"]) % 360
         return dict(lettura, zona="rilettura con contrasto locale")

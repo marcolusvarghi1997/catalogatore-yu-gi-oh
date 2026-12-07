@@ -67,6 +67,18 @@ class ElaborazioneTest(TestCase):
         foto.paste("black", (26, 333, 53, 376))
         self.assertIsNone(rotazione_riferimenti(foto))
 
+    def test_la_rotazione_ocr_viene_riportata_ai_riferimenti_della_foto_a_60(self):
+        letture = [
+            {"angolo": 60, "rotazione": 270, "rotazione_riferimenti": 270, "orientamento_ocr": False},
+            {"angolo": "60-flash", "rotazione": 270, "rotazione_riferimenti": 90, "orientamento_ocr": True},
+        ]
+        self.assertEqual(elaborazione.rotazione_condivisa(letture), 90)
+
+    def test_la_rilettura_non_aggiunge_un_voto_alla_stessa_foto(self):
+        letture = [{"angolo": angolo, "rotazione": rotazione}
+                   for angolo, rotazione in ((40, 90), (60, 270), (80, 90), (60, 270))]
+        self.assertEqual(elaborazione.rotazione_condivisa(letture), 90)
+
     def test_ocr_incompleto_mantiene_il_ritaglio_e_segnala_i_dati_da_verificare(self):
         incompleti = {"Nome carta": "Mago Nero", "Passcode": "01234567", "Codice set OCR": "PR0VA-IT001"}
         self.riconoscitore.riconosci.return_value = incompleti

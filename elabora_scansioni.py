@@ -11,7 +11,7 @@ from zipfile import ZipFile
 from PIL import Image, ImageOps
 
 from acquisizione.area import area_pixel
-from acquisizione.elaborazione import riconosci_carta
+from acquisizione.elaborazione import riconosci_carta, rotazione_condivisa
 from acquisizione.fotocamera_android import FOTO_60_FLASH
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from archivio.file_locali import riprova_permesso, scrivi_atomico
@@ -53,8 +53,7 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
                         angolo = FOTO_60_FLASH if nome == f"{FOTO_60_FLASH}.jpg" else int(nome[:-4])
                         fotogrammi[angolo] = ImageOps.exif_transpose(immagine).convert("RGB")
             dati, letture, motivo, retro = riconosci_carta(riconoscitore, fotogrammi, area_60)
-            fallback = next((lettura["rotazione"] for lettura in reversed(letture)
-                             if lettura["angolo"] == 60 and lettura.get("rotazione") is not None), None)
+            rotazione = rotazione_condivisa(letture, fotogrammi)
             da_compilare = not retro and da_verificare(dati)
             codice = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
             dati.update({"ID scansione": pendente["id"], "Scatola": pendente["scatola"],
@@ -63,7 +62,7 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
             recupero = pendente.get("dopo_recupero", False)
             if recupero:
                 motivo = "\n".join(filter(None, (MOTIVO_FOTO_RECUPERO, motivo)))
-            esito = {"riga": dati, "codice": codice, "motivo": motivo, "rotazione": fallback,
+            esito = {"riga": dati, "codice": codice, "motivo": motivo, "rotazione": rotazione,
                      "avvisa": recupero or retro or da_compilare}
             scrivi_json(registro, esito)
         precedente = None
