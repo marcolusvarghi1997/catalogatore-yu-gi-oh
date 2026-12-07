@@ -639,9 +639,10 @@ class TestBot(TestCase):
         successo = requests.Response()
         successo.status_code = 200
         successo._content = b'{"ok":true}'
-        with patch.object(bot.requests, "post", side_effect=[rifiuto, successo]) as invio:
+        with patch.object(bot.requests, "post", side_effect=[rifiuto, rifiuto, successo]) as invio:
             bot.inoltra_foto("token-finto", 123)
-        self.assertEqual(invio.call_count, 2)
+        self.assertEqual(invio.call_count, 3)
+        self.assertTrue(invio.call_args_list[1].args[0].endswith("/sendDocument"))
         self.assertEqual(invio.call_args.kwargs["data"]["parse_mode"], "HTML")
         self.assertIn("<b>Carta da verificare</b>", invio.call_args.kwargs["data"]["caption"])
         self.assertIn("ID scansione · bbbbbbbbbbbb", invio.call_args.kwargs["data"]["caption"])
@@ -656,6 +657,40 @@ class TestBot(TestCase):
             bot.inoltra_foto("token-finto", 123)
         invia.assert_not_called()
         self.assertFalse(duplicato.exists())
+
+    def test_invia_un_avviso_rifiutato_come_documento_o_come_anteprima_piu_piccola(self):
+        foto = self.dati / "foto" / "SCT01" / "SCT01_000012.jpg"
+        foto.parent.mkdir(parents=True)
+        Image.new("RGB", (1600, 2000)).save(foto)
+        bot.CatalogoLocale(bot.FILE_CATALOGO).registra({"ID scansione": "000012", "File foto": foto.name,
+                                                       "Nome carta": "Kuriboh", "Codice set": "LOB-EN001",
+                                                       "Passcode": "12345678"})
+        motivo = "Problemi nella foto\n60° · foto sfocata"
+        successo = requests.Response()
+        successo.status_code = 200
+        successo._content = b'{"ok":true}'
+        for codice, metodo, dimensioni in ((400, "sendDocument", (1600, 2000)), (413, "sendPhoto", (1024, 1280))):
+            with self.subTest(codice=codice):
+                bot.accoda_foto(foto.name, motivo)
+                rifiuto = requests.Response()
+                rifiuto.status_code = codice
+                rifiuto._content = b'{"ok":false,"description":"Bad Request: PHOTO_INVALID_DIMENSIONS"}'
+                tentativi = []
+
+                def invia(url, *, data, files, timeout):
+                    _, jpeg, _ = next(iter(files.values()))
+                    with Image.open(jpeg) as immagine:
+                        tentativi.append((url.rsplit("/", 1)[1], immagine.size, data["caption"]))
+                    return rifiuto if len(tentativi) == 1 else successo
+
+                with patch.object(bot.requests, "post", side_effect=invia):
+                    bot.inoltra_foto("token-finto", 123)
+                self.assertEqual([tentativo[:2] for tentativo in tentativi],
+                                 [("sendPhoto", (1600, 2000)), (metodo, dimensioni)])
+                self.assertTrue(all("60° · foto sfocata" in didascalia for _, _, didascalia in tentativi))
+                ricevuta = self.coda / f"{foto.name}.inviata"
+                self.assertTrue(ricevuta.is_file())
+                ricevuta.unlink()
 
     def test_menu_manutenzione_mostra_servo_motore_e_piattaforma_in_ordine(self):
         self.assertTrue(all(nome.isascii() and nome.isalnum() for nome in bot.COMANDI))

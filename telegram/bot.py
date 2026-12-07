@@ -387,8 +387,8 @@ def didascalia_foto(titolo, identificativo, riga, opzioni):
     return messaggio(titolo, "\n".join([f"ID scansione · {identificativo}", *trovati]), invita, limite=1024)
 
 
-def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None):
-    grande = file.seek(0, 2) > 10_000_000
+def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None, come_documento=False):
+    grande = come_documento or file.seek(0, 2) > 10_000_000
     file.seek(0)
     if not grande:
         try:
@@ -409,9 +409,27 @@ def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None):
 
 def invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni):
     with Image.open(file) as foto, BytesIO() as anteprima:
-        ImageOps.exif_transpose(foto).convert("RGB").save(anteprima, format="JPEG", quality=90)
+        orientata = ImageOps.exif_transpose(foto).convert("RGB")
+        orientata.save(anteprima, format="JPEG", quality=90)
         anteprima.seek(0)
-        return invia_foto(token, chat_id, nome, anteprima, didascalia, **opzioni)
+        risposta = invia_foto(token, chat_id, nome, anteprima, didascalia, **opzioni)
+        if risposta.status_code == 400:
+            try:
+                dati = risposta.json()
+            except ValueError:
+                return risposta
+            descrizione = str(dati.get("description", "")).upper() if isinstance(dati, dict) else ""
+            if any(errore in descrizione for errore in ("PHOTO_INVALID_DIMENSIONS", "IMAGE_PROCESS_FAILED")):
+                anteprima.seek(0)
+                return invia_foto(token, chat_id, nome, anteprima, didascalia, come_documento=True, **opzioni)
+        if risposta.status_code == 413:
+            orientata.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+            anteprima.seek(0)
+            anteprima.truncate()
+            orientata.save(anteprima, format="JPEG", quality=82)
+            anteprima.seek(0)
+            return invia_foto(token, chat_id, nome, anteprima, didascalia, **opzioni)
+        return risposta
 
 
 def invia_foto_carta(token, chat_id, identificativo, *, gestione=False):

@@ -9,7 +9,51 @@ from .ocr import STATS_OCR, chiave, passcode_ocr
 from .orientamento import ruota_foto
 
 
-def inquadratura(grigio, hsv):
+def estremita_corte(rgb, grigio, hsv, rettangolo, proporzione):
+    x, y, w, h = rettangolo
+    # Il bordo corto della carta può essere seguito dalla piattaforma o da un'altra carta.
+    interno = slice(x + w // 8, x + w - w // 8)
+    colori = rgb[:, interno]
+    salto = (cv2.absdiff(colori[4:], colori[:-4]).max(axis=2) > 28).mean(axis=1)
+    tono, saturazione, _ = cv2.split(hsv[:, interno])
+    riferimenti = ((tono < 32) | (tono > 175)) & (saturazione > 185)
+    verticale = cv2.absdiff(rgb[:, 4:], rgb[:, :-4]).max(axis=2) > 24
+    sinistra = slice(max(0, x - 14), x + 12)
+    destra = slice(max(0, x + w - 15), x + w + 12)
+    larghezza = w * proporzione
+    altezza = grigio.shape[0]
+    piattaforme, sovrapposte = [], []
+    for inizio, fine, linee, luci, caldi, lati in (
+            (altezza - y - h, altezza - y, salto[::-1], grigio[::-1, interno], riferimenti[::-1], verticale[::-1]),
+            (y, y + h, salto, grigio[:, interno], riferimenti, verticale)):
+        fasce = [slice(riga + 6, riga + 18) for riga in np.flatnonzero(linee >= .72)
+                 if inizio + 1.38 * larghezza <= riga + 2 <= inizio + 1.65 * larghezza and riga + 18 <= fine]
+        hardware = bool(fasce and (caldi[-8:].mean() >= .23 or any(caldi[fascia].mean() >= .18 for fascia in fasce)))
+        sovrapposta = (not hardware and fine >= altezza - 12 and h >= 1.58 * larghezza and any(
+            (luci[fascia] > 75).mean(axis=1).min() >= .79
+            and lati[fascia, sinistra].mean(axis=0).max(initial=0) >= .75
+            and lati[fascia, destra].mean(axis=0).max(initial=0) >= .75 for fascia in fasce
+        ))
+        piattaforme.append(hardware)
+        sovrapposte.append(sovrapposta)
+    return piattaforme, sovrapposte
+
+
+def seconda_carta_separata(contorni, colore, rettangolo):
+    x, y, w, h = rettangolo
+    for contorno in contorni:
+        sx, sy, sw, sh = cv2.boundingRect(contorno)
+        sovrapposizione_x = min(x + w, sx + sw) - max(x, sx)
+        sovrapposizione_y = min(y + h, sy + sh) - max(y, sy)
+        di_lato = sovrapposizione_x <= 2 and sovrapposizione_y >= .55 * h and sw >= .07 * w
+        di_fronte = sovrapposizione_y <= 2 and sovrapposizione_x >= .55 * w and sh >= .07 * h
+        if ((di_lato or di_fronte) and cv2.contourArea(contorno) >= .65 * sw * sh
+                and colore[sy:sy + sh, sx:sx + sw].mean() >= .55):
+            return True
+    return False
+
+
+def inquadratura(rgb, grigio, hsv, proporzione):
     altezza, larghezza = grigio.shape
     tono, saturazione, _ = cv2.split(hsv)
     piattaforma = ((tono < 15) | (tono > 168) | ((tono > 98) & (tono < 122))) & (saturazione > 185)
@@ -42,12 +86,18 @@ def inquadratura(grigio, hsv):
     lato_occupato = []
     for banda, luce in ((colore[centro], grigio[centro]), (colore[centro][:, ::-1], grigio[centro][:, ::-1])):
         lato_occupato.append(banda[:, :8].mean() > .65 and (luce[:, 12:55] < 82).mean(axis=0).max() > .62)
-    if any(lato_occupato):
+    rettangolo_carta = (x, y, w, h)
+    piattaforme, sovrapposte = estremita_corte(rgb, grigio, hsv, rettangolo_carta, proporzione)
+    if any(lato_occupato) or any(sovrapposte):
         problemi.append("seconda carta visibile")
+    elif seconda_carta_separata(contorni, colore, rettangolo_carta):
+        # Se manca parte del contorno principale, la fascia può appartenere alla stessa carta.
+        problemi.append("inquadratura da verificare" if h < 1.28 * w * proporzione else "seconda carta visibile")
     bordi_orizzontali = (visibile[:3, x:x + w], visibile[-3:, x:x + w])
     bordi_verticali = (visibile[y:y + h, :3], visibile[y:y + h, -3:])
-    taglio_orizzontale = any(vicino and bordo.mean() > .57 for vicino, bordo in
-                            zip((y <= 3, y + h >= altezza - 3), bordi_orizzontali))
+    taglio_orizzontale = any(vicino and not riferimenti and not seconda and bordo.mean() > .57
+                            for vicino, riferimenti, seconda, bordo in zip(
+                                (y <= 3, y + h >= altezza - 3), piattaforme, sovrapposte, bordi_orizzontali))
     taglio_verticale = any(vicino and not occupato and bordo.mean() > .46 for vicino, occupato, bordo in
                           zip((x <= 3, x + w >= larghezza - 3), lato_occupato, bordi_verticali))
     if taglio_orizzontale or taglio_verticale:
@@ -55,7 +105,7 @@ def inquadratura(grigio, hsv):
     if min(angolo % 90, 90 - angolo % 90) > 10 and cv2.contourArea(carta) > .70 * lato * altro_lato:
         problemi.append("carta molto inclinata nel fotogramma")
 
-    return (x, y, w, h), problemi
+    return rettangolo_carta, problemi
 
 
 def luce_e_nitidezza(immagine, rettangolo, ha_titolo):
@@ -127,7 +177,8 @@ def analizza_foto_60(foto, letture, area_60, rotazione, nomi, titoli_attesi):
         foto = ruota_foto(foto, 90)
     rgb = np.asarray(foto.resize((240, 320), Image.Resampling.BOX))
     grigio = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    rettangolo, posizione = inquadratura(grigio, cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV))
+    proporzione = (foto.width / foto.height) / (rgb.shape[1] / rgb.shape[0])
+    rettangolo, posizione = inquadratura(rgb, grigio, cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV), proporzione)
     problemi.extend(posizione)
     if rettangolo is None:
         problemi.append("carta non visibile o inquadratura molto scura")

@@ -37,6 +37,41 @@ class QualitaFotoTest(TestCase):
         ImageDraw.Draw(foto).rectangle((220, 32, 239, 286), fill=(177, 115, 177))
         self.assertIn("seconda carta visibile", self.controlla(foto))
 
+    def test_distingue_la_piattaforma_da_una_carta_sovrapposta(self):
+        piattaforma = foto_di_carta()
+        disegno = ImageDraw.Draw(piattaforma)
+        disegno.rectangle((32, 290, 204, 319), fill=(234, 207, 166))
+        for x in (43, 83, 123, 163):
+            disegno.rectangle((x, 293, x + 8, 319), fill=(235, 90, 16))
+
+        sovrapposta = foto_di_carta()
+        disegno = ImageDraw.Draw(sovrapposta)
+        disegno.rectangle((26, 291, 198, 319), fill=(177, 115, 177), outline=(201, 202, 181), width=2)
+        disegno.rectangle((37, 295, 187, 319), fill=(93, 135, 179))
+
+        for orientamento in (None, Image.Transpose.ROTATE_180):
+            with self.subTest(orientamento=orientamento):
+                normale = piattaforma if orientamento is None else piattaforma.transpose(orientamento)
+                doppia = sovrapposta if orientamento is None else sovrapposta.transpose(orientamento)
+                self.assertNotIn("seconda carta visibile", self.controlla(normale))
+                self.assertIn("seconda carta visibile", self.controlla(doppia))
+                for foto in (normale, doppia):
+                    self.assertNotIn("carta tagliata dal bordo", self.controlla(foto))
+
+    def test_vede_una_seconda_carta_laterale_anche_lontano_dal_bordo(self):
+        foto = foto_di_carta()
+        ImageDraw.Draw(foto).rectangle((214, 55, 231, 262), fill=(177, 115, 177))
+        self.assertIn("seconda carta visibile", self.controlla(foto))
+
+    def test_invia_anche_un_inquadratura_con_il_contorno_incerto(self):
+        foto = Image.new("RGB", (240, 320), (36, 30, 25))
+        disegno = ImageDraw.Draw(foto)
+        disegno.rectangle((35, 40, 206, 228), fill=(203, 170, 135))
+        disegno.rectangle((35, 270, 206, 318), fill=(130, 145, 95))
+        problemi = self.controlla(foto)
+        self.assertIn("inquadratura da verificare", problemi)
+        self.assertNotIn("seconda carta visibile", problemi)
+
     def test_segnala_sovraesposizione_sfocatura_e_assenza_della_carta(self):
         foto = foto_di_carta()
         buia = ImageEnhance.Brightness(foto).enhance(.2)
