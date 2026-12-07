@@ -1,8 +1,12 @@
 """Accesso alla scheda Carte tramite l'API di Google Sheets."""
 
+from functools import wraps
 import os
 from pathlib import Path
+import sys
 from urllib.parse import quote
+
+import requests
 
 from archivio.file_locali import DATI
 
@@ -20,6 +24,27 @@ SCHEDA = "'Carte'"
 ETICHETTA_STATISTICHE = "Scansioni"
 FILE_ID_FOGLIO = DATI / "foglio-id.txt"
 LARGHEZZE_EDITABILI = (280, 170, 160, 170)
+
+
+def errore_sheets_temporaneo(errore):
+    return isinstance(errore, (requests.Timeout, requests.ConnectionError, TimeoutError)) or (
+        isinstance(errore, requests.HTTPError) and errore.response is not None
+        and (errore.response.status_code == 429 or 500 <= errore.response.status_code < 600)
+    )
+
+
+def _formattazione_facoltativa(operazione):
+    @wraps(operazione)
+    def esegui(*args, **kwargs):
+        try:
+            return operazione(*args, **kwargs)
+        except (requests.RequestException, TimeoutError) as errore:
+            if not errore_sheets_temporaneo(errore):
+                raise
+            print(f"Google Sheets · formattazione saltata ({operazione.__name__}) · {type(errore).__name__}",
+                  file=sys.stderr, flush=True)
+
+    return esegui
 
 
 def id_foglio_configurato():
@@ -243,6 +268,7 @@ class CatalogoGoogle:
         richieste.extend(self._richieste_larghezze(inizializza=not intestazioni))
         return richieste
 
+    @_formattazione_facoltativa
     def evidenzia_revisioni(self):
         risposta = self.sessione.get(
             self.base, params={"ranges": SCHEDA, "fields": (
@@ -357,6 +383,7 @@ class CatalogoGoogle:
     def _intervallo(self, prima, ultima):
         return f"{SCHEDA}!A{prima + self.preambolo}:{colonna_a1(len(COLONNE))}{ultima + self.preambolo}"
 
+    @_formattazione_facoltativa
     def _mantieni_altezze(self, prima, ultima):
         prima, ultima = prima + self.preambolo, ultima + self.preambolo
         risposta = self.sessione.get(
@@ -389,13 +416,12 @@ class CatalogoGoogle:
         fisse = [(0, 1, 120), (5, 6, 190), (6, 8, 205), (8, 10, 340), (10, 11, 180)]
         if inizializza:
             fisse.extend((indice, indice + 1, minimo) for indice, minimo in enumerate(LARGHEZZE_EDITABILI, 1))
-        return [{"autoResizeDimensions": {"dimensions": colonne | {
-            "startIndex": 11, "endIndex": len(COLONNE),
-        }}}] + [{"updateDimensionProperties": {
+        return [{"updateDimensionProperties": {
             "range": colonne | {"startIndex": inizio, "endIndex": fine},
             "properties": {"pixelSize": larghezza}, "fields": "pixelSize",
         }} for inizio, fine, larghezza in fisse]
 
+    @_formattazione_facoltativa
     def adatta_colonne_editabili(self):
         self._carica_griglia()
         colonne = {"sheetId": self.griglia["sheetId"], "dimension": "COLUMNS"}
@@ -419,12 +445,6 @@ class CatalogoGoogle:
             risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": richieste})
             risposta.raise_for_status()
 
-    def _adatta_larghezze(self):
-        risposta = self.sessione.post(
-            self.base + ":batchUpdate", json={"requests": self._richieste_larghezze()}, timeout=15,
-        )
-        risposta.raise_for_status()
-
     def scrivi(self, prima, righe):
         ultima = prima + len(righe) - 1
         self._riserva(ultima)
@@ -444,7 +464,6 @@ class CatalogoGoogle:
         confermate = confermate[:da_normalizzare] + [riga_catalogo(riga) for riga in confermate[da_normalizzare:]]
         if esito.get("updatedRows") != len(righe) or confermate != righe:
             raise RuntimeError("Google Sheets non ha confermato tutti i valori inviati.")
-        self._adatta_larghezze()
 
     def registra(self, numero, riga):
         self._riserva(numero)
@@ -456,7 +475,6 @@ class CatalogoGoogle:
             if presente[0] != riga[0]:
                 raise ValueError(f"Google Sheets, riga {numero} occupata. Usa --sincronizza.")
             verifica_uguaglianza(riga, presente, ignora=COLONNE_VALORE)
-            self._adatta_larghezze()
 
     def completa(self, numero, aggiornamenti):
         self.scrivi_celle({numero: aggiornamenti})
@@ -478,7 +496,6 @@ class CatalogoGoogle:
         risposta.raise_for_status()
         if risposta.json().get("totalUpdatedCells") != len(dati):
             raise RuntimeError("Google Sheets non ha confermato tutti i campi inviati.")
-        self._adatta_larghezze()
         return True
 
     def azzera(self, ultima_riga):
@@ -491,7 +508,7 @@ class CatalogoGoogle:
         risposta = self.sessione.post(
             self.base + ":batchUpdate",
             json={"requests": [{"updateCells": {"range": rettangolo, "rows": [],
-                                               "fields": "userEnteredValue"}}] + self._richieste_larghezze()},
+                                               "fields": "userEnteredValue"}}]},
             timeout=15,
         )
         risposta.raise_for_status()
@@ -514,8 +531,7 @@ class CatalogoGoogle:
                 intervalli.append({"sheetId": self.griglia["sheetId"], "dimension": "ROWS",
                                     "startIndex": indice, "endIndex": indice + 1})
         risposta = self.sessione.post(self.base + ":batchUpdate", timeout=60, json={
-            "requests": [{"deleteDimension": {"range": intervallo}} for intervallo in intervalli]
-            + self._richieste_larghezze(),
+            "requests": [{"deleteDimension": {"range": intervallo}} for intervallo in intervalli],
         })
         risposta.raise_for_status()
         self.griglia = None
@@ -535,4 +551,3 @@ class CatalogoGoogle:
         risposta.raise_for_status()
         if len(risposta.json().get("responses", [])) != len(aggiornamenti):
             raise RuntimeError("Google Sheets non ha confermato tutti i prezzi.")
-        self._adatta_larghezze()

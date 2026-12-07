@@ -205,7 +205,8 @@ class TestSincronizzazione(TestCase):
                 self.assertEqual(modificata["Scatola"], "BOX01")
                 self.assertEqual(self.locale.stato_scatola("BOX01")[0], 0)
                 self.assertEqual(self.locale.stato_scatola("BOX02")[0], int(not esclusa))
-                self.assertEqual(self.locale.scaricate_totali(), int(not esclusa))
+                with patch("catalogo.locale.bozze_foto", return_value=[]):
+                    self.assertEqual(self.locale.scaricate_totali(), int(not esclusa))
                 self.catalogo.sincronizza(conteggi=conteggi)
                 self.assertEqual(online[I_SCATOLA_DESTINAZIONE], "BOX02")
                 self.assertEqual(online[I_STATO_COPIA], ESCLUSA if esclusa else "")

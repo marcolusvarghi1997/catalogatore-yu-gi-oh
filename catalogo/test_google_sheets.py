@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import Mock, call, patch, sentinel
 
 from google.auth.exceptions import DefaultCredentialsError
+from requests import ReadTimeout
 
 from .google_sheets import CatalogoGoogle, ETICHETTA_STATISTICHE, STATISTICHE, id_foglio_configurato
 from .schema import (
@@ -118,17 +119,30 @@ class TestScritturaGoogle(TestCase):
                 "properties": {"pixelSize": 38}, "fields": "pixelSize",
             }},
         ]}, timeout=15))
-        larghezze = sessione.post.call_args.kwargs["json"]["requests"]
-        self.assertEqual(larghezze[0]["autoResizeDimensions"]["dimensions"], {
-            "sheetId": 7, "dimension": "COLUMNS", "startIndex": 11, "endIndex": len(COLONNE),
-        })
-        totali = larghezze[3]["updateDimensionProperties"]
-        self.assertEqual((totali["range"]["startIndex"], totali["range"]["endIndex"]), (6, 8))
-        self.assertGreaterEqual(totali["properties"]["pixelSize"], 180)
         sessione.put.assert_called_once()
         self.assertEqual(sessione.put.call_args.kwargs["json"]["values"], righe)
         self.assertEqual([chiamata[0] for chiamata in sessione.method_calls],
-                         ["get", "get", "post", "put", "post"])
+                         ["get", "get", "post", "put"])
+
+    def test_il_timeout_della_formattazione_lascia_proseguire_la_scrittura(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        sessione.get.return_value.json.return_value = {"sheets": [{"data": [
+            {"startRow": 2, "rowMetadata": [{"pixelSize": 21}]},
+        ]}]}
+        riga = riga_catalogo(["000001", "Kuriboh"])
+        sessione.put.return_value.json.return_value = {"updatedRows": 1, "updatedData": {"values": [riga]}}
+        sessione.post.side_effect = ReadTimeout
+        with patch("catalogo.google_sheets.print") as registro:
+            catalogo.scrivi(3, [riga])
+            catalogo.adatta_colonne_editabili()
+            self.assertEqual(registro.call_count, 2)
+        sessione.put.assert_called_once()
+
+        sessione.put.side_effect = ReadTimeout
+        with patch("catalogo.google_sheets.print"), self.assertRaises(ReadTimeout):
+            catalogo.scrivi(3, [riga])
 
     def test_auto_resize_delle_colonne_editabili_rispetta_i_minimi_senza_tagliare_valori_lunghi(self):
         sessione = Mock()
@@ -173,14 +187,12 @@ class TestScritturaGoogle(TestCase):
         sessione = Mock()
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
         catalogo.griglia = {"sheetId": 7}
-        larghezze = catalogo._richieste_larghezze()
-
         catalogo.elimina_righe([2, 3, 7, 9, 10])
 
         sessione.post.assert_called_once_with(catalogo.base + ":batchUpdate", timeout=60, json={
             "requests": [{"deleteDimension": {"range": {
                 "sheetId": 7, "dimension": "ROWS", "startIndex": primo, "endIndex": ultimo,
-            }}} for primo, ultimo in ((8, 10), (6, 7), (1, 3))] + larghezze,
+            }}} for primo, ultimo in ((8, 10), (6, 7), (1, 3))],
         })
         sessione.get.assert_not_called()
         with self.assertRaisesRegex(ValueError, "intestazioni"):
@@ -195,7 +207,8 @@ class TestScritturaGoogle(TestCase):
         with patch.object(catalogo, "_mantieni_altezze") as altezze:
             catalogo.scrivi_valori({2: (None, "0.35", None, "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=42")})
         altezze.assert_called_once_with(2, 2)
-        self.assertEqual(sessione.post.call_args_list[0].kwargs["json"]["data"], [
+        sessione.post.assert_called_once()
+        self.assertEqual(sessione.post.call_args.kwargs["json"]["data"], [
             {"range": "'Carte'!G3:J3", "values": [[None, 0.35, None,
                 "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=42"]]},
         ])
@@ -351,12 +364,12 @@ class TestScritturaGoogle(TestCase):
         with patch.object(catalogo, "_mantieni_altezze") as altezze:
             catalogo.completa(8, {2: "Mago Nero", 4: "4674609"})
         altezze.assert_called_once_with(8, 8)
-        self.assertEqual(sessione.post.call_args_list[0], call(catalogo.base + "/values:batchUpdate", timeout=15, json={
+        sessione.post.assert_called_once_with(catalogo.base + "/values:batchUpdate", timeout=15, json={
             "valueInputOption": "RAW", "data": [
                 {"range": "'Carte'!B8", "values": [["Mago Nero"]]},
                 {"range": "'Carte'!D8", "values": [["04674609"]]},
             ],
-        }))
+        })
 
     def test_correzione_non_scrive_se_la_riga_cambia_prima_del_batch(self):
         sessione = Mock()

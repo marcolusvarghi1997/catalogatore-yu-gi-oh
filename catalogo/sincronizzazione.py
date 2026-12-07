@@ -4,13 +4,11 @@ from collections import Counter
 from contextlib import suppress
 import sys
 
-import requests
-
 from archivio.file_locali import apri_lettura_condivisa, scrivi_atomico
 from archivio.stato import COUNT_SHEETS, registra_errore, scrivi_json
 
 from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi, dati_stampa_mancanti
-from .google_sheets import CatalogoGoogle
+from .google_sheets import CatalogoGoogle, errore_sheets_temporaneo
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, CatalogoOccupato
 from .schema import (
     CAMPI_GESTIONE_COPIA, CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE,
@@ -41,13 +39,6 @@ def ultima_sincronizzazione(percorso):
         return percorso.with_suffix(".sincronizzato").stat().st_mtime_ns
     except FileNotFoundError:
         return 0
-
-
-def errore_sheets_temporaneo(errore):
-    return isinstance(errore, (requests.Timeout, requests.ConnectionError, TimeoutError)) or (
-        isinstance(errore, requests.HTTPError) and errore.response is not None
-        and (errore.response.status_code == 429 or 500 <= errore.response.status_code < 600)
-    )
 
 
 def esegui_sincronizzazione(stop, *, prezzi=None):
