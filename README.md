@@ -59,13 +59,13 @@ L’app imposta lo zoom 2× già durante la messa a fuoco e seleziona il JPEG pi
    ```
 
 3. Prepara `risorse/retro-tcg.jpg` fotografando il retro di una carta TCG, dritto e ben illuminato. Il riferimento usa un’immagine quadrata con la carta centrata tra il 15,5% e l’84,5% della larghezza e fasce bianche ai lati. Per calibrare il ritaglio e il controllo della piattaforma vuota, acquisisci un PNG con il telefono montato e la piattaforma a 60°. Imposta il ritaglio in `dati/area_android_60.json` come array `[sinistra, alto, destra, basso]` con coordinate da 0 a 1. Salva il 64% centrale del ritaglio della piattaforma vuota, ridimensionato a 32 × 32 pixel, in `risorse/piattaforma-vuota-android.png`.
-4. Esegui `.\.venv\Scripts\python.exe scanner.py --sincronizza` per inizializzare o migrare le intestazioni del foglio. Il CSV viene creato alla prima scansione o quando il foglio contiene già carte. Avvia `Avvia catalogatore.cmd` e invia `/status` al bot dalla chat privata.
+4. Esegui `.\.venv\Scripts\python.exe scanner.py --sincronizza` per inizializzare o migrare le intestazioni del foglio. Il CSV viene creato alla prima scansione o quando il foglio contiene già carte. Avvia `Avvia catalogatore.cmd` e invia `/start` al bot dalla chat privata.
 
 `Avvia catalogatore.cmd` apre una finestra massimizzata con quattro riquadri uguali per Telegram, OCR, Google Sheets e display Turing. Tutti i terminali hanno il testo bianco. Acquisizione, prezzi e strumenti della diretta o della calibrazione compaiono in schede quando partono. Chiudendo la finestra si chiudono anche il bot e i processi che ha avviato. Se vuoi completare la carta in lavorazione, invia prima `/stopscan` e attendi la fine del ciclo. Dalla riga di comando puoi ancora avviare `telegram_scanner.py` e usare `Ctrl+C` per l’arresto ordinato. Il file `dati/catalogatore.log` registra apertura e chiusura delle scansioni e gli esiti OCR con data, ora, secondi e fuso.
 
 ## Comandi Telegram
 
-Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **🃏 Carte**, **🗂️ Archivio**, **📊 Statistiche**, **🔎 Diagnostica**, **🛠️ Manutenzione** e **⚙️ Impostazioni**. Se la barra di scrittura copre parte del menu, `/start` e `/help` aprono tutte le categorie con pulsanti in chat. I pulsanti aggiornano il menu nello stesso messaggio e **Categorie** riporta all’elenco. Puoi digitare direttamente qualsiasi comando, anche con i suoi parametri.
+Il menu nativo mostra `/start` seguito da **📸 Scansione**, **🎥 Webcam**, **🃏 Carte**, **🗂️ Archivio**, **📊 Statistiche**, **🔎 Diagnostica**, **🛠️ Manutenzione** e **⚙️ Impostazioni**. `/start` e `/help` aprono tutte le categorie con pulsanti in chat. I pulsanti aggiornano il menu nello stesso messaggio e **Categorie** riporta all’elenco. Puoi digitare direttamente qualsiasi comando, anche con i suoi parametri.
 
 | Comando | Operazione |
 | --- | --- |

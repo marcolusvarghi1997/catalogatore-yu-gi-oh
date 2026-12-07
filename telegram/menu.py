@@ -1,5 +1,10 @@
 """Categorie del menu Telegram e tastiere per navigazione e comandi."""
 
+DESCRIZIONE_BOT = (
+    "Gestisci lo scanner, rivedi le carte Yu-Gi-Oh! e consulta il catalogo con conteggi e valori per scatola."
+    "\n\nInvia /start per aprire il menu dei comandi."
+)
+
 COMANDI = {
     "startscan": "Avvia una sessione indicando scatola e numero di nuove carte",
     "pausescan": "Metti in pausa la sessione a fine carta",
@@ -38,7 +43,7 @@ COMANDI = {
     "terminali": "Ultima riga di ogni terminale nella finestra del catalogatore",
     "puliscichat": "Cancella i messaggi recenti della chat privata (entro 48 ore)",
     "help": "Elenco dei comandi disponibili",
-    "start": "Apri la guida del catalogatore",
+    "start": "Apri il menu del catalogatore",
 }
 
 CATEGORIE = {

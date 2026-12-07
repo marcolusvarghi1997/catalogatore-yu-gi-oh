@@ -1132,7 +1132,7 @@ class TestBot(TestCase):
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "setMyCommands":
                 self.assertEqual(payload["scope"], {"type": "chat", "chat_id": 123})
-                self.assertEqual({voce["command"] for voce in payload["commands"]}, set(bot.CATEGORIE))
+                self.assertEqual({voce["command"] for voce in payload["commands"]}, {"start", *bot.CATEGORIE})
                 return True
             if metodo == "getUpdates":
                 rimasti = [comando for comando in comandi if comando["update_id"] >= payload["offset"]]
@@ -1180,7 +1180,7 @@ class TestBot(TestCase):
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "setMyCommands":
                 comandi = {voce["command"] for voce in payload["commands"]}
-                self.assertEqual(comandi, set(bot.CATEGORIE))
+                self.assertEqual(comandi, {"start", *bot.CATEGORIE})
             elif metodo == "getUpdates":
                 richiesta = next(richieste, None)
                 if richiesta is None:
@@ -1204,7 +1204,7 @@ class TestBot(TestCase):
 
     def test_sottomenu_naviga_nello_stesso_messaggio_e_usa_la_diretta_esistente(self):
         chat = {"id": 123, "type": "private"}
-        aggiornamenti = [{"update_id": 1, "message": {"chat": chat, "text": "/help", "message_id": 1}}]
+        aggiornamenti = [{"update_id": 1, "message": {"chat": chat, "text": "/start", "message_id": 1}}]
         for id_, azione, utente in ((2, "menu:webcam", 123), (3, "esegui:live", 456),
                                     (4, "esegui:live", 123), (5, "esegui:livestatus", 123),
                                     (6, "esegui:stoplive", 123), (7, "menu:", 123)):
@@ -1232,8 +1232,13 @@ class TestBot(TestCase):
         self.assertEqual(len(invii), 1)
         categorie = ["📸 Scansione", "🎥 Webcam", "🃏 Carte", "🗂️ Archivio",
                      "📊 Statistiche", "🔎 Diagnostica", "🛠️ Manutenzione", "⚙️ Impostazioni"]
+        descrizione, = [p["description"] for metodo, p in api_chiamate if metodo == "setMyDescription"]
+        self.assertIn("/start", descrizione)
+        self.assertNotIn("/status", descrizione)
         nativo, = [p for metodo, p in api_chiamate if metodo == "setMyCommands"]
-        self.assertEqual([voce["description"] for voce in nativo["commands"]], categorie)
+        self.assertEqual([voce["command"] for voce in nativo["commands"]], ["start", *bot.CATEGORIE])
+        self.assertEqual([voce["description"] for voce in nativo["commands"]],
+                         ["Apri il menu del catalogatore", *categorie])
         tastiera = invii[0]["reply_markup"]["inline_keyboard"]
         self.assertEqual([len(riga) for riga in tastiera], [2, 2, 2, 2, 1])
         self.assertEqual([pulsante["text"] for riga in tastiera for pulsante in riga], [*categorie, "❌"])
@@ -1480,7 +1485,7 @@ class TestBot(TestCase):
 
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "setMyCommands":
-                self.assertEqual({voce["command"] for voce in payload["commands"]}, set(bot.CATEGORIE))
+                self.assertEqual({voce["command"] for voce in payload["commands"]}, {"start", *bot.CATEGORIE})
             elif metodo == "getUpdates":
                 richiesta = next(richieste, None)
                 if richiesta is None:
@@ -1785,7 +1790,7 @@ class TestBot(TestCase):
 
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "setMyCommands":
-                self.assertEqual({voce["command"] for voce in payload["commands"]}, set(bot.CATEGORIE))
+                self.assertEqual({voce["command"] for voce in payload["commands"]}, {"start", *bot.CATEGORIE})
             if metodo == "getUpdates":
                 if payload["offset"] > len(comandi):
                     raise KeyboardInterrupt

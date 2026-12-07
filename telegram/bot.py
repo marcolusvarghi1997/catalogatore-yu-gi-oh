@@ -55,7 +55,7 @@ from esp32 import protocollo
 from esp32.windows import diagnostica_esp32, porta_esp32
 from servizio_ocr import ProcessoOCR
 from telegram.diretta import Diretta
-from telegram.menu import CATEGORIE, COMANDI, categoria_comando, tastiera
+from telegram.menu import CATEGORIE, COMANDI, DESCRIZIONE_BOT, categoria_comando, tastiera
 from telegram.revisione import carte_da_rivedere, foto_recuperata
 from telegram.terminali import esegui_in_terminale, ultime_righe_terminali
 
@@ -1886,6 +1886,19 @@ def registra_problema(contesto, errore):
     print(f"{contesto} ({dettaglio}).", file=sys.stderr)
 
 
+def aggiorna_presentazione(token, chat_id):
+    comandi = [{"command": "start", "description": COMANDI["start"]}]
+    comandi.extend({"command": nome, "description": titolo} for nome, (titolo, _) in CATEGORIE.items())
+    for metodo, dati in (
+        ("setMyDescription", {"description": DESCRIZIONE_BOT}),
+        ("setMyCommands", {"scope": {"type": "chat", "chat_id": chat_id}, "commands": comandi}),
+    ):
+        try:
+            api_telegram(token, metodo, dati)
+        except (OSError, ValueError) as errore:
+            registra_problema(f"Aggiornamento della presentazione Telegram non riuscito ({metodo})", errore)
+
+
 def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
     avvio = int(time())
     scansione = ControlloScansione(prezzi=prezzi)
@@ -2245,13 +2258,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
     consegna_archiviazioni = None
     attesa_polling = 0
     try:
-        try:
-            api_telegram(token, "setMyCommands", {
-                "scope": {"type": "chat", "chat_id": chat_id},
-                "commands": [{"command": nome, "description": titolo} for nome, (titolo, _) in CATEGORIE.items()],
-            })
-        except (OSError, ValueError) as errore:
-            registra_problema("Aggiornamento del menu Telegram non riuscito", errore)
+        aggiorna_presentazione(token, chat_id)
         while True:
             try:
                 cursore = carica_cursore()
