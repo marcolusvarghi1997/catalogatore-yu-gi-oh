@@ -12,6 +12,7 @@ from PIL import Image
 
 import elabora_scansioni as elabora
 from acquisizione import elaborazione
+from acquisizione.ocr import Riconoscitore
 from archivio.foto import salva_foto
 from archivio.stato import lavori_ocr, salva_lavoro, scrivi_json
 from catalogo import locale
@@ -92,6 +93,27 @@ class ElaboraScansioniTest(TestCase):
         letture, = self.riconoscitore.riconosci.call_args.args
         self.assertEqual([lettura["angolo"] for lettura in letture], [40, 60, "60-flash", 80])
         self.assertEqual(letture[2]["zona"], "ritaglio fisso")
+
+    def test_il_ridimensionamento_ocr_non_riduce_il_jpeg_archiviato(self):
+        foto = Image.new("RGB", (4000, 3000), "blue")
+        foto.paste("red", (0, 0, 2000, 1500))
+        with BytesIO() as file:
+            foto.save(file, "JPEG")
+            jpeg = file.getvalue()
+        self.fotogrammi = {60: jpeg}
+        lettore = Riconoscitore([])
+        lettore.ocr = Mock(return_value=(None, None))
+        lettore.riconosci = self.riconoscitore.riconosci
+        with patch.object(elaborazione, "rotazione_riferimenti", return_value=90):
+            dati, _ = elabora.elabora_scansione(self.accoda(), lettore, self.csv, (.1, .1, .9, .9), None)
+
+        lettore.ocr.assert_called_once()
+        self.assertEqual(lettore.ocr.call_args.args[0].shape, (2048, 1536, 3))
+        salvato = self.foto / "BOX01" / dati["File foto"]
+        with Image.open(BytesIO(jpeg)) as originale, BytesIO() as atteso:
+            ritaglio = originale.crop((400, 300, 3600, 2700)).transpose(Image.Transpose.ROTATE_90)
+            ritaglio.save(atteso, "JPEG", quality=95)
+            self.assertEqual(salvato.read_bytes(), atteso.getvalue())
 
     def test_ripresa_di_un_lavoro_precedente_conserva_il_jpeg_e_la_riga_esistenti(self):
         lavoro = self.accoda()

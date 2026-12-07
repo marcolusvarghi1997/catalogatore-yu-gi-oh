@@ -76,6 +76,13 @@ def lingua_stampa(codice):
     return "IT" if lingua[1] == "I" else lingua[1]
 
 
+def ridimensiona_ocr(foto):
+    scala = LATO_OCR / max(foto.size)
+    if scala >= 1:
+        return foto
+    return foto.resize(tuple(max(1, round(lato * scala)) for lato in foto.size), Image.Resampling.LANCZOS)
+
+
 class Riconoscitore:
     def __init__(self, percorsi):
         self.carica_cataloghi(percorsi)
@@ -154,20 +161,14 @@ class Riconoscitore:
         def leggi(foto, gradi):
             larghezza, altezza = foto.size
             righe = []
-            sovrapposizione = 512
-            passo = LATO_OCR - sovrapposizione
-            for alto in range(0, max(1, altezza - sovrapposizione), passo):
-                for sinistra in range(0, max(1, larghezza - sovrapposizione), passo):
-                    tile = foto.crop((sinistra, alto, min(sinistra + LATO_OCR, larghezza),
-                                      min(alto + LATO_OCR, altezza)))
-                    risultati, _ = self.ocr(np.asarray(tile)[:, :, ::-1].copy(), use_cls=True)
-                    for punti, testo, score in risultati or ():
-                        xs, ys = zip(*punti)
-                        if max(xs) - min(xs) < max(ys) - min(ys):
-                            continue
-                        x = (sinistra + sum(xs) / len(xs)) / larghezza
-                        y = (alto + sum(ys) / len(ys)) / altezza
-                        righe.append((testo, float(score), float(x), float(y)))
+            risultati, _ = self.ocr(np.asarray(foto)[:, :, ::-1].copy(), use_cls=True)
+            for punti, testo, score in risultati or ():
+                xs, ys = zip(*punti)
+                if max(xs) - min(xs) < max(ys) - min(ys):
+                    continue
+                x = sum(xs) / len(xs) / larghezza
+                y = sum(ys) / len(ys) / altezza
+                righe.append((testo, float(score), float(x), float(y)))
             uniche = []
             for riga in sorted(righe, key=lambda riga: riga[1], reverse=True):
                 testo, _, x, y = riga
@@ -191,6 +192,8 @@ class Riconoscitore:
                     "coordinate": [[testo, x, y] for testo, _, x, y in uniche]}
 
         gradi = 90 if not orientata and immagine.width > immagine.height else 0
+        # shortcut: il testo minuto può perdersi, ripristinare la lettura a tasselli se aumenta la revisione.
+        immagine = ridimensiona_ocr(immagine)
         lettura = leggi(ruota_foto(immagine, gradi), gradi)
         if lettura["rotazione"] is None:
             alternativa = (gradi + 90) % 360
@@ -204,10 +207,7 @@ class Riconoscitore:
         import numpy as np
 
         gradi = rotazione if rotazione is not None else (90 if immagine.width > immagine.height else 0)
-        foto = ruota_foto(immagine, gradi)
-        scala = LATO_OCR / max(foto.size)
-        if scala < 1:
-            foto = foto.resize(tuple(round(lato * scala) for lato in foto.size), Image.Resampling.LANCZOS)
+        foto = ridimensiona_ocr(ruota_foto(immagine, gradi))
         luminanza = np.asarray(foto.convert("L"))
         contrasto = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(luminanza)
         foto_contrastata = Image.fromarray(contrasto).convert("RGB")

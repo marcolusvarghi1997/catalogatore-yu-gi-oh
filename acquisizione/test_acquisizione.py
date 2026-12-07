@@ -92,21 +92,20 @@ class RiconoscimentoTest(TestCase):
         self.assertEqual((lettura["rotazione"], lettura["titoli"]), (180, [("Kuriboh", .99)]))
         lettore.ocr.assert_called_once()
 
-    def test_ocr_a_tasselli_conserva_pixel_e_coordinate_del_fotogramma(self):
+    def test_ocr_ridimensiona_il_fotogramma_e_conserva_le_coordinate(self):
         lettore = Riconoscitore.__new__(Riconoscitore)
         lettore.nomi, lettore.stampe = {}, {}
-        punti = [(10, 1080), (140, 1080), (140, 1100), (10, 1100)]
-        punti_testo = [(10, 460), (450, 460), (450, 480), (10, 480)]
+        punti = [(10, 1670), (140, 1670), (140, 1690), (10, 1690)]
+        punti_testo = [(10, 1270), (450, 1270), (450, 1290), (10, 1290)]
         descrizione = "Return one card they control to the hand."
-        lettore.ocr = Mock(side_effect=[(None, None), ([(punti, "01234567", .92),
-                                                       (punti_testo, descrizione, .90)], None)])
+        lettore.ocr = Mock(return_value=([(punti, "01234567", .92), (punti_testo, descrizione, .90)], None))
 
         lettura = lettore.leggi_fotogramma(Image.new("RGB", (1800, 3200)), 60)
 
-        self.assertEqual([c.args[0].shape for c in lettore.ocr.call_args_list],
-                         [(2048, 1800, 3), (1664, 1800, 3)])
+        lettore.ocr.assert_called_once()
+        self.assertEqual(lettore.ocr.call_args.args[0].shape, (2048, 1152, 3))
         self.assertEqual(lettura["fondo"], [("01234567", .92)])
-        self.assertAlmostEqual(lettura["coordinate"][0][2], (1536 + 1090) / 3200)
+        self.assertAlmostEqual(lettura["coordinate"][0][2], 1680 / 2048)
         self.assertIn((descrizione, .90), lettura["descrizione"])
 
     def test_rilettura_ruota_i_pixel_se_il_contrasto_rivela_il_fronte_capovolto(self):
