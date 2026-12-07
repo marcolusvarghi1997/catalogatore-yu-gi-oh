@@ -664,7 +664,8 @@ class TestBot(TestCase):
         Image.new("RGB", (1600, 2000)).save(foto)
         bot.CatalogoLocale(bot.FILE_CATALOGO).registra({"ID scansione": "000012", "File foto": foto.name,
                                                        "Nome carta": "Kuriboh", "Codice set": "LOB-EN001",
-                                                       "Passcode": "12345678"})
+                                                       "Passcode": "12345678",
+                                                       "Data e ora": "2026-12-07T23:57:10+01:00"})
         motivo = "Problemi nella foto\n60° · foto sfocata"
         successo = requests.Response()
         successo.status_code = 200
@@ -687,7 +688,9 @@ class TestBot(TestCase):
                     bot.inoltra_foto("token-finto", 123)
                 self.assertEqual([tentativo[:2] for tentativo in tentativi],
                                  [("sendPhoto", (1600, 2000)), (metodo, dimensioni)])
-                self.assertTrue(all("60° · foto sfocata" in didascalia for _, _, didascalia in tentativi))
+                for _, _, didascalia in tentativi:
+                    self.assertIn("60° · foto sfocata", didascalia)
+                    self.assertIn("Scatto · 07/12/2026 23:57:10 +0100", didascalia)
                 ricevuta = self.coda / f"{foto.name}.inviata"
                 self.assertTrue(ricevuta.is_file())
                 ricevuta.unlink()
@@ -1351,14 +1354,14 @@ class TestBot(TestCase):
         self.assertIn("Nessuna scatola con copie attive.", bot.pagina_scatole()[0])
         locale = bot.CatalogoLocale(bot.FILE_CATALOGO)
         carta = {"Nome carta": "Kuriboh", "Codice set": "ABC-IT001", bot.CODICE_CARTA: "12345678"}
-        cm, tcg = bot.COLONNA_CARDMARKET, bot.COLONNA_TCGPLAYER
+        tcg, low, avg = bot.COLONNE_PREZZO
         copie = [
-            carta | {"Scatola": "BOX01", cm: "0.10", tcg: "1.25"},
-            carta | {"Scatola": "BOX02", bot.SCATOLA_DESTINAZIONE: "box01", cm: "0.20", tcg: "n.d."},
+            carta | {"Scatola": "BOX01", low: "0.10", avg: "0.20", tcg: "1.25"},
+            carta | {"Scatola": "BOX02", bot.SCATOLA_DESTINAZIONE: "box01", low: "0.20", avg: "0.30", tcg: "n.d."},
             carta | {"Scatola": "BOX01", bot.ESITO: bot.DA_RIGUARDARE},
             {"Scatola": "BOX02", tcg: "0"},
-            {"Scatola": "BOX01", bot.STATO_COPIA: bot.ESCLUSA, cm: "99", tcg: "99"},
-            {"Scatola": "BOX03", bot.STATO_COPIA: bot.ESCLUSA, cm: "99", tcg: "99"},
+            {"Scatola": "BOX01", bot.STATO_COPIA: bot.ESCLUSA, low: "99", avg: "99", tcg: "99"},
+            {"Scatola": "BOX03", bot.STATO_COPIA: bot.ESCLUSA, low: "99", avg: "99", tcg: "99"},
         ]
         for identificativo, copia in enumerate(copie, 1):
             locale.registra({"ID scansione": str(identificativo), **copia})
@@ -1366,10 +1369,10 @@ class TestBot(TestCase):
 
         testo, _ = bot.pagina_scatole()
         self.assertIn("Scatole catalogate · 2", testo)
-        self.assertIn("BOX01 · Copie 3 · Riconosciute 2\nCardmarket · 0,30 € (2/3 con prezzo)\n"
-                      "TCGplayer · 1,25 € (1/3 con prezzo)", testo)
-        self.assertIn("BOX02 · Copie 1 · Riconosciute 0\nCardmarket · Nessun prezzo\n"
-                      "TCGplayer · 0,00 € (1/1 con prezzo)", testo)
+        self.assertIn("BOX01 · Copie 3 · Riconosciute 2\nTCGplayer · 1,25 € (1/3 con prezzo)\n"
+                      "Cardmarket Low · 0,30 € (2/3 con prezzo)\nCardmarket Avg · 0,50 € (2/3 con prezzo)", testo)
+        self.assertIn("BOX02 · Copie 1 · Riconosciute 0\nTCGplayer · 0,00 € (1/1 con prezzo)\n"
+                      "Cardmarket Low · Nessun prezzo\nCardmarket Avg · Nessun prezzo", testo)
         self.assertNotIn("BOX03", testo)
 
     def test_scatole_risponde_nella_chat_privata_da_comando_e_menu_e_sfoglia_le_pagine(self):

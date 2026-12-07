@@ -233,16 +233,11 @@ def _prezzi_diversi(riga, valori):
 
 
 def _prezzi_da_scrivere(riga, proposta):
-    valori = list(proposta)
-    attuali = riga[CELLE_VALORE]
-    for fonte in range(2):
-        link = fonte + 2
-        if NUMERO.fullmatch(attuali[fonte]) and not attuali[link]:
-            valori[fonte] = None
-        # I link automatici restano abbinati al prezzo della stessa ricerca.
-        if valori[fonte] is None:
-            valori[link] = None
-    return tuple(valori)
+    tcg, low, avg, link_tcg, link_cm = proposta
+    attuale, _, _, link_attuale, _ = riga[CELLE_VALORE]
+    if tcg is None or (NUMERO.fullmatch(attuale) and not link_attuale):
+        tcg = link_tcg = None
+    return tcg, low, avg, link_tcg, link_cm
 
 
 def _chiave_stampa(riga):
@@ -283,7 +278,7 @@ def aggiorna_valori(preventivi=None, *, pubblica=None):
         equivalenti = equivalenti_inglesi(mancanti, inglesi, leggi_carte(CATALOGO_IT))
         with requests.Session() as sessione:
             tcgplayer = TCGPlayer(sessione)
-            cm_da_cercare = [chiave for chiave in mancanti if preventivi.get(chiave, da_cercare)[1] is None]
+            cm_da_cercare = [chiave for chiave in mancanti if None in preventivi.get(chiave, da_cercare)[1:3]]
             cardmarket = {}
             if cm_da_cercare:
                 try:
@@ -297,26 +292,20 @@ def aggiorna_valori(preventivi=None, *, pubblica=None):
                 except (OSError, ValueError, ArithmeticError, ElementTree.ParseError) as errore:
                     print(f"Cambio BCE non disponibile per questo aggiornamento · {type(errore).__name__}")
             for chiave in mancanti:
-                valore, cm, link, link_cm = preventivi.get(chiave, da_cercare)
+                valore, low, avg, link, link_cm = preventivi.get(chiave, da_cercare)
                 stampa = equivalenti.get(chiave)
                 if stampa is None and chiave.lingua in ("", "EN"):
                     stampa = StampaInglese(chiave.codice, chiave.set, chiave.nome_en)
                 if valore is None and cambio is not None and stampa is not None:
                     valore, link = minimo_euro(tcgplayer, stampa.codice, stampa.set, cambio, chiave.rarita, stampa.nome)
-                cm, link_cm = cardmarket.get(chiave, (cm, link_cm))
-                preventivi[chiave] = valore, cm, link, link_cm
+                low, avg, link_cm = cardmarket.get(chiave, (low, avg, link_cm))
+                preventivi[chiave] = valore, low, avg, link, link_cm
     proposte = {}
     for identificativo, chiave in da_valutare.items():
         prezzo = preventivi.get(chiave)
         if prezzo is None:
             continue
         riga = righe[identificativo]
-        _, cm_attuale, _, link_attuale = riga[CELLE_VALORE]
-        filtro = r"[?&]language=[0-9]+(?:&|$)"
-        solo_listino = prezzo[1] and not re.search(filtro, prezzo[3] or "")
-        if cm_attuale and (prezzo[1] is None or (solo_listino and re.search(filtro, link_attuale))):
-            # Un prezzo da offerte filtrate conserva il suo link e prevale sul listino base.
-            prezzo = (prezzo[0], None, prezzo[2], None)
         prezzo = _prezzi_da_scrivere(riga, prezzo)
         if _prezzi_diversi(riga, prezzo):
             proposte[identificativo] = (_edizione(riga), prezzo)

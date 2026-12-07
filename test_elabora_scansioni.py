@@ -8,7 +8,7 @@ from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from PIL import Image
+from PIL import ExifTags, Image
 
 import elabora_scansioni as elabora
 from acquisizione import elaborazione
@@ -70,6 +70,7 @@ class ElaboraScansioniTest(TestCase):
         dati, angolo = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, None)
 
         self.assertEqual(angolo, 60)
+        self.assertEqual(dati["Data e ora"], "2026-12-03T22:00:00")
         foto, = (self.foto / "BOX01").glob("*.jpg")
         self.assertEqual(foto.name, "BOX01_000001.jpg")
         self.assertEqual(foto.name, dati["File foto"])
@@ -258,6 +259,13 @@ class ElaboraScansioniTest(TestCase):
                 self.assertGreater(b, max(r, g) + 100)
 
     def test_riprova_la_segnalazione_senza_ripetere_ocr_o_catalogazione(self):
+        exif = Image.Exif()
+        exif[ExifTags.IFD.Exif] = {
+            ExifTags.Base.DateTimeOriginal: "2026:12:03 22:00:12", ExifTags.Base.OffsetTimeOriginal: "+01:00",
+        }
+        with BytesIO() as file:
+            Image.new("RGB", (60, 100)).save(file, "JPEG", exif=exif)
+            self.fotogrammi[60] = file.getvalue()
         lavoro = self.accoda()
         self.riconoscitore.riconosci.side_effect = None
         self.riconoscitore.riconosci.return_value = {"Nome carta": "Kuriboh"}
@@ -274,6 +282,7 @@ class ElaboraScansioniTest(TestCase):
         self.assertEqual(avvisa.call_count, 2)
         self.assertEqual(avvisa.call_args.args[1], "Problemi nella foto\n60° · foto sfocata")
         self.assertEqual(dati["ID scansione"], "000001")
+        self.assertEqual(dati["Data e ora"], "2026-12-03T22:00:12+01:00")
         self.assertFalse(lavoro.exists())
 
     def test_rifiuta_una_destinazione_diversa_e_conserva_il_lavoro(self):

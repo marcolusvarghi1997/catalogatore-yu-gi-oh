@@ -45,7 +45,7 @@ from catalogo.correzioni import opzioni_completamento
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
 from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, CatalogoOccupato
 from catalogo.schema import (
-    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_CARDMARKET, COLONNA_TCGPLAYER, COLONNE, DA_RIGUARDARE, ESCLUSA,
+    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_PREZZO, DA_RIGUARDARE, ESCLUSA,
     ESITO, I_STATO_COPIA, NUMERO, SCATOLA_DESTINAZIONE, STATO_COPIA, campi_mancanti, carta_capovolta, scatola_corrente,
 )
 from catalogo.sincronizzazione import (
@@ -367,6 +367,13 @@ def verifica_foto(identificativo, nome, pagina=0, *, riga=None, gestione=False):
     return riga, {"tastiera": {"inline_keyboard": tasti}}
 
 
+def data_foto(riga):
+    with suppress(TypeError, ValueError):
+        istante = datetime.fromisoformat(riga.get("Data e ora"))
+        return f"Scatto · {istante:%d/%m/%Y %H:%M:%S %z}".rstrip()
+    return ""
+
+
 def didascalia_foto(titolo, identificativo, riga, opzioni):
     mancanti = campi_mancanti(riga)
     trovati = [f"{campo} · {riga[campo]}" for campo in CAMPI_RICONOSCIMENTO
@@ -384,7 +391,9 @@ def didascalia_foto(titolo, identificativo, riga, opzioni):
         ha_scelte = (tasti[0][0]["callback_data"].startswith("archivia:")
                      or tasti[-1][0]["callback_data"].startswith("ocr:"))
         invita = ("Scegli · " if ha_scelte else "Manca · ") + ", ".join(etichette[c] for c in mancanti)
-    return messaggio(titolo, "\n".join([f"ID scansione · {identificativo}", *trovati]), invita, limite=1024)
+    scatto = data_foto(riga) if mancanti or carta_capovolta(riga) else ""
+    dettagli = [f"ID scansione · {identificativo}", scatto, *trovati]
+    return messaggio(titolo, "\n".join(filter(None, dettagli)), invita, limite=1024)
 
 
 def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None, come_documento=False):
@@ -512,7 +521,8 @@ def pagina_scatole(pagina=0):
     dettaglio = [f"Scatole catalogate · {len(scatole)}" if scatole else "Nessuna scatola con copie attive."]
     if ultima:
         dettaglio[0] += f"\nPagina {pagina + 1} di {ultima + 1}"
-    fonti = (("Cardmarket", COLONNE.index(COLONNA_CARDMARKET)), ("TCGplayer", COLONNE.index(COLONNA_TCGPLAYER)))
+    fonti = tuple(zip(("TCGplayer", "Cardmarket Low", "Cardmarket Avg"),
+                      (COLONNE.index(colonna) for colonna in COLONNE_PREZZO), strict=True))
     for scatola in sorted(scatole)[inizio:inizio + OPZIONI_PER_PAGINA]:
         copie = scatole[scatola]
         riconosciute = sum(dati[ESITO] != DA_RIGUARDARE and not campi_mancanti(dati)
@@ -580,7 +590,7 @@ def inoltra_foto(token, chat_id):
         mancanti = campi_mancanti(riga)
         if motivo.startswith(TITOLO_PROBLEMI_FOTO + "\n"):
             didascalia = messaggio(TITOLO_PROBLEMI_FOTO, f"ID scansione · {identificativo}",
-                                  motivo.partition("\n")[2], limite=1024)
+                                  data_foto(riga), motivo.partition("\n")[2], limite=1024)
         else:
             titolo = "Carta capovolta" if retro else "Carta da verificare" if mancanti else "Foto carta"
             didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)

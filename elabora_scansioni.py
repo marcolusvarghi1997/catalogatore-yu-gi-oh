@@ -8,7 +8,7 @@ import re
 from time import monotonic
 from zipfile import ZipFile
 
-from PIL import Image, ImageOps
+from PIL import ExifTags, Image, ImageOps
 
 from acquisizione.area import area_pixel
 from acquisizione.elaborazione import riconosci_carta, rotazione_condivisa
@@ -39,6 +39,16 @@ def leggi_fotogramma(archivio, nome):
         return ImageOps.exif_transpose(immagine).convert("RGB")
 
 
+def istante_scatto(foto, data_scansione):
+    scansione = datetime.fromisoformat(data_scansione)
+    with suppress(TypeError, ValueError):
+        exif = foto.getexif().get_ifd(ExifTags.IFD.Exif)
+        ora = datetime.strptime(exif.get(ExifTags.Base.DateTimeOriginal), "%Y:%m:%d %H:%M:%S")
+        fuso = exif.get(ExifTags.Base.OffsetTimeOriginal)
+        return datetime.fromisoformat(ora.isoformat() + fuso) if fuso else ora.replace(tzinfo=scansione.tzinfo)
+    return scansione
+
+
 def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verificare, *, id_foglio=None):
     inizio = monotonic()
     registro = percorso.with_suffix(".json")
@@ -64,7 +74,7 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
             da_compilare = not retro and da_verificare(dati)
             codice = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
             dati.update({"ID scansione": pendente["id"], "Scatola": pendente["scatola"],
-                         "Data e ora": datetime.fromisoformat(pendente["data"]).isoformat(timespec="seconds"),
+                         "Data e ora": istante_scatto(foto_60, pendente["data"]).isoformat(timespec="seconds"),
                          "Durata (s)": round(pendente["durata"] + monotonic() - inizio, 2)})
             esito = {"riga": dati, "codice": codice, "motivo": motivo, "rotazione": rotazione}
         elif controlla_foto:

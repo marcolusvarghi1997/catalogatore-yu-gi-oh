@@ -11,10 +11,10 @@ import requests
 from archivio.file_locali import DATI
 
 from .schema import (
-    CODICE_CARTA, COLONNA_CARDMARKET, COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE,
+    CODICE_CARTA, COLONNA_CARDMARKET_LOW, COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_PREZZO, COLONNE_VALORE,
     DA_RIGUARDARE, ESCLUSA, ESITO,
     LINK_CARDMARKET, LINK_TCGPLAYER,
-    I_STATO_COPIA, NUMERO, RINOMINA_COLONNE, VECCHIO_LINK, VECCHIO_PREZZO,
+    I_STATO_COPIA, NUMERO, RINOMINA_COLONNE, VECCHIO_CARDMARKET, VECCHIO_LINK, VECCHIO_PREZZO,
     codice_carta_testo, leggi_catalogo, riga_catalogo, testo_cella,
     verifica_uguaglianza,
 )
@@ -73,13 +73,22 @@ COLONNA_COPIA_A1 = colonna_a1(I_STATO_COPIA + 1)
 I_CODICE_CARTA = COLONNE.index(CODICE_CARTA)
 FORMATO_CODICE_CARTA = {"numberFormat": {"type": "TEXT", "pattern": "@"}}
 COPIE_ATTIVE = f'({COLONNA_COPIA_A1}3:{COLONNA_COPIA_A1}<>"{ESCLUSA}")'
+INDICI_PREZZO = tuple(COLONNE.index(colonna) for colonna in COLONNE_PREZZO)
+I_LINK_TCG = COLONNE.index(LINK_TCGPLAYER)
+I_LINK_CM = COLONNE.index(LINK_CARDMARKET)
+COLORI_TOTALI = (
+    {"red": .83, "green": .92, "blue": .99},
+    {"red": 1, "green": .96, "blue": .77},
+    {"red": .85, "green": .95, "blue": .83},
+)
 STATISTICHE = (
     ETICHETTA_STATISTICHE, f'=SUMPRODUCT((A3:A<>"")*{COPIE_ATTIVE})', "", "Carte riconosciute",
     f'=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
     f'({COLONNA_ESITO_A1}3:{COLONNA_ESITO_A1}<>"{DA_RIGUARDARE}")*{COPIE_ATTIVE})',
-    "Valutazione collezione",
-    f'=SUMPRODUCT(N(G3:G)*{COPIE_ATTIVE})',
-    f'=SUMPRODUCT(N(H3:H)*{COPIE_ATTIVE})',
+    "Valore Stimato Collezione (TCG - Low,CM - Avg,CM)",
+) + tuple(
+    f'=SUMPRODUCT(N({lettera}3:{lettera})*{COPIE_ATTIVE})'
+    for lettera in (colonna_a1(indice + 1) for indice in INDICI_PREZZO)
 )
 
 
@@ -244,6 +253,13 @@ class CatalogoGoogle:
             richieste.append({"insertDimension": {
                 "range": {"sheetId": foglio, "dimension": "ROWS", "startIndex": 0, "endIndex": 1},
             }})
+        if VECCHIO_CARDMARKET in intestazioni:
+            indice = COLONNE.index(COLONNA_CARDMARKET_LOW)
+            richieste.append({"updateCells": {
+                "range": {"sheetId": foglio, "startRowIndex": 2,
+                          "startColumnIndex": indice, "endColumnIndex": indice + 1},
+                "fields": "userEnteredValue",
+            }})
         righe = [{"values": [{"userEnteredValue": {
             "formulaValue" if valore.startswith("=") else "stringValue": valore,
         }} if valore else {} for valore in riga]} for riga in (STATISTICHE, COLONNE)]
@@ -255,16 +271,21 @@ class CatalogoGoogle:
             {"repeatCell": {"range": {"sheetId": foglio}, "cell": {"userEnteredFormat": {
                 "textFormat": {"fontFamily": "Arial", "fontSize": 10},
             }}, "fields": "userEnteredFormat.textFormat(fontFamily,fontSize)"}},
-            {"repeatCell": {"range": {"sheetId": foglio, "startRowIndex": 0, "endRowIndex": 1,
-                                      "startColumnIndex": 6, "endColumnIndex": 8},
-                            "cell": {"userEnteredFormat": {"numberFormat": {
-                                "type": "CURRENCY", "pattern": '#,##0.00 "€"',
-                            }}}, "fields": "userEnteredFormat.numberFormat"}},
-            {"repeatCell": {"range": {"sheetId": foglio, "startColumnIndex": COLONNE.index(LINK_TCGPLAYER),
-                                      "endColumnIndex": COLONNE.index(LINK_TCGPLAYER) + 2},
+            {"repeatCell": {"range": {"sheetId": foglio, "startColumnIndex": I_LINK_TCG,
+                                      "endColumnIndex": I_LINK_CM + 1},
                             "cell": {"userEnteredFormat": {"wrapStrategy": "CLIP"}},
                             "fields": "userEnteredFormat.wrapStrategy"}},
         ])
+        for indice, colore in zip(INDICI_PREZZO, COLORI_TOTALI, strict=True):
+            richieste.append({"repeatCell": {
+                "range": {"sheetId": foglio, "startRowIndex": 0, "endRowIndex": 1,
+                          "startColumnIndex": indice, "endColumnIndex": indice + 1},
+                "cell": {"userEnteredFormat": {
+                    "numberFormat": {"type": "CURRENCY", "pattern": '#,##0.00 "€"'},
+                    "backgroundColorStyle": {"rgbColor": colore},
+                }},
+                "fields": "userEnteredFormat(numberFormat,backgroundColorStyle)",
+            }})
         richieste.extend(self._richieste_larghezze(inizializza=not intestazioni))
         return richieste
 
@@ -298,31 +319,37 @@ class CatalogoGoogle:
         ]
         locale = documento.get("properties", {}).get("locale", "en_US").split("_")[0]
         separatore = ";" if locale in {"it", "de", "es", "fr", "pt", "ru"} else ","
-        formula_manuale = f'=AND(ISNUMBER(G3){separatore}I3="")'
-        regole.insert(0, (formula_manuale, regione | {"startColumnIndex": 6, "endColumnIndex": 8},
+        indice_tcg = COLONNE.index(COLONNA_TCGPLAYER)
+        prezzo_tcg, link_tcg = (f'${colonna_a1(indice + 1)}3' for indice in (indice_tcg, I_LINK_TCG))
+        formula_manuale = f'=AND(ISNUMBER({prezzo_tcg}){separatore}{link_tcg}="")'
+        regione_tcg = regione | {"startColumnIndex": indice_tcg, "endColumnIndex": indice_tcg + 1}
+        regole.insert(0, (formula_manuale, regione_tcg,
                          {"backgroundColorStyle": {"rgbColor": {"red": 1, "green": .973, "blue": .839}}}))
         lingua = f'${colonna_a1(COLONNE.index("Lingua") + 1)}3'
         non_inglese = (
             f'IF({lingua}<>""{separatore}UPPER({lingua})<>"EN"{separatore}'
             f'REGEXMATCH(UPPER($C3){separatore}"-(IT|I|FR|DE|ES|PT|JP|KR|RU|SC|TC)[A-Z]{{0,2}}[0-9]+$"))'
         )
-        link = f'${colonna_a1(COLONNE.index(LINK_CARDMARKET) + 1)}3'
-        quotazione_base = f'NOT(REGEXMATCH({link}{separatore}"[?&]language=([2-9]|10|11)(&|$)"))'
         arancione = {"backgroundColorStyle": {"rgbColor": {"red": 1, "green": .945, "blue": .89}}}
-        for colonna in (COLONNA_TCGPLAYER, COLONNA_CARDMARKET):
-            indice = COLONNE.index(colonna)
-            prezzo = f'${colonna_a1(indice + 1)}3'
-            condizioni = [f"ISNUMBER({prezzo})", non_inglese]
-            if colonna == COLONNA_CARDMARKET:
-                condizioni.append(quotazione_base)
-            intervallo = regione | {"startColumnIndex": indice, "endColumnIndex": indice + 1}
-            regole.append((f"=AND({separatore.join(condizioni)})", intervallo, arancione))
+        regole.append((f"=AND(ISNUMBER({prezzo_tcg}){separatore}{non_inglese})", regione_tcg, arancione))
+
+        esistenti, obsolete = [], []
+        vecchie_manuali = {f'=AND(ISNUMBER(G3){sep}{link}3="")' for sep in (",", ";") for link in ("I", "J")}
+        for indice, regola in enumerate(scheda.get("conditionalFormats", [])):
+            valori = regola.get("booleanRule", {}).get("condition", {}).get("values", [])
+            formula = (valori[0].get("userEnteredValue") or "") if valori else ""
+            if formula in vecchie_manuali or (
+                formula.startswith("=AND(ISNUMBER($H3)") and 'language=([2-9]|10|11)(&|$)' in formula
+            ):
+                obsolete.append({"deleteConditionalFormatRule": {"sheetId": foglio, "index": indice}})
+            else:
+                esistenti.append(regola)
 
         indice_nuove = 0
         for formula, destinazione, formato in regole:
             condizione = {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": formula}]}
             regola = {"ranges": [destinazione], "booleanRule": {"condition": condizione, "format": formato}}
-            for indice, esistente in enumerate(scheda.get("conditionalFormats", [])):
+            for indice, esistente in enumerate(esistenti):
                 intervalli = esistente.get("ranges", [])
                 if esistente.get("booleanRule", {}).get("condition") != condizione or len(intervalli) != 1:
                     continue
@@ -342,8 +369,9 @@ class CatalogoGoogle:
                 nuove.append({"addConditionalFormatRule": {"index": indice_nuove, "rule": regola}})
                 if formula == formula_manuale:
                     indice_nuove = 1
-        if aggiornamenti or nuove:
-            risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": aggiornamenti + nuove})
+        richieste = obsolete[::-1] + aggiornamenti + nuove
+        if richieste:
+            risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": richieste})
             risposta.raise_for_status()
 
     def _carica_griglia(self):
@@ -413,7 +441,8 @@ class CatalogoGoogle:
 
     def _richieste_larghezze(self, *, inizializza=False):
         colonne = {"sheetId": self.griglia["sheetId"], "dimension": "COLUMNS"}
-        fisse = [(0, 1, 120), (5, 6, 190), (6, 8, 205), (8, 10, 340), (10, 11, 180)]
+        fisse = [(0, 1, 120), (5, 6, 355), (INDICI_PREZZO[0], I_LINK_TCG, 205),
+                 (I_LINK_TCG, I_LINK_CM + 1, 340), (I_LINK_CM + 1, I_LINK_CM + 2, 180)]
         if inizializza:
             fisse.extend((indice, indice + 1, minimo) for indice, minimo in enumerate(LARGHEZZE_EDITABILI, 1))
         return [{"updateDimensionProperties": {

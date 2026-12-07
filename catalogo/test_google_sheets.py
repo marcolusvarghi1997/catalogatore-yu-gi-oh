@@ -10,7 +10,7 @@ from requests import ReadTimeout
 from .google_sheets import CatalogoGoogle, ETICHETTA_STATISTICHE, STATISTICHE, id_foglio_configurato
 from .schema import (
     CELLE_VALORE, COLONNE, COLONNE_CON_CARDMARKET, COLONNE_CON_EDIZIONE_ESTESA,
-    COLONNE_LEGACY_RARITA, ESITO, riga_catalogo, riga_da_dati,
+    COLONNE_LEGACY_RARITA, ESITO, TITOLO_ESTESO_EDIZIONE, riga_catalogo, riga_da_dati,
 )
 
 
@@ -26,38 +26,32 @@ class TestScritturaGoogle(TestCase):
         richieste = sessione.post.call_args.kwargs["json"]["requests"]
         manuale = richieste[0]["addConditionalFormatRule"]["rule"]
         self.assertEqual(manuale["ranges"], [{"sheetId": 7, "startRowIndex": 2,
-                                              "startColumnIndex": 6, "endColumnIndex": 8}])
+                                              "startColumnIndex": 6, "endColumnIndex": 7}])
         self.assertEqual(manuale["booleanRule"]["condition"]["values"],
-                         [{"userEnteredValue": '=AND(ISNUMBER(G3);I3="")'}])
-        self.assertEqual([r["addConditionalFormatRule"]["index"] for r in richieste], [0, 1, 1, 1, 1])
+                         [{"userEnteredValue": '=AND(ISNUMBER($G3);$J3="")'}])
+        self.assertEqual([r["addConditionalFormatRule"]["index"] for r in richieste], [0, 1, 1, 1])
         regola = richieste[1]["addConditionalFormatRule"]["rule"]
         self.assertEqual(regola["ranges"], [{"sheetId": 7, "startRowIndex": 2, "endColumnIndex": len(COLONNE)}])
-        self.assertEqual(regola["booleanRule"]["condition"]["values"], [{"userEnteredValue": '=$K3="DA RIGUARDARE"'}])
+        self.assertEqual(regola["booleanRule"]["condition"]["values"], [{"userEnteredValue": '=$L3="DA RIGUARDARE"'}])
         colore = regola["booleanRule"]["format"]["backgroundColorStyle"]["rgbColor"]
         self.assertGreater(colore["green"], colore["blue"])
 
         capovolta = richieste[2]["addConditionalFormatRule"]["rule"]
         self.assertEqual(capovolta["ranges"], regola["ranges"])
         self.assertEqual(capovolta["booleanRule"]["condition"]["values"],
-                         [{"userEnteredValue": '=$K3="Carta capovolta"'}])
+                         [{"userEnteredValue": '=$L3="Carta capovolta"'}])
         formato = capovolta["booleanRule"]["format"]
         sfondo = formato["backgroundColorStyle"]["rgbColor"]
         testo = formato["textFormat"]["foregroundColorStyle"]["rgbColor"]
         self.assertGreater(sfondo["red"], sfondo["green"])
         self.assertGreater(sfondo["blue"] - testo["red"], .4)
 
-        tcg, cm = [r["addConditionalFormatRule"]["rule"] for r in richieste[3:]]
-        for indice, prezzo in enumerate((tcg, cm), 6):
-            self.assertEqual(prezzo["ranges"], [{"sheetId": 7, "startRowIndex": 2,
-                                                  "startColumnIndex": indice, "endColumnIndex": indice + 1}])
-            formula, = prezzo["booleanRule"]["condition"]["values"]
-            self.assertIn(f"ISNUMBER(${chr(65 + indice)}3);", formula["userEnteredValue"])
-            self.assertIn('<>"EN"', formula["userEnteredValue"])
-            sfondo = prezzo["booleanRule"]["format"]["backgroundColorStyle"]["rgbColor"]
-            self.assertEqual(sfondo, {"red": 1, "green": .945, "blue": .89})
-        self.assertIn('NOT(REGEXMATCH($J3;"[?&]language=([2-9]|10|11)(&|$)"))',
-                      cm["booleanRule"]["condition"]["values"][0]["userEnteredValue"])
-        scheda["conditionalFormats"] = [manuale, cm, tcg, capovolta, regola]
+        tcg = richieste[3]["addConditionalFormatRule"]["rule"]
+        self.assertEqual(tcg["ranges"], manuale["ranges"])
+        formula, = tcg["booleanRule"]["condition"]["values"]
+        self.assertIn("ISNUMBER($G3);", formula["userEnteredValue"])
+        self.assertIn('<>"EN"', formula["userEnteredValue"])
+        scheda["conditionalFormats"] = [manuale, tcg, capovolta, regola]
         for regola in scheda["conditionalFormats"]:
             regola["ranges"] = [{"startColumnIndex": 0} | regola["ranges"][0] | {"endRowIndex": 1001}]
         google.evidenzia_revisioni()
@@ -70,7 +64,7 @@ class TestScritturaGoogle(TestCase):
             "properties": {"sheetId": 7, "gridProperties": {"frozenColumnCount": 3}},
             "fields": "gridProperties.frozenColumnCount",
         })
-        self.assertEqual([r["updateConditionalFormatRule"]["index"] for r in aggiornamenti[1:]], [0, 4, 3, 2, 1])
+        self.assertEqual([r["updateConditionalFormatRule"]["index"] for r in aggiornamenti[1:]], [0, 3, 2, 1])
 
     def test_scheda_vuota_disponibile_per_inizializzazione(self):
         sessione = Mock()
@@ -205,11 +199,11 @@ class TestScritturaGoogle(TestCase):
         catalogo.preambolo = 1
         sessione.post.return_value.json.return_value = {"responses": [{}]}
         with patch.object(catalogo, "_mantieni_altezze") as altezze:
-            catalogo.scrivi_valori({2: (None, "0.35", None, "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=42")})
+            catalogo.scrivi_valori({2: (None, "0.35", "0.42", None, "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=42")})
         altezze.assert_called_once_with(2, 2)
         sessione.post.assert_called_once()
         self.assertEqual(sessione.post.call_args.kwargs["json"]["data"], [
-            {"range": "'Carte'!G3:J3", "values": [[None, 0.35, None,
+            {"range": "'Carte'!G3:K3", "values": [[None, 0.35, 0.42, None,
                 "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=42"]]},
         ])
 
@@ -224,18 +218,27 @@ class TestScritturaGoogle(TestCase):
         inserimento = next(r["insertDimension"] for r in richieste if "insertDimension" in r)
         self.assertEqual(inserimento["range"],
                          {"sheetId": 7, "dimension": "ROWS", "startIndex": 0, "endIndex": 1})
-        statistiche, intestazioni = next(r["updateCells"]["rows"] for r in richieste if "updateCells" in r)
+        statistiche, intestazioni = next(r["updateCells"]["rows"] for r in richieste if "start" in r.get("updateCells", {}))
         font = next(r["repeatCell"] for r in richieste if "repeatCell" in r)
         self.assertEqual(font["range"], {"sheetId": 7})
         self.assertEqual(font["cell"]["userEnteredFormat"]["textFormat"], {"fontFamily": "Arial", "fontSize": 10})
         self.assertEqual([c["userEnteredValue"]["stringValue"] for c in intestazioni["values"]], list(COLONNE))
         self.assertEqual(statistiche["values"][1]["userEnteredValue"],
-                         {"formulaValue": '=SUMPRODUCT((A3:A<>"")*(BL3:BL<>"Esclusa"))'})
+                         {"formulaValue": '=SUMPRODUCT((A3:A<>"")*(BM3:BM<>"Esclusa"))'})
         self.assertEqual(statistiche["values"][5:], [
-            {"userEnteredValue": {"stringValue": "Valutazione collezione"}},
-            {"userEnteredValue": {"formulaValue": '=SUMPRODUCT(N(G3:G)*(BL3:BL<>"Esclusa"))'}},
-            {"userEnteredValue": {"formulaValue": '=SUMPRODUCT(N(H3:H)*(BL3:BL<>"Esclusa"))'}},
+            {"userEnteredValue": {"stringValue": "Valore Stimato Collezione (TCG - Low,CM - Avg,CM)"}},
+            {"userEnteredValue": {"formulaValue": '=SUMPRODUCT(N(G3:G)*(BM3:BM<>"Esclusa"))'}},
+            {"userEnteredValue": {"formulaValue": '=SUMPRODUCT(N(H3:H)*(BM3:BM<>"Esclusa"))'}},
+            {"userEnteredValue": {"formulaValue": '=SUMPRODUCT(N(I3:I)*(BM3:BM<>"Esclusa"))'}},
         ])
+        formati = [r["repeatCell"] for r in richieste
+                   if r.get("repeatCell", {}).get("range", {}).get("startRowIndex") == 0]
+        self.assertEqual([r["range"]["startColumnIndex"] for r in formati], [6, 7, 8])
+        colori = [r["cell"]["userEnteredFormat"]["backgroundColorStyle"]["rgbColor"] for r in formati]
+        self.assertEqual(len({tuple(c.values()) for c in colori}), 3)
+        self.assertIn({"updateCells": {"range": {"sheetId": 7, "startRowIndex": 2,
+                                                "startColumnIndex": 7, "endColumnIndex": 8},
+                                       "fields": "userEnteredValue"}}, richieste)
         self.assertEqual(catalogo._intervallo(2, 2).split(":")[0], "'Carte'!A3")
         self.assertFalse(catalogo.migra(COLONNE))
 
@@ -252,8 +255,10 @@ class TestScritturaGoogle(TestCase):
         self.assertFalse(catalogo.migra(intestazioni))
         sessione.post.assert_not_called()
 
+        dati = dict(zip(COLONNE, precedente)) | {TITOLO_ESTESO_EDIZIONE: "Prima edizione"}
+        vecchia_riga = [dati.get(colonna, "") for colonna in COLONNE_CON_EDIZIONE_ESTESA]
         sessione.get.return_value.json.return_value = {
-            "values": [statistiche, list(COLONNE_CON_EDIZIONE_ESTESA), precedente[:len(COLONNE_CON_EDIZIONE_ESTESA)]],
+            "values": [statistiche, list(COLONNE_CON_EDIZIONE_ESTESA), vecchia_riga],
         }
 
         intestazioni, righe = catalogo.leggi()
@@ -261,8 +266,8 @@ class TestScritturaGoogle(TestCase):
         self.assertTrue(catalogo.migra(intestazioni))
 
         richieste = sessione.post.call_args.kwargs["json"]["requests"]
-        self.assertFalse(any("moveDimension" in richiesta or "insertDimension" in richiesta for richiesta in richieste))
-        aggiornamenti = [r["updateCells"] for r in richieste if "updateCells" in r]
+        self.assertFalse(any("insertDimension" in richiesta for richiesta in richieste))
+        aggiornamenti = [r["updateCells"] for r in richieste if "start" in r.get("updateCells", {})]
         self.assertEqual(len(aggiornamenti), 1)
         self.assertEqual(len(aggiornamenti[0]["rows"]), 2)
         indice_edizione = COLONNE.index("Edizione")
@@ -280,17 +285,17 @@ class TestScritturaGoogle(TestCase):
             [2, "Kuriboh", "MRD-EN071", "", "", "", 0.5, 0.4, "https://www.tradingcardmint.com/42"],
         ]}
         intestazioni, righe = catalogo.leggi()
-        self.assertEqual(righe["000001"][CELLE_VALORE], ["1.1", "0.3", tcg, ""])
-        self.assertEqual(righe["000002"][CELLE_VALORE], ["", "0.4", "", ""])
+        self.assertEqual(righe["000001"][CELLE_VALORE], ["1.1", "", "", tcg, ""])
+        self.assertEqual(righe["000002"][CELLE_VALORE], ["", "", "", "", ""])
         self.assertEqual([riga[COLONNE.index(ESITO)] for riga in righe.values()], ["Riconosciuta", "Da completare"])
         self.assertTrue(catalogo.migra(intestazioni))
         richieste = sessione.post.call_args.kwargs["json"]["requests"]
         celle = {(r["start"]["rowIndex"], r["start"]["columnIndex"]): r["rows"][0]["values"][0]
-                 for richiesta in richieste if (r := richiesta.get("updateCells")) and r["start"]["rowIndex"] >= 2}
+                 for richiesta in richieste if (r := richiesta.get("updateCells")) and r.get("start", {}).get("rowIndex", 0) >= 2}
         self.assertEqual(celle, {
-            (2, 10): {"userEnteredValue": {"stringValue": "Riconosciuta"}},
-            (3, 10): {"userEnteredValue": {"stringValue": "Da completare"}},
-            (3, 6): {}, (3, 8): {},
+            (2, 11): {"userEnteredValue": {"stringValue": "Riconosciuta"}},
+            (3, 11): {"userEnteredValue": {"stringValue": "Da completare"}},
+            (3, 6): {}, (3, 9): {},
         })
 
     def test_sposta_il_conteggio_delle_carte_senza_spostare_righe_o_colonne(self):
@@ -311,7 +316,7 @@ class TestScritturaGoogle(TestCase):
         self.assertEqual(celle[2:4], [{}, {"userEnteredValue": {"stringValue": "Carte riconosciute"}}])
         formula = celle[4]["userEnteredValue"]["formulaValue"]
         self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
-                                  '(K3:K<>"DA RIGUARDARE")*(BL3:BL<>"Esclusa"))')
+                                  '(L3:L<>"DA RIGUARDARE")*(BM3:BM<>"Esclusa"))')
 
     def test_codici_storici_diventano_testo_senza_toccare_le_formule(self):
         sessione = Mock()

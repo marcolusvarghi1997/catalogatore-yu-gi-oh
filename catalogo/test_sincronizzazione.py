@@ -213,7 +213,7 @@ class TestSincronizzazione(TestCase):
                 self.assertEqual(leggi_json(conteggi), {} if esclusa else {"BOX02": 1})
 
     def test_conserva_modifica_rarita_durante_la_scrittura_e_invalida_i_prezzi(self):
-        self.riga[CELLE_VALORE] = ["0.02", "0.14", "https://example.test/tcg", "https://example.test/cardmarket"]
+        self.riga[CELLE_VALORE] = ["0.02", "0.14", "0.22", "https://example.test/tcg", "https://example.test/cardmarket"]
         self.locale.scrivi({self.id_scansione: self.riga})
         aggiornata = self.riga.copy()
         aggiornata[1:4] = ["Drago Bianco", "LOB-EN001", "89631139"]
@@ -223,7 +223,7 @@ class TestSincronizzazione(TestCase):
         self.assertEqual(self.catalogo.sincronizza(), 1)
         riga, = self.locale.leggi()[1].values()
         self.assertEqual(riga, online)
-        self.assertEqual(riga[CELLE_VALORE], ["", "", "", ""])
+        self.assertEqual(riga[CELLE_VALORE], ["", "", "", "", ""])
         self.assertEqual(riga[indice], "Rare")
         self.assertEqual(riga[COLONNE.index("Codice rarità")], "R")
         self.assertEqual(riga[COLONNE.index("Rarità possibili")], "Rare, Ultra Rare")
@@ -244,7 +244,7 @@ class TestSincronizzazione(TestCase):
         precedente = self.riga.copy()
         precedente[2:6] = ["SDK-EN001", "04674609", "Common", "Common"]
         precedente[COLONNE.index(COLONNA_EDIZIONE)] = "Prima edizione"
-        precedente[CELLE_VALORE] = ["0.25", "0.35", "https://example.test/tcg", "https://example.test/cardmarket"]
+        precedente[CELLE_VALORE] = ["0.25", "0.35", "0.5", "https://example.test/tcg", "https://example.test/cardmarket"]
         self.locale.scrivi({self.id_scansione: precedente})
         aggiornata = precedente.copy()
         aggiornata[2] = "LOB-EN001"
@@ -254,7 +254,7 @@ class TestSincronizzazione(TestCase):
         self.assertEqual(self.locale.leggi()[1][self.id_scansione], precedente)
         self.assertEqual(online[1:6], ["Drago Bianco", "LOB-EN001", "89631139", "", "Rare, Ultra Rare"])
         self.assertEqual(online[COLONNE.index(COLONNA_EDIZIONE)], "")
-        self.assertEqual(online[CELLE_VALORE], ["", "", "", ""])
+        self.assertEqual(online[CELLE_VALORE], ["", "", "", "", ""])
         self.assertEqual(self.catalogo.sincronizza(), 1)
         self.assertEqual(self.locale.leggi()[1][self.id_scansione], online)
         self.google.scrivi_celle.assert_called_once()
@@ -308,10 +308,11 @@ class TestSincronizzazione(TestCase):
         indice_edizione = COLONNE.index(COLONNA_EDIZIONE)
         precedente = self.riga.copy()
         precedente[indice_edizione] = "Prima edizione"
+        valori = dict(zip(COLONNE, precedente))
+        vecchia_riga = [valori[COLONNA_EDIZIONE] if colonna == "1ª edizione / edizione limitata"
+                       else valori.get(colonna, "") for colonna in COLONNE_CON_EDIZIONE_ESTESA]
         with self.locale.percorso.open("w", encoding="utf-8-sig", newline="") as file:
-            csv.writer(file, delimiter=";").writerows((
-                COLONNE_CON_EDIZIONE_ESTESA, precedente[:len(COLONNE_CON_EDIZIONE_ESTESA)],
-            ))
+            csv.writer(file, delimiter=";").writerows((COLONNE_CON_EDIZIONE_ESTESA, vecchia_riga))
         self.google.leggi.return_value = COLONNE, {self.id_scansione: precedente}
         dati = dati_stampati([], [("Limitierte Auflage", .95)]) | {
             "ID scansione": "000002", "Nome carta": "Kuriboh", "Codice set": "PROVA-DE001", CODICE_CARTA: "40640057",
@@ -347,7 +348,7 @@ class TestSincronizzazione(TestCase):
         self.google.migra.assert_called_once_with(COLONNE_PRECEDENTI)
         self.google.scrivi.assert_not_called()
         self.assertEqual(self.locale.leggi(), (COLONNE, {self.id_scansione: canonica}))
-        self.assertEqual(canonica[CELLE_VALORE], ["1.25", "", "https://www.tcgplayer.com/product/42", ""])
+        self.assertEqual(canonica[CELLE_VALORE], ["1.25", "", "", "https://www.tcgplayer.com/product/42", ""])
 
     def test_sincronizzazione_a_vuoto_non_ricrea_il_csv_appena_azzerato(self):
         self.locale.percorso.unlink()
