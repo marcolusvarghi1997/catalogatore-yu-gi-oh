@@ -146,7 +146,18 @@ class ElaboraScansioniTest(TestCase):
         self.assertTrue((self.foto / "BOX01" / riga["File foto"]).is_file())
         self.assertFalse(lavoro.exists())
         self.riconoscitore.riconosci.assert_not_called()
-        avvisa.assert_called_once_with(dati["File foto"], "")
+        nome, motivo = avvisa.call_args.args
+        self.assertEqual(nome, dati["File foto"])
+        self.assertIn("60° · si vede il retro della carta", motivo)
+
+    def test_il_solo_recupero_ir_non_accoda_una_foto(self):
+        dati = {"id": "000001", "data": "2026-12-03T22:00:00", "scatola": "BOX01", "durata": 1,
+                "destinazione": "locale", "dopo_recupero": True}
+        lavoro = salva_lavoro(self.pendente, dati, self.fotogrammi)
+        avvisa = Mock()
+        with patch.object(elabora, "analizza_foto_60", return_value=[]):
+            elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, avvisa)
+        avvisa.assert_not_called()
 
     def test_riprende_dopo_la_scrittura_csv_senza_ripetere_ocr_o_riga_locale(self):
         lavoro = self.accoda(id_foglio="foglio-1")
@@ -251,14 +262,17 @@ class ElaboraScansioniTest(TestCase):
         self.riconoscitore.riconosci.side_effect = None
         self.riconoscitore.riconosci.return_value = {"Nome carta": "Kuriboh"}
         avvisa = Mock(side_effect=[PermissionError("Coda foto occupata"), None])
-        with patch.object(self.csv, "registra", wraps=self.csv.registra) as registra:
+        with patch.object(self.csv, "registra", wraps=self.csv.registra) as registra, \
+                patch.object(elabora, "analizza_foto_60", return_value=["foto sfocata"]) as qualita:
             with self.assertRaises(PermissionError):
                 elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, avvisa)
             self.assertTrue(lavoro.is_file())
             dati, _ = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, avvisa)
             registra.assert_called_once()
+            qualita.assert_called_once()
         self.assertEqual(self.riconoscitore.riconosci.call_count, 2)
         self.assertEqual(avvisa.call_count, 2)
+        self.assertEqual(avvisa.call_args.args[1], "Problemi nella foto\n60° · foto sfocata")
         self.assertEqual(dati["ID scansione"], "000001")
         self.assertFalse(lavoro.exists())
 

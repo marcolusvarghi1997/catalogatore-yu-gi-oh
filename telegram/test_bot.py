@@ -20,6 +20,8 @@ from PIL import Image
 
 import ciclo_scansione as ciclo
 from accesso_scanner import PrecedenzaScansione, accesso_scansione, accesso_secondario, richiesta_foto
+from acquisizione.test_qualita import foto_di_carta
+from archivio.foto import MOTIVO_FOTO_RECUPERO, salva_foto
 from archivio.stato import salva_lavoro
 from ciclo_scansione import Sessione
 from elabora_scansioni import elabora_scansione
@@ -704,15 +706,14 @@ class TestBot(TestCase):
             bot.campi_risposta("nome: Kuriboh", riga)
         self.assertTrue((self.coda / f"{foto.name}.inviata").is_file())
 
-    def test_inoltra_anche_il_jpeg_completo_dopo_recupero_ir(self):
-        from archivio.foto import MOTIVO_FOTO_RECUPERO, salva_foto
-
+    def test_elimina_il_prefisso_ir_da_un_avviso_con_un_problema_reale(self):
         archivio = self.dati / "foto"
         foto = salva_foto(jpeg_di_prova(), "SCT01", "12", archivio)
         bot.CatalogoLocale(bot.FILE_CATALOGO).registra({"ID scansione": "000012", "File foto": foto.name,
                                                        "Nome carta": "Kuriboh", "Codice set": "LOB-EN001",
                                                        "Passcode": "12345678"})
-        bot.accoda_foto(foto.name, MOTIVO_FOTO_RECUPERO)
+        motivo = "Problemi nella foto\n60° · foto sfocata"
+        bot.accoda_foto(foto.name, f"{MOTIVO_FOTO_RECUPERO}\n{motivo}")
         self.assertEqual(foto.name, "SCT01_000012.jpg")
         self.assertEqual(bot.foto_scansione("12", archivio), foto)
 
@@ -722,10 +723,62 @@ class TestBot(TestCase):
         _, _, nome, _, didascalia = invia.call_args.args
         self.assertEqual(nome, foto.name)
         self.assertIn("ID scansione · 000012", didascalia)
-        self.assertIn("Carta dopo lo sblocco IR", didascalia)
+        self.assertIn("60° · foto sfocata", didascalia)
+        self.assertNotIn("sblocco", didascalia)
+        self.assertEqual((self.coda / f"{foto.name}.inviata").read_text(encoding="utf-8"), motivo)
         self.assertNotIn("tastiera", invia.call_args.kwargs)
 
-    def test_foto_di_recupero_attende_la_riga_e_permette_di_compilare_senza_opzioni(self):
+    def test_salta_un_avviso_pendente_dovuto_solo_al_recupero_ir(self):
+        nome = "SCT01_000012.jpg"
+        bot.accoda_foto(nome, MOTIVO_FOTO_RECUPERO)
+        richiesta = self.coda / f"{nome}.da_inviare"
+        self.assertTrue(richiesta.is_file())
+        with patch.object(bot, "invia_foto") as invia:
+            bot.inoltra_foto("token-finto", 123)
+        invia.assert_not_called()
+        self.assertFalse(richiesta.exists())
+
+    def test_invia_il_jpeg_a_60_solo_se_quello_scatto_ha_un_problema(self):
+        locale = self.prepara_pulsanti()
+        foto = foto_di_carta()
+        with io.BytesIO() as file:
+            foto.save(file, "JPEG")
+            buona = file.getvalue()
+        with io.BytesIO() as file:
+            foto.crop((0, 0, 240, 260)).save(file, "JPEG")
+            tagliata = file.getvalue()
+        dati_carta = {"Nome carta": "Kuriboh", "Codice set": "PRV-EN001", "Passcode": "12345678"}
+        ricevuti = []
+
+        def invia(_token, _chat, nome, file, didascalia, **opzioni):
+            with Image.open(file) as jpg:
+                jpg.load()
+                ricevuti.append((nome, jpg.size, didascalia))
+            risposta = Mock(status_code=200)
+            risposta.json.return_value = {"ok": True}
+            return risposta
+
+        with patch("elabora_scansioni.riconosci_carta", return_value=(dati_carta, [], "", False)), \
+                patch("elabora_scansioni.registra_evento"), \
+                patch("elabora_scansioni.salva_foto", partial(salva_foto, cartella=self.dati / "foto")), \
+                patch.object(bot, "invia_foto", side_effect=invia):
+            for id_, principale in (("000001", buona), ("000002", tagliata)):
+                pendente = {"id": id_, "scatola": "SCT01", "destinazione": "locale",
+                            "data": "2026-12-05T14:00:00+01:00", "durata": 1}
+                lavoro = salva_lavoro(bot.PENDENTE, pendente, {40: tagliata, 60: principale,
+                                                               "60-flash": tagliata, 80: tagliata})
+                elabora_scansione(lavoro, Mock(), locale, None, bot.accoda_foto)
+                bot.inoltra_foto("token-finto", 123)
+
+        (nome, dimensioni, didascalia), = ricevuti
+        self.assertEqual((nome, dimensioni), ("SCT01_000002.jpg", (240, 260)))
+        self.assertIn("ID scansione · 000002", didascalia)
+        self.assertIn("60° · carta tagliata dal bordo", didascalia)
+        self.assertNotIn("sblocco IR", didascalia)
+        self.assertFalse((self.coda / "SCT01_000001.jpg.da_inviare").exists())
+        self.assertTrue((self.coda / "SCT01_000002.jpg.inviata").is_file())
+
+    def test_una_vecchia_foto_di_recupero_si_puo_ancora_compilare_da_fotocarta(self):
         token, chat_id = "99:token-finto", 123
         locale = self.prepara_pulsanti()
         for identificativo, esito in (("000001", "ND"), ("000002", "RETRO")):
@@ -734,14 +787,13 @@ class TestBot(TestCase):
                 foto = self.dati / "foto" / "SCT01" / nome
                 foto.parent.mkdir(parents=True, exist_ok=True)
                 foto.write_bytes(jpeg_di_prova())
-                bot.accoda_foto(nome, bot.MOTIVO_FOTO_RECUPERO)
+                self.coda.mkdir(exist_ok=True)
+                (self.coda / f"{nome}.inviata").write_text(MOTIVO_FOTO_RECUPERO, encoding="utf-8")
+                locale.registra({"ID scansione": identificativo, "File foto": nome})
                 with patch.object(bot, "invia_foto", return_value=Mock(status_code=200)) as invia, \
+                        patch.object(bot, "foto_scansione", return_value=foto), \
                         patch.object(bot, "catalogo_foto", side_effect=OSError):
-                    bot.inoltra_foto(token, chat_id)
-                    invia.assert_not_called()
-                    locale.registra({"ID scansione": identificativo, "File foto": nome})
-                    bot.inoltra_foto(token, chat_id)
-                self.assertIn("dopo lo sblocco IR", invia.call_args.args[-1])
+                    self.assertIsNone(bot.invia_foto_carta(token, chat_id, identificativo))
                 tastiera = invia.call_args.kwargs["tastiera"]["inline_keyboard"]
                 self.assertEqual([tasti[0]["text"] for tasti in tastiera],
                                  ["Compila a mano", "📥 Archivia con dato mancante"]

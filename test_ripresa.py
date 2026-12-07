@@ -20,7 +20,7 @@ class RipresaTest(TestCase):
         self.id = "ebc47002b3e4"
         scrivi_json(self.pendente, {"id": self.id, "fase": "carta sulla piattaforma"})
         self.enterContext(patch.multiple(operazioni, PENDENTE=self.pendente, BLOCCO_SCANNER=self.blocco,
-                                         FILE_CATALOGO=self.csv, FOTO_DOPO_RECUPERO=Path(cartella) / "foto_dopo_ir"))
+                                         FILE_CATALOGO=self.csv))
         self.enterContext(patch("archivio.foto.PROGRESSIVO_SCANSIONI", Path(cartella) / "progressivo.json"))
         self.esp32 = self.enterContext(patch.object(operazioni, "diagnostica_esp32",
                                                    return_value=("IDLE", 1 - operazioni.protocollo.IR_ATTIVO)))
@@ -75,16 +75,6 @@ class RipresaTest(TestCase):
         self.assertEqual(comandi[-1], b"STOP\n")
         self.assertEqual(seriale.read.call_count, 3)
 
-    def test_ciclo_recupero_segna_la_prossima_foto_se_ir_era_occupato(self):
-        ciclo = operazioni.protocollo.CICLO_RECUPERO_IR
-        operazioni.controlla_esp32("COM4", ciclo=ciclo)
-        self.assertFalse(operazioni.FOTO_DOPO_RECUPERO.exists())
-        self.esp32.return_value = ("IDLE", operazioni.protocollo.IR_ATTIVO)
-        operazioni.controlla_esp32("COM4", ciclo=ciclo)
-        self.assertTrue(operazioni.FOTO_DOPO_RECUPERO.is_file())
-        self.esp32.assert_called_with("COM4", operazioni.protocollo.IR_ATTIVO, ciclo=ciclo, segnala=print,
-                                     telemetria=None, verifica_priorita=ANY)
-
     def test_archivia_quando_trova_la_stessa_carta_e_ir_libero(self):
         prima = self.pendente.read_bytes()
         archivio = operazioni.archivia_pendente(self.id, "COM4")
@@ -128,7 +118,6 @@ class RipresaTest(TestCase):
         operazioni.controlla_esp32("COM4", recupera=True)
         self.esp32.assert_called_once_with("COM4", 1, ciclo="RECOVER", segnala=print, telemetria=None,
                                            verifica_priorita=ANY)
-        self.assertTrue(operazioni.FOTO_DOPO_RECUPERO.is_file())
         self.esp32.return_value = ("IDLE", 1)
         with self.assertRaisesRegex(OSError, "Piattaforma occupata"):
             operazioni.archivia_pendente(self.id, "COM4")

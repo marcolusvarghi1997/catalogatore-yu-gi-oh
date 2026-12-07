@@ -25,14 +25,12 @@ class ArrestoScansioneTest(unittest.TestCase):
         avviso = Mock()
         collegamento = ciclo.CollegamentoWindows(Mock(), Mock(), avviso)
         eventi = ["RECOVERING 1", "RECOVERING 2", "IR_CLEAR", "CAPTURE"]
-        with patch.object(ciclo, "FOTO_DOPO_RECUPERO") as foto, \
-                patch.object(ciclo.protocollo.Collegamento, "verifica_collegamento", side_effect=eventi):
+        with patch.object(ciclo.protocollo.Collegamento, "verifica_collegamento", side_effect=eventi):
             for evento in eventi[:-1]:
                 self.assertEqual(collegamento.verifica_collegamento(), evento)
             self.assertEqual(avviso.call_args_list, [call(False), call(True)])
             self.assertEqual(collegamento.verifica_collegamento(), "CAPTURE")
         self.assertEqual(avviso.call_args_list, [call(False), call(True)])
-        foto.touch.assert_called_once()
 
     def test_conferma_ir_richiede_una_sequenza_libera_stabile(self):
         collegamento = Mock()
@@ -243,10 +241,8 @@ class TentativiFotoTest(unittest.TestCase):
     def setUp(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         self.pendente = dati / "pendente.json"
-        self.foto_dopo_ir = dati / "foto_dopo_ir"
         self.cartella_foto = dati / "foto"
         self.enterContext(patch.object(ciclo, "PENDENTE", self.pendente))
-        self.enterContext(patch.object(ciclo, "FOTO_DOPO_RECUPERO", self.foto_dopo_ir))
         self.enterContext(patch.object(ciclo, "salva_progressivo"))
         self.enterContext(patch.object(ciclo, "pubblica_stato"))
         self.enterContext(patch.object(ciclo.Sessione, "lcd"))
@@ -423,11 +419,10 @@ class TentativiFotoTest(unittest.TestCase):
                 self.conferma_ir.assert_called_once_with(self.collegamento, 0)
                 lavoro, = lavori_pronti(self.pendente)
                 with ZipFile(lavoro) as archivio:
-                    self.assertEqual(json.loads(archivio.read("scansione.json"))["dopo_recupero"], not vuota)
+                    self.assertNotIn("dopo_recupero", json.loads(archivio.read("scansione.json")))
                     attesa = self.scatti[60] if vuota else recuperate[1]
                     self.assertEqual(archivio.read("60.jpg"), attesa.info["jpeg_originale"])
                 lavoro.unlink()
-                self.assertFalse(self.foto_dopo_ir.exists())
         self.assertEqual(self.sessione.progressivo, 2)
 
     def test_recupero_ir_esaurito_conserva_lo_stato_pendente(self):
@@ -441,7 +436,6 @@ class TentativiFotoTest(unittest.TestCase):
         self.collegamento.invia.assert_called_with("EJECT")
         self.collegamento.concluso_recupero.assert_not_called()
         self.assertEqual(json.loads(self.pendente.read_bytes())["id"], "000001")
-        self.assertTrue(self.foto_dopo_ir.exists())
 
     def test_errore_inclinazione_o_fotocamera_conserva_la_carta_sulla_piattaforma(self):
         guasto_inclinazione = ciclo.protocollo.ErroreESP32("SERVO_PWM")

@@ -31,8 +31,9 @@ from acquisizione.ocr import CODICE_GREZZO, MINIMO_TITOLO_FOTO, Riconoscitore, c
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from archivio.file_locali import DATI, apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import (
-    CARTELLA_CODA_FOTO, ID_SCANSIONE, MOTIVO_FOTO_RECUPERO, NOME_FOTO, accoda_foto, bozza_foto, bozze_foto,
-    foto_scansione, normalizza_id_scansione, salva_foto, valida_scatola,
+    CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, TITOLO_PROBLEMI_FOTO,
+    accoda_foto, bozza_foto, bozze_foto, foto_scansione, motivo_foto_senza_recupero, normalizza_id_scansione,
+    salva_foto, valida_scatola,
 )
 from archivio.stato import (
     BLOCCO_SCANNER, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, COUNT_SHEETS, FILE_ERRORI, FILE_STATO, PENDENTE,
@@ -541,6 +542,16 @@ def inoltra_foto(token, chat_id):
         if any(richiesta.with_suffix(suffisso).exists() for suffisso in (".inviata", ".invio_fallito")):
             richiesta.unlink(missing_ok=True)
             continue
+        try:
+            motivo_originale = richiesta.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        motivo = motivo_foto_senza_recupero(motivo_originale)
+        if not motivo and motivo_originale:
+            richiesta.unlink(missing_ok=True)
+            continue
+        if motivo != motivo_originale:
+            scrivi_atomico(richiesta, lambda file: file.write(motivo.encode("utf-8")))
         scatola, _, identificativo = trovato.groups()
         bozza = bozza_foto(nome)
         foto = bozza.with_suffix(".jpeg") if bozza.is_file() else DATI / "foto" / scatola / nome
@@ -548,10 +559,13 @@ def inoltra_foto(token, chat_id):
         if not riga:
             continue
         retro = carta_capovolta(riga)
-        titolo = "Carta capovolta" if retro else "Carta da verificare" if campi_mancanti(riga) else "Foto carta"
-        if foto_recuperata(nome):
-            titolo = "Carta capovolta dopo lo sblocco IR" if retro else "Carta dopo lo sblocco IR"
-        didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)
+        mancanti = campi_mancanti(riga)
+        if motivo.startswith(TITOLO_PROBLEMI_FOTO + "\n"):
+            didascalia = messaggio(TITOLO_PROBLEMI_FOTO, f"ID scansione · {identificativo}",
+                                  motivo.partition("\n")[2], limite=1024)
+        else:
+            titolo = "Carta capovolta" if retro else "Carta da verificare" if mancanti else "Foto carta"
+            didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)
         try:
             with foto.open("rb") as file:
                 risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni)
@@ -1219,7 +1233,7 @@ def risposta_comando(comando):
         if not dati and not in_coda:
             return messaggio("Scansione pendente", "Nessuna scansione pendente.")
         campi = {"id": "ID scansione", "scatola": "Scatola", "fase": "Fase", "destinazione": "Destinazione",
-                 "foto": "Foto", "foto_recupero": "Foto di recupero", "motivo_verifica": "Verifica OCR"}
+                 "foto": "Foto", "motivo_verifica": "Verifica OCR"}
         dettagli = [f"{nome} · {dati[campo]}" for campo, nome in campi.items() if dati.get(campo)]
         if (successiva := dati.get("successiva")) and successiva.get("fase") != "nessuna carta":
             dettagli.append(f"Carta successiva · {successiva['fase']}. Controlla la piattaforma prima di ripartire.")

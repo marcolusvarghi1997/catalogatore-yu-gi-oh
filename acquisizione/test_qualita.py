@@ -1,0 +1,65 @@
+from unittest import TestCase
+
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+
+from .qualita import analizza_foto_60
+
+
+def foto_di_carta():
+    foto = Image.new("RGB", (240, 320), (36, 30, 25))
+    disegno = ImageDraw.Draw(foto)
+    disegno.rectangle((32, 24, 204, 290), fill=(204, 171, 120), outline=(238, 224, 187), width=3)
+    disegno.rectangle((43, 62, 192, 193), fill=(58, 114, 139), outline=(114, 79, 45), width=3)
+    disegno.ellipse((64, 80, 175, 169), fill=(226, 138, 72))
+    disegno.text((44, 38), "KURIBOH", fill=(46, 28, 17))
+    for y in range(207, 265, 5):
+        disegno.line((45, y, 186, y), fill=(81, 41, 28), width=1)
+    return foto
+
+
+class QualitaFotoTest(TestCase):
+    def controlla(self, foto, letture=(), rotazione=0, nomi=None):
+        return analizza_foto_60(foto, letture, None, rotazione, nomi or {}, ["Kuriboh"])
+
+    def test_scarta_falsi_indizi_dagli_altri_angoli(self):
+        letture = [{"angolo": a, "retro": True} for a in (40, "60-flash", 80)]
+        self.assertEqual(self.controlla(foto_di_carta(), letture), [])
+
+    def test_segnala_ritaglio_inclinazione_e_carta_laterale(self):
+        foto = foto_di_carta()
+        tagliata = Image.new("RGB", foto.size, (35, 29, 24))
+        tagliata.paste(foto, (0, 49))
+        self.assertIn("carta tagliata dal bordo", self.controlla(tagliata))
+        ritaglio = analizza_foto_60(foto, [], (0, 0, 1, .80), 0, {}, ["Kuriboh"])
+        self.assertIn("carta tagliata dal bordo", ritaglio)
+        inclinata = foto.rotate(17, fillcolor=(35, 29, 24))
+        self.assertIn("carta molto inclinata nel fotogramma", self.controlla(inclinata))
+        ImageDraw.Draw(foto).rectangle((220, 32, 239, 286), fill=(177, 115, 177))
+        self.assertIn("seconda carta visibile", self.controlla(foto))
+
+    def test_segnala_sovraesposizione_sfocatura_e_assenza_della_carta(self):
+        foto = foto_di_carta()
+        buia = ImageEnhance.Brightness(foto).enhance(.2)
+        self.assertIn("carta non visibile o inquadratura molto scura", self.controlla(buia))
+        self.assertIn("foto sfocata", self.controlla(foto.filter(ImageFilter.GaussianBlur(6))))
+        ImageDraw.Draw(foto).rectangle((59, 32, 172, 142), fill="white")
+        problemi = self.controlla(foto)
+        self.assertIn("forte riflesso o sovraesposizione", problemi)
+        self.assertIn("titolo poco leggibile", problemi)
+
+    def test_segnala_solo_evidenza_ocr_della_foto_a_60(self):
+        foto = foto_di_carta()
+        lettura = {"angolo": 60, "rotazione": 180, "orientamento_ocr": True,
+                   "titoli": [("Kuriboh", .99), ("Mago Nero", .97)]}
+        problemi = self.controlla(foto, [lettura], nomi={"KURIBOH": {123}, "MAGONERO": {456}})
+        self.assertIn("carta a testa in giù", problemi)
+        self.assertIn("più carte leggibili nello stesso scatto", problemi)
+        self.assertNotIn("carta a testa in giù", self.controlla(foto, [lettura], rotazione=180))
+        self.assertIn("si vede il retro della carta", self.controlla(foto, [{"angolo": 60, "retro": True}]))
+
+    def test_il_passcode_e_il_copyright_in_alto_rivelano_una_carta_capovolta(self):
+        lettura = {"angolo": 60, "rotazione": 0, "righe": [("24096499 1ª Edizione", .98), ("KAZUKI TAKAHASHI", .96)],
+                   "coordinate": [("24096499 1ª Edizione", .4, .12), ("KAZUKI TAKAHASHI", .4, .14)]}
+        foto = foto_di_carta()
+        self.assertIn("carta a testa in giù", self.controlla(foto, [lettura]))
+        self.assertNotIn("carta a testa in giù", self.controlla(foto, [lettura], rotazione=180))

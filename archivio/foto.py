@@ -15,6 +15,12 @@ PROGRESSIVO_SCANSIONI = DATI / "progressivo_scansioni.json"
 NOME_FOTO = re.compile(rf"({CODICE_SCATOLA})_(?:[0-9]{{8}}-[0-9]{{6}}_([A-Z0-9-]{{1,16}})_)?({ID_SCANSIONE})\.jpg")
 CARTELLA_CODA_FOTO = DATI / "telegram_foto"
 MOTIVO_FOTO_RECUPERO = "Prima carta dopo lo sblocco del sensore IR."
+TITOLO_PROBLEMI_FOTO = "Problemi nella foto"
+
+
+def motivo_foto_senza_recupero(motivo):
+    prima, _, resto = motivo.partition("\n")
+    return resto if prima == MOTIVO_FOTO_RECUPERO else motivo
 
 
 def normalizza_id_scansione(valore):

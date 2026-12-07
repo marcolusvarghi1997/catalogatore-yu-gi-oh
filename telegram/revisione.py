@@ -13,10 +13,8 @@ from catalogo.schema import (
 def foto_recuperata(nome):
     if not NOME_FOTO.fullmatch(nome):
         return False
-    for suffisso in (".da_inviare", ".inviata"):
-        with suppress(FileNotFoundError):
-            return bozza_foto(nome).with_suffix(suffisso).read_text(
-                encoding="utf-8").startswith(MOTIVO_FOTO_RECUPERO)
+    with suppress(FileNotFoundError):
+        return bozza_foto(nome).with_suffix(".inviata").read_text(encoding="utf-8").startswith(MOTIVO_FOTO_RECUPERO)
     return False
 
 

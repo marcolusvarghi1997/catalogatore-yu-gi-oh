@@ -14,7 +14,7 @@ from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scriv
 from archivio.foto import CARTELLA_CODA_FOTO, ID_SCANSIONE, NOME_FOTO, PROGRESSIVO_SCANSIONI, valida_scatola
 from archivio.stato import (
     BLOCCO_OCR, CARTELLA_OCR, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, COUNT_SHEETS, FILE_STATO,
-    FOTO_DOPO_RECUPERO, PENDENTE, REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr,
+    PENDENTE, REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr,
     scrivi_json,
 )
 
@@ -140,7 +140,7 @@ def _reset_catalogo(locale, scatola):
             riprova_permesso(locale.percorso.unlink, missing_ok=True)
             locale.percorso.with_suffix(".sincronizzato").unlink(missing_ok=True)
             locale.azzeramenti_scatole.unlink(missing_ok=True)
-            for file in (PROGRESSIVO_SCANSIONI, FILE_STATO, RICHIESTA_ARRESTO, PENDENTE, FOTO_DOPO_RECUPERO):
+            for file in (PROGRESSIVO_SCANSIONI, FILE_STATO, RICHIESTA_ARRESTO, PENDENTE):
                 (dati / file.name).unlink(missing_ok=True)
             scrivi_atomico(dati / COUNT_FILE.name, lambda file: file.write(b"0\n"))
         else:

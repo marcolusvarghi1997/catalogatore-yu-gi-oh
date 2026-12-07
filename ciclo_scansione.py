@@ -14,7 +14,7 @@ from acquisizione.retro import piattaforma_vuota
 from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import LIMITE_SCANSIONI, salva_progressivo, valida_scatola
 from archivio.stato import (
-    BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO, RICHIESTA_PAUSA,
+    BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, PENDENTE, RICHIESTA_ARRESTO, RICHIESTA_PAUSA,
     aggiorna_tempi_scansione, lavori_pronti, pubblica_stato, registra_errore,
     registra_evento, salva_lavoro, scrivi_json,
 )
@@ -188,7 +188,6 @@ class CollegamentoWindows(protocollo.Collegamento):
 
     def avvia_recupero(self):
         if not self.recupero:
-            FOTO_DOPO_RECUPERO.touch()
             self.recupero = True
             self.sessione.aggiorna(fase="recupero automatico IR")
             if self.avviso_recupero:
@@ -225,7 +224,6 @@ def scarica_carta(collegamento, ir_active):
     except protocollo.ErroreESP32 as errore:
         if str(errore) != "IR_BLOCKED":
             raise
-        FOTO_DOPO_RECUPERO.touch()
         if not collegamento.recupero:
             raise protocollo.ErroreESP32("IR ancora occupato dopo lo scarico. Carica il nuovo catalogatore.ino "
                                         "per il recupero automatico senza riaprire la piattaforma. "
@@ -233,7 +231,6 @@ def scarica_carta(collegamento, ir_active):
         raise RecuperoIREsaurito("IR ancora occupato dopo il recupero automatico. "
                                  "Usa /ciclorecupero per un nuovo ciclo.") from errore
     if esito == "CAPTURE":
-        FOTO_DOPO_RECUPERO.touch()
         return False
     protocollo.conferma_ir_libero(collegamento, ir_active)
     collegamento.concluso_recupero()
@@ -263,7 +260,6 @@ def carica_carta(collegamento, sessione, pendente):
             pendente["fase"] = "nessuna carta"
             return False
         if str(errore) == "IR_BLOCKED":
-            FOTO_DOPO_RECUPERO.touch()
             tipo = RecuperoIREsaurito if collegamento.recupero else protocollo.ErroreESP32
             raise tipo("IR ancora occupato dopo il recupero automatico. "
                        "Usa /ciclorecupero per un nuovo ciclo.") from errore
@@ -326,7 +322,7 @@ def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, are
         if fotogrammi:
             dopo_foto = monotonic() + protocollo.PAUSA_FOTO
             pendente.update(fase="scarico della carta", angolo_foto=protocollo.ANGOLI_SCATTO[1], area_60=area_60,
-                            dopo_recupero=FOTO_DOPO_RECUPERO.exists(), durata=round(monotonic() - inizio, 2))
+                            durata=round(monotonic() - inizio, 2))
             lavoro = salva_lavoro(PENDENTE, pendente, fotogrammi)
             if "lavoro_ocr" not in pendente:
                 sessione.riserva_id()
@@ -342,7 +338,6 @@ def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, are
         segnala("IR liberato. Riparto dalle foto prima di alimentare un’altra carta.")
     riprova_permesso(PENDENTE.unlink)
     if "lavoro_ocr" in pendente:
-        FOTO_DOPO_RECUPERO.unlink(missing_ok=True)
         return True
     segnala("Piattaforma vuota a 60°. Riprendo la ricerca della carta.")
     return None
@@ -363,8 +358,7 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
         if conserva:
             fotogrammi = acquisisci_fotogrammi(collegamento, sessione, segnala, None)
             foto = leggi_jpeg(fotogrammi[60])
-            dati.update(angolo_foto=60, area_60=area_precedente, durata=round(monotonic() - inizio, 2),
-                        dopo_recupero=FOTO_DOPO_RECUPERO.exists())
+            dati.update(angolo_foto=60, area_60=area_precedente, durata=round(monotonic() - inizio, 2))
             lavoro = salva_lavoro(PENDENTE, dati, fotogrammi)
             if "lavoro_ocr" not in dati:
                 sessione.riserva_id()
@@ -379,7 +373,6 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
         if scarica_carta(collegamento, ir_active):
             break
     if conserva:
-        FOTO_DOPO_RECUPERO.unlink(missing_ok=True)
         sessione.misura_carta(inizio)
     try:
         dati["fase"] = "scarico confermato, ritaglio in attesa"

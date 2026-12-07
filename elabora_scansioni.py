@@ -14,8 +14,9 @@ from acquisizione.area import area_pixel
 from acquisizione.elaborazione import riconosci_carta, rotazione_condivisa
 from acquisizione.fotocamera_android import FOTO_60_FLASH
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
+from acquisizione.qualita import analizza_foto_60
 from archivio.file_locali import riprova_permesso, scrivi_atomico
-from archivio.foto import MOTIVO_FOTO_RECUPERO, bozza_foto, salva_foto
+from archivio.foto import TITOLO_PROBLEMI_FOTO, bozza_foto, motivo_foto_senza_recupero, salva_foto
 from archivio.stato import registra_evento, scrivi_json
 from catalogo.schema import da_verificare
 
@@ -33,6 +34,11 @@ def foto_archivio(jpeg, area, rotazione_ocr):
             return file.getvalue()
 
 
+def leggi_fotogramma(archivio, nome):
+    with Image.open(BytesIO(archivio.read(nome))) as immagine:
+        return ImageOps.exif_transpose(immagine).convert("RGB")
+
+
 def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verificare, *, id_foglio=None):
     inizio = monotonic()
     registro = percorso.with_suffix(".json")
@@ -45,13 +51,14 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
         except FileNotFoundError:
             esito = None
         ripresa = esito is not None
+        controlla_foto = esito is None or "problemi_foto" not in esito
         if esito is None:
             fotogrammi = {}
             for nome in archivio.namelist():
                 if nome.endswith(".jpg"):
-                    with Image.open(BytesIO(archivio.read(nome))) as immagine:
-                        angolo = FOTO_60_FLASH if nome == f"{FOTO_60_FLASH}.jpg" else int(nome[:-4])
-                        fotogrammi[angolo] = ImageOps.exif_transpose(immagine).convert("RGB")
+                    angolo = FOTO_60_FLASH if nome == f"{FOTO_60_FLASH}.jpg" else int(nome[:-4])
+                    fotogrammi[angolo] = leggi_fotogramma(archivio, nome)
+            foto_60 = fotogrammi[60]
             dati, letture, motivo, retro = riconosci_carta(riconoscitore, fotogrammi, area_60)
             rotazione = rotazione_condivisa(letture, fotogrammi)
             da_compilare = not retro and da_verificare(dati)
@@ -59,11 +66,21 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
             dati.update({"ID scansione": pendente["id"], "Scatola": pendente["scatola"],
                          "Data e ora": datetime.fromisoformat(pendente["data"]).isoformat(timespec="seconds"),
                          "Durata (s)": round(pendente["durata"] + monotonic() - inizio, 2)})
-            recupero = pendente.get("dopo_recupero", False)
-            if recupero:
-                motivo = "\n".join(filter(None, (MOTIVO_FOTO_RECUPERO, motivo)))
-            esito = {"riga": dati, "codice": codice, "motivo": motivo, "rotazione": rotazione,
-                     "avvisa": recupero or retro or da_compilare}
+            esito = {"riga": dati, "codice": codice, "motivo": motivo, "rotazione": rotazione}
+        elif controlla_foto:
+            foto_60 = leggi_fotogramma(archivio, "60.jpg")
+            dettaglio = esito["riga"].get("Dettaglio OCR (JSON)")
+            letture = []
+            if dettaglio:
+                with suppress(ValueError):
+                    letture = json.loads(dettaglio)
+        dati = esito["riga"]
+        if controlla_foto:
+            titoli = [dati.get(campo) for campo in ("Nome carta", "Nome catalogo IT", "Nome catalogo EN")]
+            rotazione = esito.get("rotazione")
+            if rotazione is None:
+                rotazione = rotazione_riferimenti(foto_60)
+            esito["problemi_foto"] = analizza_foto_60(foto_60, letture, area_60, rotazione, riconoscitore.nomi, titoli)
             scrivi_json(registro, esito)
         precedente = None
         if ripresa:
@@ -72,7 +89,6 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
             precedente = esito["riga"].get("File foto") or (
                 f"{pendente['scatola']}_{istante:%Y%m%d-%H%M%S}_{codice}_{pendente['id']}.jpg"
             )
-        dati = esito["riga"]
         bozza = None
         if pendente.get("revisione_telegram") and da_verificare(dati):
             dati["File foto"] = f"{pendente['scatola']}_{pendente['id']}.jpg"
@@ -95,8 +111,12 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
         with suppress(OSError):
             registra_evento("OCR", f"{dati['Scatola']} · {dati['ID scansione']} · {esito['codice']} · "
                             f"{dati.get('Nome carta', '')} · {esito['motivo']}".rstrip(" ·"))
-    if esito["avvisa"] and foto_da_verificare is not None and (bozza is None or bozza.exists()):
-        foto_da_verificare(dati["File foto"], esito["motivo"])
+    motivo = motivo_foto_senza_recupero(esito["motivo"])
+    if esito["problemi_foto"]:
+        motivo = f"{TITOLO_PROBLEMI_FOTO}\n60° · {', '.join(esito['problemi_foto'])}"
+    if ((esito["problemi_foto"] or da_verificare(dati))
+            and foto_da_verificare is not None and (bozza is None or bozza.exists())):
+        foto_da_verificare(dati["File foto"], motivo)
     riprova_permesso(percorso.unlink)
     registro.unlink(missing_ok=True)
     return dati, 60

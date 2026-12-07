@@ -46,9 +46,11 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
                                   if angolo in (60, FOTO_60_FLASH) and area_60 is not None else foto, rotazioni[angolo])
                 for angolo, foto in fotogrammi.items()}
 
-    if any(is_retro_tcg(foto) for foto in foto_ocr.values()):
+    retro_60 = 60 in foto_ocr and is_retro_tcg(foto_ocr[60])
+    if retro_60 or any(is_retro_tcg(foto) for angolo, foto in foto_ocr.items() if angolo != 60):
         riferimenti = [{"angolo": angolo, "rotazione": rotazione, "rotazione_riferimenti": rotazione,
-                        "orientamento_ocr": False} for angolo, rotazione in rotazioni.items() if rotazione is not None]
+                        "orientamento_ocr": False, "retro": angolo == 60 and retro_60}
+                       for angolo, rotazione in rotazioni.items() if rotazione is not None or (angolo == 60 and retro_60)]
         return {"Esito riconoscimento": "Carta capovolta",
                 "Fonte riconoscimento": "Riconoscimento visivo del retro"}, riferimenti, "", True
 

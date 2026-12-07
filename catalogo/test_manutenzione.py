@@ -193,7 +193,7 @@ class ManutenzioneTest(unittest.TestCase):
         cursore = dati / "telegram_cursore.json"
         stato = [dati / file.name for file in (
             manutenzione.PROGRESSIVO_SCANSIONI, manutenzione.FILE_STATO, manutenzione.PENDENTE,
-            manutenzione.RICHIESTA_ARRESTO, manutenzione.FOTO_DOPO_RECUPERO,
+            manutenzione.RICHIESTA_ARRESTO,
         )]
         foto.parent.mkdir(parents=True)
         coda.mkdir()

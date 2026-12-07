@@ -5,11 +5,13 @@ import json
 
 from serial.tools.list_ports import comports
 
-from accesso_scanner import PrecedenzaScansione, accesso_secondario
+from accesso_scanner import accesso_secondario
 from acquisizione.fotocamera_android import fotografa
 from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scrivi_atomico
-from archivio.foto import accoda_foto, leggi_progressivo, normalizza_id_scansione, salva_progressivo
-from archivio.stato import BLOCCO_SCANNER, FOTO_DOPO_RECUPERO, PENDENTE, scrivi_json
+from archivio.foto import (
+    accoda_foto, leggi_progressivo, motivo_foto_senza_recupero, normalizza_id_scansione, salva_progressivo,
+)
+from archivio.stato import BLOCCO_SCANNER, PENDENTE, scrivi_json
 from catalogo.google_sheets import CatalogoGoogle
 from catalogo.locale import FILE_CATALOGO, CatalogoLocale
 from catalogo.schema import COLONNE_VALORE, riga_da_dati, verifica_uguaglianza
@@ -63,15 +65,8 @@ def controlla_esp32(porta, polarita=None, *, recupera=False, ciclo=None, segnala
         attiva = polarita_pendente(pendente, predefinita)
         if recupera and polarita is not None and pendente and "ir_active" not in pendente:
             scrivi_json(PENDENTE, dict(pendente, ir_active=attiva))
-        try:
-            _, ir = diagnostica_esp32(porta, attiva, ciclo="RECOVER" if recupera else ciclo,
-                                      segnala=segnala, telemetria=telemetria, verifica_priorita=verifica_priorita)
-        except PrecedenzaScansione:
-            if recupera or ciclo == protocollo.CICLO_RECUPERO_IR:
-                FOTO_DOPO_RECUPERO.touch()
-            raise
-        if recupera or (ciclo == protocollo.CICLO_RECUPERO_IR and ir == attiva):
-            FOTO_DOPO_RECUPERO.touch()
+        diagnostica_esp32(porta, attiva, ciclo="RECOVER" if recupera else ciclo, segnala=segnala,
+                          telemetria=telemetria, verifica_priorita=verifica_priorita)
 
 
 def verifica_foglio(*, segnala=print):
@@ -80,9 +75,10 @@ def verifica_foglio(*, segnala=print):
 
 
 def accoda_foto_pendente(pendente, invia):
-    if ("ocr" in pendente or pendente.get("motivo_foto")
+    motivo_foto = motivo_foto_senza_recupero(pendente.get("motivo_foto") or "")
+    if ("ocr" in pendente or motivo_foto
             or pendente["riga"].get("Esito riconoscimento") == "Carta capovolta"):
-        invia(pendente["foto"], pendente.get("motivo_foto") or pendente.get("motivo_verifica", ""))
+        invia(pendente["foto"], motivo_foto or pendente.get("motivo_verifica", ""))
 
 
 def sincronizza_catalogo(*, foto_da_verificare=None, segnala=print):

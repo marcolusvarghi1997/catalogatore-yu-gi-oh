@@ -58,7 +58,7 @@ class ElaborazioneTest(TestCase):
         scatti = {40: foto, 60: ruota_foto(foto, 180), 80: ruota_foto(foto, 90)}
         _, letture, _, _ = elaborazione.riconosci_carta(self.riconoscitore, scatti, self.area)
         attese = [ruota_foto(foto, 90), ruota_foto(foto.crop((200, 150, 600, 450)), 90), ruota_foto(foto, 90)]
-        self.assertEqual([c.args[0] for c in self.retro.call_args_list], attese)
+        self.assertEqual([c.args[0] for c in self.retro.call_args_list], [attese[1], attese[0], attese[2]])
         chiamate = self.riconoscitore.leggi_fotogramma.call_args_list
         self.assertEqual([c.args[0] for c in chiamate], attese)
         self.assertTrue(all(c.kwargs == {"orientata": True} for c in chiamate))
