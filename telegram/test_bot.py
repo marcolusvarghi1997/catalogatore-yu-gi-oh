@@ -783,6 +783,8 @@ class TestBot(TestCase):
             foto.crop((0, 0, 240, 260)).save(file, "JPEG")
             tagliata = file.getvalue()
         dati_carta = {"Nome carta": "Kuriboh", "Codice set": "PRV-EN001", "Passcode": "12345678"}
+        lettura = {"angolo": 60, "righe": [("12345678", .99), ("23456789", .99)],
+                   "coordinate": [("12345678", .2, .84), ("23456789", .2, .92)]}
         ricevuti = []
 
         def invia(_token, _chat, nome, file, didascalia, **opzioni):
@@ -793,11 +795,13 @@ class TestBot(TestCase):
             risposta.json.return_value = {"ok": True}
             return risposta
 
-        with patch("elabora_scansioni.riconosci_carta", return_value=(dati_carta, [], "", False)), \
+        with patch("elabora_scansioni.riconosci_carta", side_effect=[(dati_carta, [], "", False),
+                                                                   (dati_carta, [], "", False),
+                                                                   (dati_carta, [lettura], "", False)]), \
                 patch("elabora_scansioni.registra_evento"), \
                 patch("elabora_scansioni.salva_foto", partial(salva_foto, cartella=self.dati / "foto")), \
                 patch.object(bot, "invia_foto", side_effect=invia):
-            for id_, principale in (("000001", buona), ("000002", tagliata)):
+            for id_, principale in (("000001", buona), ("000002", tagliata), ("000003", buona)):
                 pendente = {"id": id_, "scatola": "SCT01", "destinazione": "locale",
                             "data": "2026-12-05T14:00:00+01:00", "durata": 1}
                 lavoro = salva_lavoro(bot.PENDENTE, pendente, {40: tagliata, 60: principale,
@@ -805,13 +809,16 @@ class TestBot(TestCase):
                 elabora_scansione(lavoro, Mock(), locale, None, bot.accoda_foto)
                 bot.inoltra_foto("token-finto", 123)
 
-        (nome, dimensioni, didascalia), = ricevuti
+        (nome, dimensioni, didascalia), (doppia, dimensioni_doppia, didascalia_doppia) = ricevuti
         self.assertEqual((nome, dimensioni), ("SCT01_000002.jpg", (240, 260)))
         self.assertIn("ID scansione · 000002", didascalia)
         self.assertIn("60° · carta tagliata dal bordo", didascalia)
         self.assertNotIn("sblocco IR", didascalia)
+        self.assertEqual((doppia, dimensioni_doppia), ("SCT01_000003.jpg", (240, 320)))
+        self.assertIn("60° · più carte leggibili nello stesso scatto", didascalia_doppia)
         self.assertFalse((self.coda / "SCT01_000001.jpg.da_inviare").exists())
         self.assertTrue((self.coda / "SCT01_000002.jpg.inviata").is_file())
+        self.assertTrue((self.coda / "SCT01_000003.jpg.inviata").is_file())
 
     def test_una_vecchia_foto_di_recupero_si_puo_ancora_compilare_da_fotocarta(self):
         token, chat_id = "99:token-finto", 123

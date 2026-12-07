@@ -86,6 +86,15 @@ def inquadratura(rgb, grigio, hsv, proporzione):
     lato_occupato = []
     for banda, luce in ((colore[centro], grigio[centro]), (colore[centro][:, ::-1], grigio[centro][:, ::-1])):
         lato_occupato.append(banda[:, :8].mean() > .65 and (luce[:, 12:55] < 82).mean(axis=0).max() > .62)
+    # La carta oltre la guida può occupare solo una fascia stretta del margine.
+    righe_carta = slice(y + h // 10, y + h - h // 10)
+    bordo_visibile = (grigio > 65) & ((saturazione > 36) | (grigio > 120)) & ~piattaforma
+    for i, margine, luce, fascia in (
+            (0, x, grigio[righe_carta], bordo_visibile[righe_carta, :12]),
+            (1, larghezza - x - w, grigio[righe_carta, ::-1], bordo_visibile[righe_carta, -12:])):
+        if 14 <= margine <= 49 and fascia.mean() >= .47 and (fascia.mean(axis=1) > .40).mean() >= .53:
+            separazione = (luce[:, 12:margine + 7] < 79).mean(axis=0).max(initial=0)
+            lato_occupato[i] |= separazione >= .70
     rettangolo_carta = (x, y, w, h)
     piattaforme, sovrapposte = estremita_corte(rgb, grigio, hsv, rettangolo_carta, proporzione)
     if any(lato_occupato) or any(sovrapposte):
@@ -154,23 +163,64 @@ def testo_capovolto(lettura, rotazione):
         len(piede[True]) == 2 or righe_lunghe[True] >= max(3, 2 * righe_lunghe[False])))
 
 
+def titoli_fotogramma(lettura):
+    if "titoli" in lettura:
+        return lettura["titoli"]
+    fiducia = dict(lettura.get("righe", ()))
+    return [(testo, fiducia.get(testo, 0)) for testo, _, y in lettura.get("coordinate", ()) if y < .42]
+
+
+def piu_piedi_di_carta(lettura):
+    fiducia = dict(lettura.get("righe", ()))
+    codici, copyright = [], []
+    for testo, x, y in lettura.get("coordinate", ()):
+        if y < .60 or fiducia.get(testo, 0) < .77:
+            continue
+        if x < .48:
+            codici.extend((codice, y) for codice in passcode_ocr(testo))
+        stampato = chiave(testo)
+        if x >= .48 and ("KAZUKITAKAHASHI" in stampato or "STUDIODICE" in stampato):
+            copyright.append(y)
+
+    # Una singola carta ha una sola riga in fondo, anche se l’OCR la spezza in più riquadri.
+    return (any(a != b and abs(ya - yb) >= .02 for a, ya in codici for b, yb in codici)
+            or bool(copyright and max(copyright) - min(copyright) >= .03))
+
+
 def analizza_foto_60(foto, letture, area_60, rotazione, nomi, titoli_attesi):
-    lettura = next((r for r in reversed(letture) if r["angolo"] == 60), {})
+    principali = [r for r in letture if r["angolo"] == 60]
     attesi = {chiave(testo) for testo in titoli_attesi if testo}
-    fascia = [(testo, score) for testo, score in lettura.get("titoli", ()) if score >= .84]
-    ha_titolo = any(chiave(testo) in attesi or (score >= .94 and chiave(testo) in nomi) for testo, score in fascia)
+    fascia = [(chiave(testo), score) for lettura in principali for testo, score in titoli_fotogramma(lettura)
+              if score >= .84 and chiave(testo)]
+    nomi_letti = {testo for testo, score in fascia if score >= .93 and testo in nomi}
+    interi = {testo for testo in nomi_letti if not any(testo != altro and testo in altro for altro in nomi_letti)}
+    titolo_atteso = any(testo in attesi and (testo not in nomi_letti or testo in interi) for testo, _ in fascia)
+    ha_titolo = titolo_atteso or any(score >= .94 and testo in nomi for testo, score in fascia)
+    conferme = {lettura["angolo"] for lettura in letture if lettura["angolo"] != 60 and any(
+        score >= .95 and chiave(testo) in attesi for testo, score in titoli_fotogramma(lettura)
+    )}
     if area_60 is not None:
         foto = foto.crop(area_pixel(area_60, foto.size))
     problemi = []
-    if lettura.get("retro"):
+    retro = any(lettura.get("retro") for lettura in principali)
+    if retro:
         problemi.append("si vede il retro della carta")
-    titolo_in_basso = (ha_titolo and lettura.get("orientamento_ocr")
-                       and (lettura["rotazione"] - (rotazione or 0)) % 360 == 180)
-    if titolo_in_basso or testo_capovolto(lettura, rotazione):
+    capovolta = any((ha_titolo and lettura.get("orientamento_ocr") and lettura.get("rotazione") is not None
+                     and (lettura["rotazione"] - (rotazione or 0)) % 360 == 180)
+                    or testo_capovolto(lettura, rotazione) for lettura in principali)
+    if capovolta:
         problemi.append("carta a testa in giù")
-    identita = [set(nomi[chiave(testo)]) for testo, score in fascia if score >= .93 and chiave(testo) in nomi]
-    if len(identita) > 1 and not set.intersection(*identita):
+    identita = [set(nomi[testo]) for testo in interi]
+    due_titoli = len(identita) > 1 and not set.intersection(*identita)
+    if due_titoli or any(piu_piedi_di_carta(lettura) for lettura in principali):
         problemi.append("più carte leggibili nello stesso scatto")
+    elif principali and not retro and not titolo_atteso and conferme:
+        identita_attese = set().union(*(nomi.get(testo, ()) for testo in attesi)) if interi else set()
+        if identita_attese and any(identita_attese.isdisjoint(nomi[testo])
+                                   and not any(testo in atteso for atteso in attesi) for testo in interi):
+            problemi.append("titolo diverso da quello letto negli altri scatti")
+        elif len(conferme) >= 2:
+            problemi.append("titolo non confermato nella foto a 60°")
     foto = ruota_foto(foto, rotazione)
     if foto.width > foto.height:
         problemi.append("carta rimasta di lato")
@@ -183,5 +233,5 @@ def analizza_foto_60(foto, letture, area_60, rotazione, nomi, titoli_attesi):
     if rettangolo is None:
         problemi.append("carta non visibile o inquadratura molto scura")
     else:
-        problemi.extend(luce_e_nitidezza(rgb, rettangolo, ha_titolo or lettura.get("retro")))
+        problemi.extend(luce_e_nitidezza(rgb, rettangolo, ha_titolo or retro))
     return problemi

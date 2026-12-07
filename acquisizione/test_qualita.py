@@ -63,6 +63,13 @@ class QualitaFotoTest(TestCase):
         ImageDraw.Draw(foto).rectangle((214, 55, 231, 262), fill=(177, 115, 177))
         self.assertIn("seconda carta visibile", self.controlla(foto))
 
+    def test_vede_la_fascia_laterale_anche_con_una_parte_scura(self):
+        foto = foto_di_carta()
+        disegno = ImageDraw.Draw(foto)
+        disegno.rectangle((231, 40, 239, 265), fill=(177, 115, 177))
+        disegno.rectangle((231, 130, 239, 196), fill=(55, 37, 61))
+        self.assertIn("seconda carta visibile", self.controlla(foto))
+
     def test_invia_anche_un_inquadratura_con_il_contorno_incerto(self):
         foto = Image.new("RGB", (240, 320), (36, 30, 25))
         disegno = ImageDraw.Draw(foto)
@@ -91,6 +98,41 @@ class QualitaFotoTest(TestCase):
         self.assertIn("più carte leggibili nello stesso scatto", problemi)
         self.assertNotIn("carta a testa in giù", self.controlla(foto, [lettura], rotazione=180))
         self.assertIn("si vede il retro della carta", self.controlla(foto, [{"angolo": 60, "retro": True}]))
+
+    def test_segnala_quando_gli_altri_scatti_confermano_un_titolo_che_manca_a_60(self):
+        conferma = {"titoli": [("Kuriboh", .99)]}
+        letture = [{"angolo": 60, "titoli": []}, {"angolo": 40, **conferma}, {"angolo": 80, **conferma}]
+        motivo = "titolo non confermato nella foto a 60°"
+        foto = foto_di_carta()
+        self.assertIn(motivo, self.controlla(foto, letture))
+        self.assertNotIn(motivo, self.controlla(foto, letture[:2]))
+        self.assertNotIn(motivo, self.controlla(foto, letture[1:]))
+        self.assertNotIn(motivo, self.controlla(foto, [*letture, {"angolo": 60, **conferma}]))
+
+    def test_confronta_anche_i_titoli_ricostruiti_dalle_coordinate_salvate(self):
+        letture = [{"angolo": 60, "righe": [("Mago Nero", .99)], "coordinate": [("Mago Nero", .4, .2)]},
+                   {"angolo": 40, "titoli": [("Kuriboh", .99)]}]
+        problemi = self.controlla(foto_di_carta(), letture, nomi={"KURIBOH": {123}, "MAGONERO": {456}})
+        self.assertIn("titolo diverso da quello letto negli altri scatti", problemi)
+
+    def test_non_conta_un_frammento_del_titolo_come_seconda_carta(self):
+        lettura = {"angolo": 60, "titoli": [("Ritorno", .99), ("Ritorno Duplice Avatar", .95)]}
+        nomi = {"RITORNO": {123}, "RITORNODUPLICEAVATAR": {456}}
+        problemi = analizza_foto_60(foto_di_carta(), [lettura], None, 0, nomi, ["Ritorno Duplice Avatar"])
+        self.assertNotIn("più carte leggibili nello stesso scatto", problemi)
+
+    def test_individua_la_seconda_carta_anche_quando_si_vedono_solo_i_due_piedi(self):
+        primo, secondo = "09553721 1st Edition", "00675319 1st Edition"
+        copyright = "©1996 KAZUKI TAKAHASHI"
+        foto = foto_di_carta()
+        motivo = "più carte leggibili nello stesso scatto"
+        for righe in ([(primo, .23, .85), (secondo, .23, .92)],
+                      [(copyright, .65, .85), (copyright, .65, .92)]):
+            lettura = {"angolo": 60, "righe": [(testo, .99) for testo, _, _ in righe], "coordinate": righe}
+            self.assertIn(motivo, self.controlla(foto, [lettura]))
+            self.assertNotIn(motivo, self.controlla(foto, [lettura | {"angolo": 80}]))
+            self.assertNotIn(motivo, self.controlla(foto, [lettura | {"coordinate": [righe[0]]},
+                                                          lettura | {"coordinate": [righe[1]]}]))
 
     def test_il_passcode_e_il_copyright_in_alto_rivelano_una_carta_capovolta(self):
         lettura = {"angolo": 60, "rotazione": 0, "righe": [("24096499 1ª Edizione", .98), ("KAZUKI TAKAHASHI", .96)],
