@@ -26,7 +26,7 @@ class TestSincronizzazione(TestCase):
     def setUp(self):
         cartella = Path(self.enterContext(TemporaryDirectory()))
         self.locale = CatalogoLocale(cartella / "catalogo.csv")
-        self.google = Mock(spec=CatalogoGoogle)
+        self.google = Mock(spec=CatalogoGoogle, id_foglio="foglio-test")
         self.catalogo = CatalogoSincronizzato(self.locale, self.google)
         self.id_scansione = "012345abcdef"
         self.riga = riga_catalogo([self.id_scansione, "Mago Nero"])
@@ -55,6 +55,15 @@ class TestSincronizzazione(TestCase):
 
         self.google.scrivi_celle.side_effect = scrivi
         return online
+
+    def test_solo_il_foglio_allineato_permette_di_riusare_il_catalogo_locale(self):
+        self.locale.percorso.with_suffix(".sincronizzato").touch()
+        self.assertFalse(self.catalogo.allineato_con_foglio())
+        self.google.leggi.return_value = COLONNE, {self.id_scansione: self.riga}
+        self.catalogo.sincronizza()
+        self.assertTrue(self.catalogo.allineato_con_foglio())
+        self.google.id_foglio = "altro-foglio"
+        self.assertFalse(self.catalogo.allineato_con_foglio())
 
     def test_il_servizio_pubblica_i_conteggi_per_scatola_e_li_conserva_se_sheets_non_risponde(self):
         percorso = self.locale.percorso.with_name("conteggi_sheets.json")

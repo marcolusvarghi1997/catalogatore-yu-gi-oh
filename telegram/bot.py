@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 import requests
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from accesso_scanner import PrecedenzaScansione, accesso_secondario, richiesta_foto, scansione_prenotata
 from acquisizione.fotocamera_android import fotografa
 from acquisizione.ocr import CODICE_GREZZO, MINIMO_TITOLO_FOTO, Riconoscitore, cataloghi_predefiniti
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
@@ -34,8 +35,8 @@ from archivio.foto import (
 )
 from archivio.stato import (
     BLOCCO_SCANNER, CODA_ARCHIVIAZIONI, CODA_FINE_SCANSIONI, COUNT_FILE, COUNT_SHEETS, FILE_ERRORI, FILE_STATO, PENDENTE,
-    REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, blocco_esclusivo, lavori_ocr, leggi_json, registra_errore, registra_evento,
-    scrivi_json, tempi_scansione,
+    REGISTRO_CARTE_CHAT, RICHIESTA_ARRESTO, RICHIESTA_PAUSA, blocco_esclusivo, lavori_ocr, leggi_json,
+    registra_errore, registra_evento, scrivi_json, tempi_scansione,
 )
 
 from catalogo.correzioni import opzioni_completamento
@@ -587,11 +588,12 @@ def formatta_stato(stato, riepilogo=False, componenti=""):
         in_coda = stato.get("coda_ocr")
     if in_coda:
         righe.insert(1, f"Carte in coda OCR · {in_coda}")
-    if carte_sessione and secondi:
-        righe.append(f"Media · {secondi / carte_sessione:.1f} s/carta · {60 * carte_sessione / secondi:.1f} carte/min")
+    attivi = max(0, secondi - stato.get("secondi_pausa", 0))
+    if carte_sessione and attivi:
+        righe.append(f"Media · {attivi / carte_sessione:.1f} s/carta · {60 * carte_sessione / attivi:.1f} carte/min")
         if not riepilogo and totale:
             restanti = max(0, totale - carte)
-            righe.append(f"Tempo rimanente stimato · {timedelta(seconds=round(restanti * secondi / carte_sessione))}")
+            righe.append(f"Tempo rimanente stimato · {timedelta(seconds=round(restanti * attivi / carte_sessione))}")
     ultima = f"Ultima carta\n{stato['ultima_carta']}" if stato.get("ultima_carta") else ""
     return messaggio(titolo, contesto, "\n".join(righe), fine, ultima, componenti, errore)
 
@@ -605,7 +607,8 @@ def stato_corrente(recupero=None):
     if p_display:
         with blocco_esclusivo(BLOCCO_DISPLAY) as libero_display:
             display = f"{p_display} · {'USB rilevato' if libero_display else 'contatore attivo'}"
-    with blocco_esclusivo(BLOCCO_SCANNER) as libero:
+    with accesso_secondario(BLOCCO_SCANNER) as verifica_priorita:
+        libero = verifica_priorita is not None
         stato = leggi_json(FILE_STATO)
         attiva = stato.get("fase") not in {None, "fermo", "errore"}
         fase = ir = None
@@ -616,19 +619,25 @@ def stato_corrente(recupero=None):
             try:
                 polarita = leggi_json(PENDENTE).get("ir_active", polarita)
                 porta = porta_esp32(None)
-                fase, ir = diagnostica_esp32(porta, polarita, segnala=lambda _: None)
+                fase, ir = diagnostica_esp32(porta, polarita, segnala=lambda _: None,
+                                              verifica_priorita=verifica_priorita)
                 esp32 = f"{porta} · {fase}"
+            except PrecedenzaScansione:
+                return formatta_stato(leggi_json(FILE_STATO))
             except (OSError, ValueError, protocollo.ErroreESP32) as errore:
                 esp32 = f"non disponibile · {errore}"
             scadenza = monotonic() + 20
 
             def verifica_tempo():
+                verifica_priorita()
                 if monotonic() >= scadenza:
                     raise TimeoutError("Nessuno scatto Android valido entro 20 s.")
 
             try:
                 foto = fotografa(verifica_tempo, lambda _: None)
                 fotocamera = f"Android USB verificato · {foto.width}×{foto.height}"
+            except PrecedenzaScansione:
+                return formatta_stato(leggi_json(FILE_STATO))
             except (OSError, ValueError) as errore:
                 fotocamera = f"non disponibile · {errore}"
         elif recupero and monotonic() - recupero[0] <= 5:
@@ -1290,7 +1299,8 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
             precedente = leggi_json(FILE_STATO).get("sessione")
             avvia_scansione(scatola, totale=totale, arresto_richiesto=arresto.is_set,
                             pronto=pronto, avviso_recupero=recupero, seleziona_crop=ritaglio,
-                            conserva_calibrazione=conserva, revisione_telegram=True, totale_sessione=True)
+                            conserva_calibrazione=conserva, revisione_telegram=True, totale_sessione=True,
+                            sincronizzazione_in_background=True)
         except Exception as eccezione:
             errore = str(eccezione)
             recupero_esaurito = isinstance(eccezione, RecuperoIREsaurito)
@@ -1324,6 +1334,7 @@ class ControlloScansione:
     def __init__(self, *, prezzi=None):
         self.lavoro = None
         self.lavoro_foto = None
+        self.lavoro_stato = None
         self.lavoro_catalogo = None
         self.lavoro_prezzi = None
         self.stato_recupero = None
@@ -1337,16 +1348,30 @@ class ControlloScansione:
         self.arresti_in_attesa = []
 
     def avvia(self, scatola, totale, calibrazione, *, eseguito=None):
+        if (self.lavoro is not None and self.lavoro.is_alive()) or scansione_prenotata(BLOCCO_SCANNER):
+            return messaggio("Scansione già attiva", "Usa /status per vedere la sessione.")
         with blocco_esclusivo(BLOCCO_SCANNER) as libero:
-            if not libero or any(lavoro is not None and lavoro.is_alive()
-                                 for lavoro in (self.lavoro, self.lavoro_foto, self.lavoro_catalogo)):
-                return messaggio("Scanner occupato", "Controlla la sessione con /status.")
-        if PENDENTE.exists():
-            return messaggio("Avvio bloccato", "C’è una carta in sospeso. Usa /pendente.")
+            if libero and PENDENTE.exists():
+                return messaggio("Avvio bloccato", "C’è una carta in sospeso. Usa /pendente.")
         self.arresto.clear()
         self.lavoro = Thread(target=self.esegui, args=(scatola, totale, calibrazione),
                              kwargs={"eseguito": eseguito})
         self.lavoro.start()
+        if not libero:
+            return messaggio("Scansione richiesta", "Parte automaticamente appena lo scanner è pronto.")
+
+    def imposta_pausa(self, sospendi, *, eseguito=None):
+        stato = leggi_json(FILE_STATO)
+        sessione = stato.get("sessione")
+        if (not sessione or stato.get("fase") in {None, "fermo", "errore"}
+                or not scansione_prenotata(BLOCCO_SCANNER)):
+            return messaggio("Scanner", "Nessuna scansione attiva.")
+        scrivi_atomico(RICHIESTA_PAUSA, lambda file: file.write(sessione.encode("ascii") if sospendi else b""))
+        if eseguito is not None:
+            eseguito()
+        if sospendi:
+            return messaggio("Pausa richiesta", "La sessione va in pausa a fine carta. Usa /resumescan per continuare.")
+        return messaggio("Ripresa richiesta", "La sessione continua dallo stesso punto.")
 
     def ferma(self, *, eseguito=None):
         lavoro = self.lavoro if self.lavoro is not None and self.lavoro.is_alive() else None
@@ -1354,7 +1379,7 @@ class ControlloScansione:
         if lavoro is not None:
             self.arresto.set()
         with blocco_esclusivo(BLOCCO_SCANNER) as libero:
-            if not libero:
+            if not libero or scansione_prenotata(BLOCCO_SCANNER):
                 stato = leggi_json(FILE_STATO)
                 if stato.get("fase") not in {None, "fermo", "errore"} and (sessione := stato.get("sessione")):
                     scrivi_atomico(RICHIESTA_ARRESTO, lambda file: file.write(sessione.encode("ascii")))
@@ -1373,7 +1398,7 @@ class ControlloScansione:
         attiva = stato.get("sessione") if stato.get("fase") not in {None, "fermo", "errore"} else None
         if attiva:
             with blocco_esclusivo(BLOCCO_SCANNER) as libero:
-                if libero:
+                if libero and not scansione_prenotata(BLOCCO_SCANNER):
                     attiva = None
         pendenti = []
         for lavoro, sessione, eseguito in self.arresti_in_attesa:
@@ -1384,8 +1409,8 @@ class ControlloScansione:
         self.arresti_in_attesa = pendenti
 
     def azzera_contatore(self, scatola, *, eseguito=None):
-        with blocco_esclusivo(BLOCCO_SCANNER) as libero:
-            if not libero or (self.lavoro is not None and self.lavoro.is_alive()):
+        with accesso_secondario(BLOCCO_SCANNER) as verifica_priorita:
+            if verifica_priorita is None or (self.lavoro is not None and self.lavoro.is_alive()):
                 return messaggio("Scanner occupato", "Ferma la scansione prima di azzerare il contatore.")
             if leggi_json(PENDENTE).get("scatola") == scatola:
                 return messaggio("Scansione in sospeso", "Risolvi la scansione con /pendente prima di azzerare.")
@@ -1403,6 +1428,25 @@ class ControlloScansione:
             return messaggio("Foto in corso", "Attendi l’esito dello scatto già richiesto.")
         self.lavoro_foto = Thread(target=self.scatta_foto, args=(token, chat_id), kwargs={"eseguito": eseguito})
         self.lavoro_foto.start()
+        if scansione_prenotata(BLOCCO_SCANNER):
+            return messaggio("Foto richiesta", "Lo scanner farà lo scatto a fine carta e riprenderà dopo l’invio.")
+
+    def richiedi_stato(self, *, eseguito=None):
+        if self.lavoro_stato is not None and self.lavoro_stato.is_alive():
+            return messaggio("Verifica dello scanner in corso")
+
+        def verifica():
+            try:
+                self.avvisi.append(stato_corrente(self.stato_recupero))
+            except (OSError, ValueError) as errore:
+                registra_problema("Verifica dello scanner non riuscita", errore)
+                self.avvisi.append(messaggio("Dati temporaneamente non disponibili", "Riprova tra poco con /status."))
+            else:
+                if eseguito is not None:
+                    eseguito()
+
+        self.lavoro_stato = Thread(target=verifica)
+        self.lavoro_stato.start()
 
     def avvia_manutenzione(self, comando, argomento=None, *, automatica=False, eseguito=None):
         if comando == "aggiornavalori":
@@ -1417,11 +1461,12 @@ class ControlloScansione:
                                        kwargs={"eseguito": eseguito}, daemon=True)
             self.lavoro_prezzi.start()
             return
-        if any(lavoro is not None and lavoro.is_alive() for lavoro in (self.lavoro, self.lavoro_catalogo)):
+        if self.lavoro_catalogo is not None and self.lavoro_catalogo.is_alive():
             return messaggio("Catalogatore occupato", "Riprova al termine dell’operazione in corso.")
-        with blocco_esclusivo(BLOCCO_SCANNER) as libero:
-            if not libero:
-                return messaggio("Catalogatore occupato", "Riprova al termine dell’operazione in corso.")
+        if comando != "sincronizza":
+            with accesso_secondario(BLOCCO_SCANNER) as verifica_priorita:
+                if verifica_priorita is None or (self.lavoro is not None and self.lavoro.is_alive()):
+                    return messaggio("Catalogatore occupato", "Riprova al termine dell’operazione in corso.")
         self.lavoro_catalogo = Thread(target=self.manutenzione, args=(comando, argomento, automatica),
                                      kwargs={"eseguito": eseguito})
         self.lavoro_catalogo.start()
@@ -1494,8 +1539,8 @@ class ControlloScansione:
                 esito = "Scansione pendente archiviata."
             elif comando in {"azzerascatola", "azzeracatalogo"}:
                 scatola = valida_scatola(argomento or "") if comando == "azzerascatola" else None
-                with blocco_esclusivo(BLOCCO_SCANNER) as libero:
-                    if not libero:
+                with accesso_secondario(BLOCCO_SCANNER) as verifica_priorita:
+                    if verifica_priorita is None:
                         raise OSError("Scanner occupato. Riprova quando è libero.")
                     if PENDENTE.exists() and scatola is not None and leggi_json(PENDENTE).get("scatola") in {None, scatola}:
                         raise ValueError("C’è una carta in sospeso. Usa /pendente.")
@@ -1513,6 +1558,9 @@ class ControlloScansione:
             if not automatica:
                 print(esito)
                 self.avvisi.append(messaggio("Operazione conclusa", esito))
+        except PrecedenzaScansione as errore:
+            if not automatica:
+                self.avvisi.append(messaggio("Operazione sospesa", str(errore)))
         except Exception as errore:
             registra_problema(f"Operazione {comando} interrotta", errore)
             if not automatica:
@@ -1537,40 +1585,45 @@ class ControlloScansione:
                 eseguito()
 
     def scatta_foto(self, token, chat_id, *, eseguito=None):
-        scadenza = monotonic() + 20
+        with richiesta_foto(BLOCCO_SCANNER) as hardware:
+            try:
+                with hardware as verifica_priorita:
+                    if verifica_priorita is None:
+                        self.avvisi.append(messaggio("Scanner occupato", "Controlla /status e riprova con /foto."))
+                        return
+                    scadenza = monotonic() + 20
 
-        def verifica_tempo():
-            if monotonic() >= scadenza:
-                raise TimeoutError("Android USB non ha fornito una foto in tempo.")
+                    def verifica_tempo():
+                        verifica_priorita()
+                        if monotonic() >= scadenza:
+                            raise TimeoutError("Android USB non ha fornito una foto in tempo.")
 
-        try:
-            with blocco_esclusivo(BLOCCO_SCANNER) as libero:
-                if not libero or (self.lavoro is not None and self.lavoro.is_alive()):
-                    self.avvisi.append(messaggio("Scanner occupato", "Controlla /status e riprova con /foto quando è libero."))
-                    return
-                immagine = fotografa(verifica_tempo)
-                istante = datetime.now().astimezone().strftime("%d/%m/%Y · %H:%M:%S")
-        except (OSError, ValueError) as errore:
-            registra_problema("Scatto Android USB non riuscito", errore)
-            self.avvisi.append(messaggio("Foto non disponibile", str(errore)))
-            return
+                    immagine = fotografa(verifica_tempo)
+                    istante = datetime.now().astimezone().strftime("%d/%m/%Y · %H:%M:%S")
+            except PrecedenzaScansione as errore:
+                self.avvisi.append(messaggio("Foto interrotta", str(errore)))
+                return
+            except (OSError, ValueError) as errore:
+                registra_problema("Scatto Android USB non riuscito", errore)
+                self.avvisi.append(messaggio("Foto non disponibile", str(errore)))
+                return
 
-        try:
-            with BytesIO() as file:
-                ruota_foto(immagine, rotazione_riferimenti(immagine)).save(file, format="JPEG", quality=90)
-                file.seek(0)
-                didascalia = messaggio("Fotocamera Android USB", f"Scatto · {istante}", limite=1024)
-                risposta = invia_foto(token, chat_id, "scanner.jpg", file, didascalia)
-            risposta.raise_for_status()
-            dati = risposta.json()
-            if not isinstance(dati, dict) or not dati.get("ok"):
-                raise OSError("Telegram ha rifiutato la foto.")
-        except (OSError, ValueError) as errore:
-            registra_problema("Invio della foto dello scanner non riuscito", errore)
-            self.avvisi.append(messaggio("Foto non inviata", "Riprova tra poco con /foto."))
-        else:
-            if eseguito is not None:
-                eseguito()
+            try:
+                with BytesIO() as file:
+                    ruota_foto(immagine, rotazione_riferimenti(immagine)).save(file, format="JPEG", quality=90)
+                    file.seek(0)
+                    didascalia = messaggio("Fotocamera Android USB", f"Scatto · {istante}", limite=1024)
+                    risposta = invia_foto(token, chat_id, "scanner.jpg", file, didascalia)
+                risposta.raise_for_status()
+                dati = risposta.json()
+                if not isinstance(dati, dict) or not dati.get("ok"):
+                    raise OSError("Telegram ha rifiutato la foto.")
+            except (OSError, ValueError) as errore:
+                registra_problema("Invio della foto dello scanner non riuscito", errore)
+                self.avvisi.append(messaggio("Foto non inviata", "Riprova tra poco con /foto."))
+                return
+        if eseguito is not None:
+            eseguito()
 
     def esegui(self, scatola, totale, calibrazione, *, eseguito=None):
         contesto = get_context("spawn")
@@ -1804,7 +1857,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
     richiesta_reset = None
     manutenzioni = {"aggiornavalori", "sincronizza", "backup"} | CICLI_MANUTENZIONE.keys()
     comandi_diretti = manutenzioni | PARAMETRI_COMANDI.keys() | {
-        "foto", "catalogocsv", "azzeracatalogo", "puliscichat", "live", "stoplive", "snapshot",
+        "foto", "pausescan", "resumescan", "catalogocsv", "azzeracatalogo", "puliscichat", "live", "stoplive", "snapshot",
     }
 
     accoda_cancellazione = partial(accoda_messaggi_da_eliminare, chat_id)
@@ -1972,6 +2025,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
                     testo = scansione.avvia(scatola, totale, (token, chat_id, scelta != "no"), eseguito=eseguito)
             elif comando in PARAMETRI_COMANDI:
                 testo = gestisci_parametri(comando, argomento, risposta, messaggi, eseguito)
+            elif comando in {"pausescan", "resumescan"}:
+                testo = scansione.imposta_pausa(comando == "pausescan", eseguito=eseguito)
             elif comando == "foto":
                 testo = scansione.richiedi_foto(token, chat_id, eseguito=eseguito)
             elif comando == "catalogocsv":
@@ -1988,8 +2043,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
             elif comando in manutenzioni:
                 testo = scansione.avvia_manutenzione(comando, argomento, eseguito=eseguito)
             elif comando == "status":
-                testo = stato_corrente(scansione.stato_recupero)
-                riuscito = True
+                testo = scansione.richiedi_stato(eseguito=eseguito)
             elif comando == "terminali":
                 testo = terminali_recenti(token)
                 riuscito = True
@@ -2304,5 +2358,7 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
             scansione.lavoro.join()
         if scansione.lavoro_foto is not None:
             scansione.lavoro_foto.join()
+        if scansione.lavoro_stato is not None:
+            scansione.lavoro_stato.join()
         if scansione.lavoro_catalogo is not None:
             scansione.lavoro_catalogo.join()

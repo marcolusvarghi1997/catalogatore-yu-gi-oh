@@ -1,5 +1,6 @@
 """Scatta dalla fotocamera posteriore di Android tramite ADB USB."""
 
+from contextlib import suppress
 from io import BytesIO
 from shutil import which
 import subprocess
@@ -85,6 +86,13 @@ def fotografa(verifica_collegamento, segnala=print, *, con_flash=False):
                 flash = _scarica_jpeg(adb, percorso + ".flash", verifica_collegamento)
                 foto.info["jpeg_flash"] = flash.info["jpeg_originale"]
             return foto
+        except (RuntimeError, TimeoutError, KeyboardInterrupt):
+            # Lo scatto Android continua anche dopo la chiusura del processo ADB sul PC.
+            with suppress(OSError):
+                _adb(adb, ["shell", "am", "force-stop", PACCHETTO], 2, lambda: None)
+                _adb(adb, ["shell", "run-as", PACCHETTO, "rm", "-f", percorso, percorso + ".tmp",
+                           percorso + ".flash", percorso + ".flash.tmp"], 2, lambda: None)
+            raise
         except (OSError, ValueError) as errore:
             if con_flash:
                 try:

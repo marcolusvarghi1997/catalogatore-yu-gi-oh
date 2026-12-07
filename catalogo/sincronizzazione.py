@@ -2,12 +2,11 @@
 
 from collections import Counter
 from contextlib import suppress
-import os
 import sys
-from time import time_ns
 
 import requests
 
+from archivio.file_locali import apri_lettura_condivisa, scrivi_atomico
 from archivio.stato import COUNT_SHEETS, registra_errore, scrivi_json
 
 from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi, dati_stampa_mancanti
@@ -110,6 +109,13 @@ class CatalogoSincronizzato:
         self.locale = locale
         self.google = google
 
+    def allineato_con_foglio(self):
+        try:
+            with apri_lettura_condivisa(self.locale.percorso.with_suffix(".sincronizzato")) as file:
+                return file.read() == self.google.id_foglio.encode()
+        except FileNotFoundError:
+            return False
+
     def sincronizza(self, pendente=None, *, conteggi=None, attesa=2):
         with self.locale.allineamento(attesa=attesa):
             online = self._sincronizza(pendente)
@@ -151,9 +157,7 @@ class CatalogoSincronizzato:
                 self.locale.scrivi(da_salvare)
         with suppress(OSError):
             indicatore = self.locale.percorso.with_suffix(".sincronizzato")
-            indicatore.touch()
-            istante = time_ns()
-            os.utime(indicatore, ns=(istante, istante))
+            scrivi_atomico(indicatore, lambda file: file.write(self.google.id_foglio.encode()))
         return finali
 
     def _unisci(self, locali, online, pendente):

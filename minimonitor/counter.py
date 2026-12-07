@@ -17,6 +17,7 @@ from serial.tools.list_ports import comports
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from accesso_scanner import scansione_prenotata
 from archivio.file_locali import apri_lettura_condivisa
 from archivio.stato import BLOCCO_SCANNER, COUNT_FILE, COUNT_SHEETS, FILE_STATO, blocco_esclusivo, leggi_json
 from catalogo.locale import FILE_CATALOGO, CatalogoLocale
@@ -57,7 +58,7 @@ def scatola_in_scansione(stato):
         aggiornato = datetime.fromisoformat(stato.get("aggiornato"))
         if datetime.now().astimezone() - aggiornato > timedelta(seconds=45):
             with blocco_esclusivo(BLOCCO_SCANNER) as libero:
-                if libero:
+                if libero and not scansione_prenotata(BLOCCO_SCANNER):
                     return None
     return scatola
 

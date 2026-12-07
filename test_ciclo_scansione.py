@@ -165,6 +165,19 @@ class ArrestoScansioneTest(unittest.TestCase):
             self.assertEqual(ciclo.esegui("COM1", ciclo.Sessione("SCT01", 100), **opzioni), 0)
             camera.assert_not_called()
 
+    def test_con_un_catalogo_gia_allineato_l_avvio_di_telegram_usa_il_csv(self):
+        sessione = ciclo.Sessione("SCT01", 1)
+        with patch.object(ciclo, "CatalogoLocale") as locale, patch.object(ciclo, "CatalogoGoogle"), \
+                patch.object(ciclo, "CatalogoSincronizzato") as foglio, \
+                patch.object(ciclo, "pubblica_stato"), patch.object(ciclo.Sessione, "lcd"):
+            foglio.return_value.allineato_con_foglio.return_value = True
+            locale.return_value.stato_scatola.return_value = 1, 200
+            esito = ciclo.esegui("COM1", sessione, catalogo=[], ir_active=0, once=False, locale=False,
+                                 segnala=Mock(), arresto_richiesto=lambda: False, sincronizzazione_in_background=True)
+        self.assertEqual(esito, 0)
+        self.assertEqual(sessione.prossimo_id(), "000201")
+        foglio.return_value.sincronizza.assert_not_called()
+
     def test_il_totale_della_sessione_conta_solo_le_nuove_carte(self):
         for richieste, conserva in ((2, False), (2, True), (1, True)):
             with self.subTest(richieste=richieste, conserva=conserva):

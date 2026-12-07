@@ -70,6 +70,8 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | Comando | Operazione |
 | --- | --- |
 | `/startscan` | Rispondi per esempio `BOX7A 120` per scansionare 120 nuove carte in questa sessione o `BOX7A auto` per continuare fino a esaurimento. Puoi anche scrivere `/startscan BOX7A 120`. La prima carta rientra nelle 120 se scegli di catalogarla durante la calibrazione. Il conteggio della scatola continua a includere le carte precedenti. Con un numero, il bot stima durata e orario di fine usando le carte rimanenti della sessione e il tempo medio misurato, inizialmente 20 secondi a carta. |
+| `/pausescan` | Mette in pausa la sessione dopo lo scarico della carta in corso. |
+| `/resumescan` | Riprende la stessa sessione, con il conteggio e la calibrazione già in uso. |
 | `/azzerascatola BOX7A` | Dopo `/azzeraconferma CODICE`, cancella la scatola dal CSV e dalla scheda Carte in Google Sheets. Elimina le sue foto archiviate, i relativi invii in coda e le sospensioni archiviate. Il contatore riparte da zero. |
 | `/azzeracontatore BOX7A` | Azzera il conteggio della scatola. Le righe e le foto precedenti restano archiviate e gli ID continuano dal progressivo globale. |
 | `/stopscan` | Ferma la scansione a fine carta. Il bot avvisa anche quando raggiunge il totale o scade l’attesa. |
@@ -78,7 +80,7 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/codaocr` | Mostra quante carte attendono o stanno completando l’OCR. Il comando è anche in **📊 Statistiche**. |
 | `/terminali` | Con `Avvia catalogatore.cmd`, mostra l’ultima riga non vuota di ogni riquadro e scheda, con data e ora fino ai secondi. Il comando è anche in **📊 Statistiche**. |
 | `/turing` | Mostra gli stessi conteggi del display Turing, per la scatola in scansione oppure per tutte le scatole a scanner fermo. |
-| `/foto` | Scatta una foto dal telefono Android USB, con i motori fermi. |
+| `/foto` | Scatta dal telefono Android USB a motori fermi. Durante una scansione aspetta la fine della carta in corso e mette in pausa la sessione fino all’invio. Una pausa manuale richiede comunque `/resumescan`. |
 | `/live` | Accende la webcam USB e mostra il pulsante per aprire la diretta nella Mini App. |
 | `/stoplive` | Chiude la diretta e libera la webcam. |
 | `/snapshot` | Invia un JPEG della webcam USB, anche durante una diretta. |
@@ -123,6 +125,8 @@ Per cancellare una scatola, ferma prima la scansione. Se la cancellazione si int
 Per ripartire da un archivio vuoto, ferma la scansione e usa `/azzeracatalogo` nella chat privata. La scheda **Carte** conserva intestazioni, formattazione e totali a zero. La scansione successiva riparte da `000001`. Restano disponibili configurazione, calibrazione, file di riferimento, registri operativi e cronologia della chat Telegram. Se l’azzeramento si interrompe, la sincronizzazione si ferma fino al prossimo `/azzeracatalogo` confermato.
 
 Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e totale, tocca **Sì** per catalogare anche la prima carta oppure **No** per usarla solo per calibrare. Il bot fotografa a 60°, scarica la carta e invia **Apri calibrazione**. Trascina il rettangolo intorno all’intera carta e salva entro cinque minuti. L’editor propone il ritaglio precedente, se disponibile. Le scansioni successive partono dopo la conferma. La Mini App usa `cloudflared` e verifica i dati firmati della chat autorizzata per accedere allo scatto. Da terminale si apre l’editor locale Windows.
+
+La scansione ha la precedenza su diagnosi, scatti richiesti a riposo e backup. Il bot avvia la sessione appena le periferiche sono state rilasciate. Un azzeramento già in corso termina prima dell’avvio. Dopo il primo allineamento con il foglio configurato, le scansioni Telegram iniziano dal catalogo locale e l’allineamento prosegue in background.
 
 Il display Turing mostra in bianco le carte scaricate e in turchese le carte riconosciute completamente su Google Sheets. Durante la scansione entrambi i conteggi riguardano la scatola attiva. A scanner fermo mostrano i totali di tutte le scatole. Il bianco tiene conto degli azzeramenti e delle carte scaricate ancora in attesa di OCR o di revisione. Il turchese si aggiorna con la sincronizzazione, di norma ogni 20 secondi, e conserva l’ultimo dato ricevuto se il collegamento manca. Le bozze e le carte **🟨 Da riguardare** entrano nel turchese dopo il completamento e la pubblicazione. Una carta usata soltanto per calibrare resta fuori dai conteggi.
 

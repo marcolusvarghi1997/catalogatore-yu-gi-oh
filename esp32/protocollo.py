@@ -55,12 +55,13 @@ def apri_porta(nome):
 
 
 class Collegamento:
-    def __init__(self, porta, telemetria=None):
+    def __init__(self, porta, telemetria=None, *, verifica_priorita=lambda: None):
         self.porta = porta
         self.buffer = b""
         self.prossimo_ping = 0.0
         self.prossimo_stato = 0.0
         self.telemetria = telemetria
+        self.verifica_priorita = verifica_priorita
         self.versione = None
 
     def invia(self, comando):
@@ -97,6 +98,7 @@ class Collegamento:
         fine = monotonic() + 5.0
         prossimo = 0.0
         while monotonic() < fine:
+            self.verifica_priorita()
             if monotonic() >= prossimo:
                 self.invia("STATUS")
                 prossimo = monotonic() + INTERVALLO_PING
@@ -105,6 +107,7 @@ class Collegamento:
         raise ErroreESP32("Nessuna risposta STATUS dall'ESP32.")
 
     def verifica_collegamento(self):
+        self.verifica_priorita()
         ora = monotonic()
         if ora >= self.prossimo_ping:
             self.invia("PING")

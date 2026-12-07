@@ -2,6 +2,8 @@
 
 COMANDI = {
     "startscan": "Avvia una sessione indicando scatola e numero di nuove carte",
+    "pausescan": "Metti in pausa la sessione a fine carta",
+    "resumescan": "Riprendi la sessione in pausa",
     "stopscan": "Ferma la scansione a fine carta",
     "status": "Stato dei componenti e progresso della scansione",
     "foto": "Scatta e invia una foto dal telefono Android USB",
@@ -39,7 +41,7 @@ COMANDI = {
 }
 
 CATEGORIE = {
-    "scansione": ("📸 Scansione", ("startscan", "stopscan", "status", "foto", "pendente")),
+    "scansione": ("📸 Scansione", ("startscan", "pausescan", "resumescan", "stopscan", "status", "foto", "pendente")),
     "webcam": ("🎥 Webcam", ("live", "stoplive", "snapshot", "livestatus")),
     "statistiche": ("📊 Statistiche", ("riepilogo", "turing", "codaocr", "ultima", "errori", "terminali")),
     "archivio": ("🗂️ Archivio", ("rivedi", "fotocarta", "spostacarta", "backup", "catalogo", "catalogocsv", "aggiornavalori")),

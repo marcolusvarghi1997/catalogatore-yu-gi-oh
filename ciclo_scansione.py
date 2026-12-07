@@ -1,24 +1,25 @@
 """Ciclo del catalogatore, richiamabile da Python."""
 
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, sleep
 from uuid import uuid4
 
+from accesso_scanner import accesso_scansione, foto_in_attesa
 from acquisizione.area import AREA_60, area_pixel, leggi_area, ruota_area, salva_area
 from acquisizione.fotocamera_android import FOTO_60_FLASH, fotografa, leggi_jpeg
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
 from acquisizione.retro import piattaforma_vuota
-from archivio.file_locali import riprova_permesso, scrivi_atomico
+from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import LIMITE_SCANSIONI, salva_progressivo, valida_scatola
 from archivio.stato import (
-    BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO,
-    aggiorna_tempi_scansione, blocco_esclusivo, lavori_pronti, pubblica_stato, registra_errore,
+    BLOCCO_SCANNER, COUNT_FILE as CONTEGGIO, FOTO_DOPO_RECUPERO, PENDENTE, RICHIESTA_ARRESTO, RICHIESTA_PAUSA,
+    aggiorna_tempi_scansione, lavori_pronti, pubblica_stato, registra_errore,
     registra_evento, salva_lavoro, scrivi_json,
 )
 from catalogo.google_sheets import CatalogoGoogle
-from catalogo.locale import FILE_CATALOGO, CatalogoLocale, scarichi_in_attesa
+from catalogo.locale import FILE_CATALOGO, CatalogoLocale, CatalogoOccupato, scarichi_in_attesa
 from catalogo.sincronizzazione import CatalogoSincronizzato
 from esp32 import protocollo
 from esp32.windows import arresta, porta_esp32
@@ -37,12 +38,12 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
                     ir_active=protocollo.IR_ATTIVO, once=False, totale=None, locale=False, segnala=print,
                     arresto_richiesto=lambda: False, pronto=None, all_avvio=None,
                     avviso_recupero=None, seleziona_crop, conserva_calibrazione=False, revisione_telegram=False,
-                    totale_sessione=False):
+                    totale_sessione=False, sincronizzazione_in_background=False):
     """Esegue una sessione in modo sincrono e passa i messaggi a segnala.
 
     La scatola può essere un codice o una funzione che lo restituisce.
     Restituisce 1 se once è attivo e non viene rilevata alcuna carta, altrimenti 0.
-    Controlla arresto_richiesto prima di iniziare ogni carta.
+    Controlla arresto e pausa prima di iniziare ogni carta.
     Chiama all_avvio con il blocco acquisito, prima dei controlli sulla sessione.
     Calibra il ritaglio con la prima carta e chiama pronto prima delle scansioni successive.
     Con totale_sessione, il totale indica le nuove carte da scaricare in questa sessione.
@@ -56,8 +57,9 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
                 raise ValueError("La scansione richiede la calibrazione del ritaglio.")
             if ir_active not in (0, 1):
                 raise ValueError("Il livello attivo del sensore IR deve essere 0 o 1.")
-            if not risorse.enter_context(blocco_esclusivo(BLOCCO_SCANNER)):
-                raise OSError("Un'altra sessione dello scanner è già aperta.")
+            cedi_per_foto = risorse.enter_context(accesso_scansione(BLOCCO_SCANNER, arresto_richiesto))
+            if cedi_per_foto is None:
+                return 0
             if all_avvio is not None:
                 all_avvio()
             if PENDENTE.exists():
@@ -71,8 +73,10 @@ def avvia_scansione(scatola, *, port=None, catalogo=None,
             esito = esegui(porta, sessione, catalogo=catalogo,
                            ir_active=ir_active, once=once, locale=locale, segnala=segnala,
                            arresto_richiesto=lambda: arresto_richiesto() or sessione.arresto_richiesto(),
+                           pausa_richiesta=sessione.pausa_richiesta,
                            pronto=pronto, avviso_recupero=avviso_recupero, seleziona_crop=seleziona_crop,
-                           conserva_calibrazione=conserva_calibrazione)
+                           conserva_calibrazione=conserva_calibrazione, cedi_per_foto=cedi_per_foto,
+                           sincronizzazione_in_background=sincronizzazione_in_background)
             sessione.concludi(sessione.dati.get("motivo_fine", "arresto_richiesto"))
             return esito
         except (KeyboardInterrupt, EOFError):
@@ -115,8 +119,15 @@ class Sessione:
         self.progressivo += 1
 
     def arresto_richiesto(self):
+        return self.richiesta(RICHIESTA_ARRESTO)
+
+    def pausa_richiesta(self):
+        return self.richiesta(RICHIESTA_PAUSA)
+
+    def richiesta(self, percorso):
         try:
-            return RICHIESTA_ARRESTO.read_text(encoding="ascii") == self.dati["sessione"]
+            with apri_lettura_condivisa(percorso) as file:
+                return file.read() == self.dati["sessione"].encode("ascii")
         except FileNotFoundError:
             return False
 
@@ -338,7 +349,7 @@ def scansione(collegamento, sessione, foglio, *, ir_active, locale, segnala, are
 
 
 def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona,
-                 conserva, area_precedente, catalogo, segnala=print):
+                 conserva, area_precedente, catalogo, segnala=print, cedi_per_foto=nullcontext):
     inizio = monotonic()
     dati = nuova_carta(sessione, foglio, ir_active, locale)
     scrivi_json(PENDENTE, dati)
@@ -378,7 +389,8 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
             sessione.lcd()
         sessione.aggiorna(fase="attesa ritaglio a 60°", angolo=60)
         rotazione = rotazione_riferimenti(foto) or 0
-        selezione = seleziona(ruota_foto(foto, rotazione), ruota_area(area_precedente, rotazione))
+        with cedi_per_foto():
+            selezione = seleziona(ruota_foto(foto, rotazione), ruota_area(area_precedente, rotazione))
         area = ruota_area(selezione, -rotazione % 360)
         salva_area(area, AREA_60)
         if conserva:
@@ -390,7 +402,8 @@ def calibra_crop(collegamento, sessione, foglio, *, ir_active, locale, seleziona
 
 def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnala,
            arresto_richiesto, pronto=None, avviso_recupero=None, seleziona_crop=None,
-           conserva_calibrazione=False):
+           conserva_calibrazione=False, pausa_richiesta=lambda: False, cedi_per_foto=None,
+           sincronizzazione_in_background=False):
     try:
         area_60 = leggi_area(AREA_60)
     except ValueError:
@@ -404,9 +417,16 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
         sessione.aggiorna(foglio="scansione locale")
     else:
         foglio = CatalogoSincronizzato(catalogo_locale, CatalogoGoogle.da_ambiente())
-        sessione.aggiorna(fase="sincronizzazione catalogo")
-        foglio.sincronizza()
-        sessione.aggiorna(foglio="sincronizzato all’avvio")
+        while not (sincronizzazione_in_background and foglio.allineato_con_foglio()):
+            sessione.aggiorna(fase="sincronizzazione catalogo")
+            try:
+                foglio.sincronizza()
+            except CatalogoOccupato:
+                if arresto_richiesto():
+                    return 0
+            else:
+                break
+        sessione.aggiorna(foglio="sincronizzazione in background" if sincronizzazione_in_background else "sincronizzato all’avvio")
     lavori = lavori_pronti(PENDENTE)
     scatola = sessione.dati["scatola"]
     pendenti = [id_ for id_, codice in scarichi_in_attesa(lavori).items() if codice == scatola]
@@ -441,6 +461,39 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
             raise protocollo.ErroreESP32(f"Carica il firmware ESP32 con protocollo {protocollo.VERSIONE_PROTOCOLLO}.")
         if stato != "IDLE":
             raise protocollo.ErroreESP32(f"ESP32 in stato {stato}. Verifica il ciclo in corso.")
+
+        def attendi_via():
+            def foto_pendente():
+                return cedi_per_foto is not None and foto_in_attesa(BLOCCO_SCANNER)
+
+            secondi = sessione.dati.get("secondi_pausa", 0)
+            inizio_pausa = monotonic()
+            fase_pausa = None
+
+            def aggiorna_pausa(fase):
+                nonlocal fase_pausa
+                if fase != fase_pausa:
+                    sessione.aggiorna(forza=True, fase=fase, angolo=None)
+                    fase_pausa = fase
+
+            def attendi():
+                sessione.dati["secondi_pausa"] = secondi + monotonic() - inizio_pausa
+                collegamento.verifica_collegamento()
+                sleep(.1)
+
+            while not arresto_richiesto():
+                if foto_pendente():
+                    aggiorna_pausa("in pausa per foto")
+                    with cedi_per_foto():
+                        while foto_pendente():
+                            attendi()
+                elif pausa_richiesta():
+                    aggiorna_pausa("in pausa")
+                    attendi()
+                else:
+                    return True
+            return False
+
         esito = 0
         try:
             if arresto_richiesto():
@@ -450,10 +503,13 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
             sessione.aggiorna(fotocamera=f"Android USB e flash verificati · {prova.width}×{prova.height}")
             del prova
             protocollo.configura_esp32(collegamento, ir_active)
-            if seleziona_crop is not None and not arresto_richiesto():
+            if seleziona_crop is not None:
+                if not attendi_via():
+                    return 0
                 area_60 = calibra_crop(collegamento, sessione, foglio, ir_active=ir_active, locale=locale,
                                        seleziona=seleziona_crop, conserva=conserva_calibrazione,
-                                       area_precedente=area_60, catalogo=catalogo, segnala=segnala)
+                                       area_precedente=area_60, catalogo=catalogo, segnala=segnala,
+                                       cedi_per_foto=cedi_per_foto or nullcontext)
                 if area_60 is None:
                     sessione.aggiorna(motivo_fine="timeout_carta")
                     return int(once)
@@ -463,7 +519,7 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
             if pronto is not None and not arresto_richiesto():
                 pronto()
             vuote = 0
-            while not arresto_richiesto():
+            while attendi_via():
                 inizio_carta = monotonic()
                 acquisita = scansione(collegamento, sessione, foglio, ir_active=ir_active,
                                       locale=locale, segnala=segnala, area_60=area_60, catalogo=catalogo)
@@ -474,6 +530,8 @@ def esegui(porta_seriale, sessione, *, catalogo, ir_active, once, locale, segnal
                     continue
                 vuote = 0
                 if not acquisita:
+                    if pausa_richiesta():
+                        continue
                     segnala("Nessuna altra carta rilevata.")
                     sessione.aggiorna(motivo_fine="timeout_carta")
                     esito = int(once)

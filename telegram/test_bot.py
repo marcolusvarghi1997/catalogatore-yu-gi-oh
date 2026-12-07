@@ -1,7 +1,8 @@
 import io
 import json
 from collections import deque
-from contextlib import redirect_stderr, redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime
 from functools import partial
 import os
@@ -17,6 +18,8 @@ from urllib.error import HTTPError, URLError
 import requests
 from PIL import Image
 
+import ciclo_scansione as ciclo
+from accesso_scanner import PrecedenzaScansione, accesso_scansione, accesso_secondario, richiesta_foto
 from archivio.stato import salva_lavoro
 from ciclo_scansione import Sessione
 from elabora_scansioni import elabora_scansione
@@ -883,7 +886,7 @@ class TestBot(TestCase):
             raise RecuperoIREsaurito(errore)
 
         with patch("ciclo_scansione.porta_esp32"), patch("ciclo_scansione.esegui", side_effect=simula), \
-                patch("ciclo_scansione.registra_evento"), patch("ciclo_scansione.blocco_esclusivo") as blocco, \
+                patch("ciclo_scansione.registra_evento"), patch("ciclo_scansione.accesso_scansione") as blocco, \
                 patch("ciclo_scansione.PENDENTE", bot.PENDENTE), \
                 patch("ciclo_scansione.pubblica_stato", side_effect=partial(bot.scrivi_json, bot.FILE_STATO)), \
                 patch("ciclo_scansione.registra_errore", side_effect=partial(bot.registra_errore, percorso=self.errori)):
@@ -1085,7 +1088,7 @@ class TestBot(TestCase):
         cursore = bot.carica_cursore()
 
         locale = bot.CatalogoLocale(bot.FILE_CATALOGO)
-        google = Mock()
+        google = Mock(id_foglio="foglio-test")
         google.leggi.return_value = bot.COLONNE, {}
         bot.CatalogoSincronizzato(locale, google).sincronizza()
         bot.inoltra_errori(invia, cursore, cursore.update, rimuovi)
@@ -1779,6 +1782,122 @@ class TestBot(TestCase):
             controllo.scatta_foto("token-finto", 123)
             self.assertIn("Android USB non disponibile.", controllo.avvisi.popleft())
         invio.assert_not_called()
+
+    def test_scansione_con_foto_attende_l_invio_e_rispetta_la_pausa_manuale(self):
+        for pausa, errore_invio in ((False, False), (True, False), (False, True)):
+            with self.subTest(pausa=pausa, errore_invio=errore_invio):
+                self.verifica_foto_in_scansione(pausa, errore_invio)
+
+    def verifica_foto_in_scansione(self, pausa, errore_invio):
+        blocco, comando_pausa = self.dati / "scanner.lock", self.dati / "pausa.txt"
+        controllo = bot.ControlloScansione()
+        sessione = Sessione("BOX01", 2)
+        in_corso, richiesta, invio, in_pausa = Event(), Event(), Event(), Event()
+        termina_carta, termina_invio = Event(), Event()
+
+        @contextmanager
+        def ricevi_foto(percorso):
+            with richiesta_foto(percorso) as hardware:
+                richiesta.set()
+                yield hardware
+
+        def pubblica(dati):
+            bot.scrivi_json(bot.FILE_STATO, dati)
+            if dati["fase"] == "in pausa":
+                in_pausa.set()
+
+        def acquisisci(*_args, **_kwargs):
+            if not in_corso.is_set():
+                in_corso.set()
+                self.assertTrue(termina_carta.wait(5))
+            return True
+
+        def invia(*_args):
+            self.assertEqual(sessione.dati["carte"], 1)
+            invio.set()
+            self.assertTrue(termina_invio.wait(5))
+            if errore_invio:
+                raise OSError("Invio simulato interrotto")
+            risposta = Mock()
+            risposta.json.return_value = {"ok": True}
+            return risposta
+
+        def esegui():
+            with accesso_scansione(blocco, controllo.arresto.is_set) as cedi:
+                sessione.aggiorna(fase="avvio")
+                return ciclo.esegui("COM1", sessione, catalogo=[], ir_active=0, once=False, locale=True,
+                                    segnala=Mock(), arresto_richiesto=controllo.arresto.is_set,
+                                    pausa_richiesta=sessione.pausa_richiesta, cedi_per_foto=cedi)
+
+        with patch.multiple(bot, BLOCCO_SCANNER=blocco, RICHIESTA_PAUSA=comando_pausa), \
+                patch.multiple(ciclo, BLOCCO_SCANNER=blocco, RICHIESTA_PAUSA=comando_pausa,
+                               PENDENTE=bot.PENDENTE, FILE_CATALOGO=bot.FILE_CATALOGO, CONTEGGIO=bot.COUNT_FILE), \
+                patch.object(ciclo, "pubblica_stato", side_effect=pubblica), patch.object(ciclo, "leggi_area"), \
+                patch.object(ciclo, "fotografa"), patch.object(ciclo, "scansione", side_effect=acquisisci) as scan, \
+                patch.object(ciclo.protocollo, "apri_porta"), patch.object(ciclo.protocollo, "configura_esp32"), \
+                patch.object(ciclo, "CollegamentoWindows") as seriale, patch.object(ciclo, "arresta"), \
+                patch.object(bot, "richiesta_foto", ricevi_foto), patch.object(bot, "invia_foto", side_effect=invia), \
+                patch.object(bot, "fotografa", return_value=Image.new("RGB", (40, 30))) as scatto, \
+                ThreadPoolExecutor(max_workers=1) as processi:
+            seriale.return_value.stato.return_value = "IDLE", 1
+            seriale.return_value.versione = ciclo.protocollo.VERSIONE_PROTOCOLLO
+            lavoro = processi.submit(esegui)
+            try:
+                self.assertTrue(in_corso.wait(5))
+                self.assertIn("Foto richiesta", controllo.richiedi_foto("token", 123))
+                self.assertTrue(richiesta.wait(5))
+                scatto.assert_not_called()
+                if pausa:
+                    self.assertIn("Pausa richiesta", controllo.imposta_pausa(True))
+                termina_carta.set()
+                self.assertTrue(invio.wait(5))
+                scan.assert_called_once()
+                termina_invio.set()
+                controllo.lavoro_foto.join(5)
+                self.assertFalse(controllo.lavoro_foto.is_alive())
+                if pausa:
+                    self.assertTrue(in_pausa.wait(5))
+                    scan.assert_called_once()
+                    self.assertIn("Ripresa richiesta", controllo.imposta_pausa(False))
+                if errore_invio:
+                    self.assertIn("Foto non inviata", controllo.avvisi.pop())
+                self.assertEqual(lavoro.result(5), 0)
+                self.assertEqual(sessione.dati["carte"], 2)
+                self.assertEqual(sessione.dati["motivo_fine"], "totale_raggiunto")
+                scatto.assert_called_once()
+            finally:
+                termina_carta.set()
+                termina_invio.set()
+                controllo.arresto.set()
+
+    def test_avvio_prevale_anche_con_hardware_e_worker_accessori_occupati(self):
+        blocco = self.dati / "scanner.lock"
+        controllo = bot.ControlloScansione()
+        controllo.lavoro_catalogo = Mock()
+        acquisito = Event()
+
+        def esegui(*_args, **_kwargs):
+            with accesso_scansione(blocco, controllo.arresto.is_set) as cedi:
+                if cedi:
+                    acquisito.set()
+
+        with patch.object(bot, "BLOCCO_SCANNER", blocco), patch.object(controllo, "esegui", esegui):
+            try:
+                with accesso_secondario(blocco) as verifica_priorita:
+                    risposta = controllo.avvia("BOX01", 1, ("token", 123, False))
+                    self.assertIn("Scansione richiesta", risposta)
+                    scadenza = bot.monotonic() + 5
+                    while not bot.scansione_prenotata(blocco) and bot.monotonic() < scadenza:
+                        bot.sleep(.01)
+                    with self.assertRaises(PrecedenzaScansione):
+                        verifica_priorita()
+                    self.assertFalse(acquisito.is_set())
+                    self.assertIn("Scansione già attiva", controllo.avvia("BOX02", 1, ("token", 123, False)))
+                self.assertTrue(acquisito.wait(5))
+            finally:
+                controllo.arresto.set()
+                if controllo.lavoro is not None:
+                    controllo.lavoro.join(5)
 
     def test_arresto_riguarda_solo_la_sessione_attiva_anche_se_avviata_in_locale(self):
         stato = self.dati / "stato.json"

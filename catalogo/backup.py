@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 from zlib import error as ErroreCompressione
 
+from accesso_scanner import accesso_secondario
 from archivio.file_locali import DATI, scrivi_atomico
 from archivio.foto import CARTELLA_CODA_FOTO, ID_SCANSIONE, MOTIVO_FOTO_RECUPERO, NOME_FOTO, PROGRESSIVO_SCANSIONI
 from archivio.stato import BLOCCO_OCR, BLOCCO_SCANNER, CARTELLA_OCR, PENDENTE, blocco_esclusivo
@@ -58,11 +59,12 @@ def crea_backup(cartella=CARTELLA_BACKUP, *, dati=DATI):
 
     def scrivi(file):
         with ExitStack() as blocchi:
-            if not blocchi.enter_context(blocco_esclusivo(dati / BLOCCO_SCANNER.name)):
+            verifica_priorita = blocchi.enter_context(accesso_secondario(dati / BLOCCO_SCANNER.name))
+            if verifica_priorita is None:
                 raise OSError("Ferma lo scanner prima di creare il backup.")
-            if not blocchi.enter_context(blocco_esclusivo(dati / BLOCCO_OCR.name, attesa=2)):
+            if not blocchi.enter_context(blocco_esclusivo(dati / BLOCCO_OCR.name)):
                 raise OSError("Elaborazione OCR in corso. Riprova il backup tra poco.")
-            blocchi.enter_context(locale.allineamento())
+            blocchi.enter_context(locale.allineamento(attesa=0))
             blocchi.enter_context(locale.transazione())
             if (dati / RESET_IN_CORSO.name).exists():
                 raise ValueError("Completa l’azzeramento in corso prima di creare il backup.")
@@ -75,6 +77,7 @@ def crea_backup(cartella=CARTELLA_BACKUP, *, dati=DATI):
             ]
             with ZipFile(file, "w", ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as zip_file:
                 for origine in sorted(candidati):
+                    verifica_priorita()
                     nome = origine.relative_to(dati).as_posix()
                     if _file_collezione(nome) and origine.is_file():
                         if origine.resolve() != origine:

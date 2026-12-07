@@ -36,7 +36,8 @@ def arresta(collegamento):
         collegamento.attendi("STOPPED", 1)
 
 
-def diagnostica_esp32(nome, polarita, *, ciclo=None, segnala=print, telemetria=None):
+def diagnostica_esp32(nome, polarita, *, ciclo=None, segnala=print, telemetria=None,
+                      verifica_priorita=lambda: None):
     nome = porta_esp32(nome)
 
     def aggiorna(stato):
@@ -44,7 +45,8 @@ def diagnostica_esp32(nome, polarita, *, ciclo=None, segnala=print, telemetria=N
 
     with protocollo.apri_porta(nome) as porta:
         porta.reset_input_buffer()
-        collegamento = protocollo.Collegamento(porta, aggiorna if telemetria else None)
+        collegamento = protocollo.Collegamento(porta, aggiorna if telemetria else None,
+                                              verifica_priorita=verifica_priorita)
         stato, ir = collegamento.stato()
         if telemetria:
             aggiorna((stato, ir))
@@ -60,5 +62,7 @@ def diagnostica_esp32(nome, polarita, *, ciclo=None, segnala=print, telemetria=N
                 protocollo.ciclo_manutenzione(collegamento, polarita, ciclo)
                 segnala("Ciclo completato.")
             finally:
+                # La richiesta di precedenza deve lasciare passare la conferma di STOP.
+                collegamento.verifica_priorita = lambda: None
                 arresta(collegamento)
         return stato, ir

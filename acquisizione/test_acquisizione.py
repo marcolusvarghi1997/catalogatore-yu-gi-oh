@@ -17,6 +17,17 @@ from .area import area_pixel, leggi_area, salva_area
 from .ocr import OCRDaVerificare, Riconoscitore, dati_stampati
 
 
+class InterruzioneFotoTest(TestCase):
+    def test_lo_scatto_interrotto_rilascia_la_fotocamera_android(self):
+        with patch.object(android, "which", return_value="adb"), \
+                patch.object(android, "_adb", side_effect=[b"device", b"", b"Status: ok", RuntimeError("cedi"), b"", b""]) as adb:
+            with self.assertRaisesRegex(RuntimeError, "cedi"):
+                android.fotografa(Mock())
+        arresto, pulizia = (chiamata.args[1] for chiamata in adb.call_args_list[-2:])
+        self.assertEqual(arresto, ["shell", "am", "force-stop", android.PACCHETTO])
+        self.assertEqual(pulizia[3:5], ["rm", "-f"])
+
+
 class RiconoscimentoTest(TestCase):
     def test_passcode_numerico_e_prima_edizione_nelle_due_zone(self):
         for fondo, fascia in (

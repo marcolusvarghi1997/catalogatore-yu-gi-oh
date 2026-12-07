@@ -1,14 +1,15 @@
 """Diagnostica, sincronizzazione e ripresa condivise da Telegram e terminale."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 
 from serial.tools.list_ports import comports
 
+from accesso_scanner import PrecedenzaScansione, accesso_secondario
 from acquisizione.fotocamera_android import fotografa
 from archivio.file_locali import apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import accoda_foto, leggi_progressivo, normalizza_id_scansione, salva_progressivo
-from archivio.stato import BLOCCO_SCANNER, FOTO_DOPO_RECUPERO, PENDENTE, blocco_esclusivo, scrivi_json
+from archivio.stato import BLOCCO_SCANNER, FOTO_DOPO_RECUPERO, PENDENTE, scrivi_json
 from catalogo.google_sheets import CatalogoGoogle
 from catalogo.locale import FILE_CATALOGO, CatalogoLocale
 from catalogo.schema import COLONNE_VALORE, riga_da_dati, verifica_uguaglianza
@@ -19,10 +20,10 @@ from esp32.windows import diagnostica_esp32, tipo_porta
 
 @contextmanager
 def scanner_esclusivo():
-    with blocco_esclusivo(BLOCCO_SCANNER) as acquisito:
-        if not acquisito:
+    with accesso_secondario(BLOCCO_SCANNER) as verifica_priorita:
+        if verifica_priorita is None:
             raise OSError("Un’altra operazione sta usando lo scanner. Attendi che finisca.")
-        yield
+        yield verifica_priorita
 
 
 def elenca_dispositivi(*, segnala=print):
@@ -31,8 +32,8 @@ def elenca_dispositivi(*, segnala=print):
 
 
 def prova_foto(percorso, *, segnala=print):
-    with scanner_esclusivo():
-        immagine = fotografa(lambda: None, segnala)
+    with scanner_esclusivo() as verifica_priorita:
+        immagine = fotografa(verifica_priorita, segnala)
         scrivi_atomico(percorso, lambda file: immagine.save(file, format="PNG"))
     segnala(f"PNG salvato: {percorso.resolve()}")
 
@@ -56,14 +57,19 @@ def polarita_pendente(pendente, predefinita=protocollo.IR_ATTIVO):
 
 
 def controlla_esp32(porta, polarita=None, *, recupera=False, ciclo=None, segnala=print, telemetria=None):
-    with scanner_esclusivo():
+    with scanner_esclusivo() as verifica_priorita:
         predefinita = protocollo.IR_ATTIVO if polarita is None else polarita
         pendente = leggi_pendente()
         attiva = polarita_pendente(pendente, predefinita)
         if recupera and polarita is not None and pendente and "ir_active" not in pendente:
             scrivi_json(PENDENTE, dict(pendente, ir_active=attiva))
-        _, ir = diagnostica_esp32(porta, attiva, ciclo="RECOVER" if recupera else ciclo,
-                                  segnala=segnala, telemetria=telemetria)
+        try:
+            _, ir = diagnostica_esp32(porta, attiva, ciclo="RECOVER" if recupera else ciclo,
+                                      segnala=segnala, telemetria=telemetria, verifica_priorita=verifica_priorita)
+        except PrecedenzaScansione:
+            if recupera or ciclo == protocollo.CICLO_RECUPERO_IR:
+                FOTO_DOPO_RECUPERO.touch()
+            raise
         if recupera or (ciclo == protocollo.CICLO_RECUPERO_IR and ir == attiva):
             FOTO_DOPO_RECUPERO.touch()
 
@@ -80,8 +86,11 @@ def accoda_foto_pendente(pendente, invia):
 
 
 def sincronizza_catalogo(*, foto_da_verificare=None, segnala=print):
-    with scanner_esclusivo():
+    with ExitStack() as risorse:
         pendente = leggi_pendente()
+        if pendente.get("riga") is not None:
+            risorse.enter_context(scanner_esclusivo())
+            pendente = leggi_pendente()
         google = CatalogoGoogle.da_ambiente()
         riga = pendente.get("riga")
         if riga is not None:
@@ -99,7 +108,7 @@ def sincronizza_catalogo(*, foto_da_verificare=None, segnala=print):
 
 
 def archivia_pendente(identificativo, porta, *, segnala=print):
-    with scanner_esclusivo():
+    with scanner_esclusivo() as verifica_priorita:
         pendente = leggi_pendente()
         if not pendente:
             raise ValueError("La scansione in sospeso è già stata risolta.")
@@ -117,7 +126,7 @@ def archivia_pendente(identificativo, porta, *, segnala=print):
                 }):
             raise ValueError("Usa /sincronizza prima di archiviare questa carta.")
         polarita = polarita_pendente(pendente)
-        stato, ir = diagnostica_esp32(porta, polarita, segnala=segnala)
+        stato, ir = diagnostica_esp32(porta, polarita, segnala=segnala, verifica_priorita=verifica_priorita)
         if stato != "IDLE" or ir == polarita:
             raise OSError("Piattaforma occupata. Usa /piattaforma e ricontrolla la posizione della carta.")
         archivio = PENDENTE.with_name(f"{PENDENTE.stem}.{identificativo}{PENDENTE.suffix}")

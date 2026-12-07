@@ -155,7 +155,7 @@ class ManutenzioneTest(unittest.TestCase):
         dati = Path(self.enterContext(TemporaryDirectory()))
         locale = CatalogoLocale(dati / "catalogo_locale.csv")
         locale.registra({"ID scansione": "1", "Codice set": "LOB-EN001", STATO_COPIA: ESCLUSA})
-        google = Mock()
+        google = Mock(id_foglio="foglio-test")
         google.leggi.side_effect = locale.leggi
         with patch.object(manutenzione, "FILE_CATALOGO", locale.percorso), \
                 patch.object(manutenzione.CatalogoGoogle, "da_ambiente", return_value=google), \
@@ -353,7 +353,7 @@ class ManutenzioneTest(unittest.TestCase):
                     "Prezzo Cardmarket (€)": "2.25", "Link Cardmarket": "https://example.test/cm",
                 })
                 online = {identificativo: riga.copy()}
-                google = Mock()
+                google = Mock(id_foglio="foglio-test")
                 google.leggi.side_effect = lambda: (COLONNE, {id_: card.copy() for id_, card in online.items()})
 
                 def scrivi(aggiornamenti):
@@ -375,7 +375,7 @@ class ManutenzioneTest(unittest.TestCase):
         _, riga = locale.registra({"ID scansione": "1", "Codice set": "DUNE-EN058",
                                    "Prezzo TCGplayer (€)": "2.50"})
         id_ = riga[0]
-        google = Mock()
+        google = Mock(id_foglio="foglio-test")
         google.leggi.side_effect = locale.leggi
         edizione = manutenzione._edizione(riga)
         link = "https://example.test/prezzo"
@@ -399,7 +399,7 @@ class ManutenzioneTest(unittest.TestCase):
             scrittore = csv.DictWriter(file, COLONNE_PRECEDENTI, delimiter=";")
             scrittore.writeheader()
             scrittore.writerow(valori)
-        google = Mock()
+        google = Mock(id_foglio="foglio-test")
         _, righe = locale.leggi()
         chiave = manutenzione._chiave_stampa(righe[identificativo])
         google.leggi.return_value = COLONNE_PRECEDENTI, righe
@@ -444,7 +444,7 @@ class ManutenzioneTest(unittest.TestCase):
         locale = CatalogoLocale(dati / "catalogo_locale.csv")
         codice, link = "LDS2-EN019", "https://example.test/prezzo"
         _, riga = locale.registra({"ID scansione": "1", "Codice set": codice, "Scatola": "BOX01"})
-        google = Mock()
+        google = Mock(id_foglio="foglio-test")
         google.leggi.return_value = locale.leggi()
         preventivi = {manutenzione._chiave_stampa(riga): ("0.46", None, link, None)}
         with patch.multiple(manutenzione, FILE_CATALOGO=locale.percorso,
@@ -472,7 +472,7 @@ class ManutenzioneTest(unittest.TestCase):
         _, riga = locale.registra({"ID scansione": "1", "Codice set": "PHHY-IT093",
                                    "Set": "Ipernova Fotonica", "Rarità": "Common", "Lingua": "IT",
                                    "Prezzo Cardmarket (€)": "0.15", "Link Cardmarket": link_en})
-        google = Mock()
+        google = Mock(id_foglio="foglio-test")
         google.leggi.return_value = locale.leggi()
         tcg_link = "https://www.tcgplayer.com/product/480389"
         provider = Mock()
@@ -523,7 +523,7 @@ class ManutenzioneTest(unittest.TestCase):
         id_, codice, set_ = "000001", "LOB-EN001", "Legend of Blue Eyes White Dragon"
         _, riga = locale.registra({"ID scansione": id_, "Codice set": codice, "Set": set_, "Rarità": "Rare"})
         online = riga.copy()
-        google = Mock()
+        google = Mock(id_foglio="foglio-test")
         google.leggi.side_effect = lambda: (COLONNE, {id_: online.copy()})
         vecchio = ("1", "2", "https://example.test/rare-tcg", "https://example.test/rare-cm")
         nuovo = ("3", "4", "https://example.test/ultra-tcg", "https://example.test/ultra-cm")

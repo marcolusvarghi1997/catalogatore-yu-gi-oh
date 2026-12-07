@@ -6,7 +6,7 @@ from io import StringIO
 import json
 from zipfile import BadZipFile
 
-from archivio.file_locali import DATI, scrivi_atomico
+from archivio.file_locali import DATI, apri_lettura_condivisa, riprova_permesso, scrivi_atomico
 from archivio.foto import NOME_FOTO, bozze_foto, leggi_progressivo, valida_scatola
 from archivio.stato import PENDENTE, blocco_esclusivo, lavori_pronti, metadati_lavoro, scrivi_json
 
@@ -128,7 +128,8 @@ class CatalogoLocale:
             comando = f"/azzerascatola {scatola}" if scatola else "/azzeracatalogo"
             raise ValueError(f"Azzeramento in sospeso. Ripeti {comando} e conferma.")
         try:
-            contenuto = self.percorso.read_bytes().decode("utf-8-sig")
+            with riprova_permesso(apri_lettura_condivisa, self.percorso) as file:
+                contenuto = file.read().decode("utf-8-sig")
         except FileNotFoundError:
             return (), {}
         righe = list(csv.reader(StringIO(contenuto, newline=""), delimiter=";"))
