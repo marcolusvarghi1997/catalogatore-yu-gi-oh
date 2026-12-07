@@ -7,10 +7,11 @@ from urllib.parse import quote
 from archivio.file_locali import DATI
 
 from .schema import (
-    COLONNA_CARDMARKET, COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE, DA_RIGUARDARE, ESCLUSA, ESITO,
+    CODICE_CARTA, COLONNA_CARDMARKET, COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_VALORE,
+    DA_RIGUARDARE, ESCLUSA, ESITO,
     LINK_CARDMARKET, LINK_TCGPLAYER,
     I_STATO_COPIA, NUMERO, RINOMINA_COLONNE, VECCHIO_LINK, VECCHIO_PREZZO,
-    leggi_catalogo, riga_catalogo, testo_cella,
+    codice_carta_testo, leggi_catalogo, riga_catalogo, testo_cella,
     verifica_uguaglianza,
 )
 
@@ -44,6 +45,8 @@ def colonna_a1(numero):
 
 COLONNA_ESITO_A1 = colonna_a1(COLONNE.index(ESITO) + 1)
 COLONNA_COPIA_A1 = colonna_a1(I_STATO_COPIA + 1)
+I_CODICE_CARTA = COLONNE.index(CODICE_CARTA)
+FORMATO_CODICE_CARTA = {"numberFormat": {"type": "TEXT", "pattern": "@"}}
 COPIE_ATTIVE = f'({COLONNA_COPIA_A1}3:{COLONNA_COPIA_A1}<>"{ESCLUSA}")'
 STATISTICHE = (
     ETICHETTA_STATISTICHE, f'=SUMPRODUCT((A3:A<>"")*{COPIE_ATTIVE})', "", "Carte riconosciute",
@@ -56,11 +59,22 @@ STATISTICHE = (
 
 
 def valore_google(valore, colonna):
+    if colonna == CODICE_CARTA:
+        return codice_carta_testo(valore)
     if colonna in COLONNE_NUMERICHE and NUMERO.fullmatch(valore):
         numero = float(valore)
         if testo_cella(numero, colonna) == valore:
             return numero
     return valore
+
+
+def formato_testo_codici(foglio, prima_riga=2):
+    return {"repeatCell": {
+        "range": {"sheetId": foglio, "startRowIndex": prima_riga, "startColumnIndex": I_CODICE_CARTA,
+                  "endColumnIndex": I_CODICE_CARTA + 1},
+        "cell": {"userEnteredFormat": FORMATO_CODICE_CARTA},
+        "fields": "userEnteredFormat.numberFormat",
+    }}
 
 
 class CatalogoGoogle:
@@ -101,9 +115,9 @@ class CatalogoGoogle:
     def _url_valori(self, intervallo):
         return self.base + "/values/" + quote(intervallo, safe="")
 
-    def _valori(self, intervallo):
+    def _valori(self, intervallo, *, modo="UNFORMATTED_VALUE"):
         risposta = self.sessione.get(
-            self._url_valori(intervallo), params={"valueRenderOption": "UNFORMATTED_VALUE"}, timeout=15,
+            self._url_valori(intervallo), params={"valueRenderOption": modo}, timeout=15,
         )
         risposta.raise_for_status()
         return risposta.json().get("values", [])
@@ -128,14 +142,30 @@ class CatalogoGoogle:
             return (), {}
         intestazioni = tuple(righe[0])
         catalogo = leggi_catalogo(righe, "Google Sheets")
+        colonna_codice = CODICE_CARTA if CODICE_CARTA in intestazioni else "Passcode"
+        codici_da_verificare = {}
         for numero, (valori, riga) in enumerate(zip(righe[1:], catalogo.values(), strict=True), 2):
             originali = dict(zip(intestazioni, valori))
+            originale, codice = originali.get(colonna_codice), riga[I_CODICE_CARTA]
+            if originale != codice and len(codice) == 8 and codice.isascii() and codice.isdecimal():
+                codici_da_verificare[numero] = originale, codice
             for vecchio, colonna in ((ESITO, ESITO), (VECCHIO_PREZZO, COLONNA_TCGPLAYER),
                                      (VECCHIO_LINK, LINK_TCGPLAYER)):
                 indice = COLONNE.index(colonna)
                 prima = testo_cella(originali.get(vecchio), colonna)
                 if prima != riga[indice] and (colonna == ESITO or vecchio in originali):
                     self.celle_migrazione.append((numero, indice, riga[indice]))
+        if codici_da_verificare:
+            # La lettura non formattata restituisce anche il valore calcolato dalle formule.
+            colonna = colonna_a1(intestazioni.index(colonna_codice) + 1)
+            prima, ultima = min(codici_da_verificare), max(codici_da_verificare)
+            valori = self._valori(f"{SCHEDA}!{colonna}{prima + self.preambolo}:{colonna}{ultima + self.preambolo}",
+                                  modo="FORMULA")
+            for numero, valore in enumerate(valori, prima):
+                if valore and numero in codici_da_verificare:
+                    originale, codice = codici_da_verificare[numero]
+                    if valore[0] == originale:
+                        self.celle_migrazione.append((numero, I_CODICE_CARTA, codice))
         return intestazioni, catalogo
 
     def verifica_intestazioni(self):
@@ -145,10 +175,33 @@ class CatalogoGoogle:
         leggi_catalogo(righe[:1], "Google Sheets")
 
     def migra(self, intestazioni):
-        if intestazioni == COLONNE and self.statistiche_valide and not self.celle_migrazione:
+        aggiorna_struttura = intestazioni != COLONNE or not self.statistiche_valide
+        if not aggiorna_struttura and not self.celle_migrazione:
             return False
         self._riserva(2)
         foglio = self.griglia["sheetId"]
+        richieste = self._migrazione_struttura(foglio, intestazioni) if aggiorna_struttura else []
+        if aggiorna_struttura or any(indice == I_CODICE_CARTA for _, indice, _ in self.celle_migrazione):
+            richieste.append(formato_testo_codici(foglio))
+        for numero, indice, valore in self.celle_migrazione:
+            cella = {"userEnteredValue": {"stringValue": valore}} if valore else {}
+            campi = "userEnteredValue"
+            if indice == I_CODICE_CARTA:
+                cella["userEnteredFormat"] = FORMATO_CODICE_CARTA
+                campi += ",userEnteredFormat.numberFormat"
+            richieste.append({"updateCells": {
+                "start": {"sheetId": foglio, "rowIndex": numero, "columnIndex": indice},
+                "rows": [{"values": [cella]}], "fields": campi,
+            }})
+        risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": richieste})
+        risposta.raise_for_status()
+        self.griglia = None
+        self.preambolo = 1
+        self.statistiche_valide = True
+        self.celle_migrazione = []
+        return True
+
+    def _migrazione_struttura(self, foglio, intestazioni):
         ordine = [RINOMINA_COLONNE.get(colonna, colonna) for colonna in intestazioni]
         ordine.extend(colonna for colonna in COLONNE if colonna not in ordine)
         richieste = []
@@ -187,20 +240,8 @@ class CatalogoGoogle:
                             "cell": {"userEnteredFormat": {"wrapStrategy": "CLIP"}},
                             "fields": "userEnteredFormat.wrapStrategy"}},
         ])
-        for numero, indice, valore in self.celle_migrazione:
-            cella = {"userEnteredValue": {"stringValue": valore}} if valore else {}
-            richieste.append({"updateCells": {
-                "start": {"sheetId": foglio, "rowIndex": numero, "columnIndex": indice},
-                "rows": [{"values": [cella]}], "fields": "userEnteredValue",
-            }})
         richieste.extend(self._richieste_larghezze(inizializza=not intestazioni))
-        risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": richieste})
-        risposta.raise_for_status()
-        self.griglia = None
-        self.preambolo = 1
-        self.statistiche_valide = True
-        self.celle_migrazione = []
-        return True
+        return richieste
 
     def evidenzia_revisioni(self):
         risposta = self.sessione.get(
@@ -299,13 +340,16 @@ class CatalogoGoogle:
         if dimensioni["rowCount"] < ultima_riga:
             modifiche["rowCount"] = ultima_riga + 99
         if modifiche:
+            foglio = self.griglia["sheetId"]
+            richieste = [{"updateSheetProperties": {
+                "properties": {"sheetId": foglio, "gridProperties": modifiche},
+                "fields": ",".join("gridProperties." + chiave for chiave in modifiche),
+            }}]
+            if "rowCount" in modifiche:
+                richieste.append(formato_testo_codici(foglio, max(2, dimensioni["rowCount"])))
             risposta = self.sessione.post(
                 self.base + ":batchUpdate",
-                json={"requests": [{"updateSheetProperties": {
-                    "properties": {"sheetId": self.griglia["sheetId"], "gridProperties": modifiche},
-                    "fields": ",".join("gridProperties." + chiave for chiave in modifiche),
-                }}]},
-                timeout=15,
+                json={"requests": richieste}, timeout=15,
             )
             risposta.raise_for_status()
             dimensioni.update(modifiche)

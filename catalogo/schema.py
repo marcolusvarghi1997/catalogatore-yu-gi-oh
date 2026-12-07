@@ -120,6 +120,14 @@ def testo_cella(valore, colonna):
     return valore
 
 
+def codice_carta_testo(valore):
+    if type(valore) in (int, float) and 0 <= valore < 100_000_000 and int(valore) == valore:
+        return f"{int(valore):08d}"
+    if isinstance(valore, str) and re.fullmatch(r"[0-9]{1,7}", valore):
+        return valore.zfill(8)
+    return "" if valore is None else str(valore)
+
+
 def riga_catalogo(valori, intestazioni=COLONNE):
     if not valori:
         raise ValueError("ID scansione non valido.")
@@ -130,9 +138,7 @@ def riga_catalogo(valori, intestazioni=COLONNE):
 
 def riga_da_dati(dati):
     identificativo = normalizza_id_scansione(dati.get(PRIME_COLONNE[0], ""))
-    codice = dati.get(CODICE_CARTA, dati.get("Passcode", ""))
-    if isinstance(codice, (int, float)) and 0 <= codice < 100_000_000 and int(codice) == codice:
-        codice = f"{int(codice):08d}"
+    codice = codice_carta_testo(dati.get(CODICE_CARTA, dati.get("Passcode")))
     dati = dati | {CODICE_CARTA: codice,
                    COLONNA_EDIZIONE: dati.get(COLONNA_EDIZIONE, dati.get(TITOLO_ESTESO_EDIZIONE))}
     if VECCHIO_PREZZO in dati:

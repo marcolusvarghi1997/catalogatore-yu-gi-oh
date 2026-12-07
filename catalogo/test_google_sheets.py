@@ -300,13 +300,56 @@ class TestScritturaGoogle(TestCase):
         self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
                                   '(K3:K<>"DA RIGUARDARE")*(BL3:BL<>"Esclusa"))')
 
+    def test_codici_storici_diventano_testo_senza_toccare_le_formule(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        statistiche = [0 if valore.startswith("=") else valore for valore in STATISTICHE]
+        righe = [riga_da_dati({"ID scansione": numero, "Nome carta": "Kuriboh", "Codice set": "MRD-EN071",
+                              "Passcode": "04674609"}) for numero in ("1", "2", "3", "4")]
+        for riga, valore in zip(righe, (4674609, "4674609", 4674609, "04674609"), strict=True):
+            riga[3] = valore
+        with patch.object(catalogo, "_valori", side_effect=[
+            [statistiche, list(COLONNE), *righe], [[4674609], ["4674609"], ["=4674609"]],
+        ]) as leggi:
+            intestazioni, righe_lette = catalogo.leggi()
+        self.assertEqual([riga[3] for riga in righe_lette.values()], ["04674609"] * 4)
+        leggi.assert_called_with("'Carte'!D3:D5", modo="FORMULA")
+        self.assertTrue(catalogo.migra(intestazioni))
+        formato, numero, stringa = sessione.post.call_args.kwargs["json"]["requests"]
+        numero_formato = {"numberFormat": {"type": "TEXT", "pattern": "@"}}
+        self.assertEqual(formato, {"repeatCell": {
+            "range": {"sheetId": 7, "startRowIndex": 2, "startColumnIndex": 3, "endColumnIndex": 4},
+            "cell": {"userEnteredFormat": numero_formato},
+            "fields": "userEnteredFormat.numberFormat",
+        }})
+        for richiesta, indice in ((numero, 2), (stringa, 3)):
+            self.assertEqual(richiesta, {"updateCells": {
+                "start": {"sheetId": 7, "rowIndex": indice, "columnIndex": 3},
+                "rows": [{"values": [{"userEnteredValue": {"stringValue": "04674609"},
+                                      "userEnteredFormat": numero_formato}]}],
+                "fields": "userEnteredValue,userEnteredFormat.numberFormat",
+            }})
+
+    def test_nuove_righe_di_sheets_ereditano_il_formato_testo_del_codice(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
+        catalogo._riserva(101)
+        crescita, formato = sessione.post.call_args.kwargs["json"]["requests"]
+        self.assertEqual(crescita["updateSheetProperties"]["properties"]["gridProperties"], {"rowCount": 200})
+        self.assertEqual(formato["repeatCell"]["range"],
+                         {"sheetId": 7, "startRowIndex": 100, "startColumnIndex": 3, "endColumnIndex": 4})
+        self.assertEqual(formato["repeatCell"]["cell"]["userEnteredFormat"]["numberFormat"],
+                         {"type": "TEXT", "pattern": "@"})
+
     def test_completamento_scrive_solo_i_campi_scelti_e_conserva_gli_zeri(self):
         sessione = Mock()
         catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
         catalogo.griglia = {"sheetId": 7, "gridProperties": {"rowCount": 100, "columnCount": len(COLONNE)}}
         sessione.post.return_value.json.return_value = {"totalUpdatedCells": 2}
         with patch.object(catalogo, "_mantieni_altezze") as altezze:
-            catalogo.completa(8, {2: "Mago Nero", 4: "04674609"})
+            catalogo.completa(8, {2: "Mago Nero", 4: "4674609"})
         altezze.assert_called_once_with(8, 8)
         self.assertEqual(sessione.post.call_args_list[0], call(catalogo.base + "/values:batchUpdate", timeout=15, json={
             "valueInputOption": "RAW", "data": [
