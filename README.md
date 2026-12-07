@@ -65,7 +65,7 @@ L’app imposta lo zoom 2× già durante la messa a fuoco e seleziona il JPEG pi
 
 ## Comandi Telegram
 
-Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**, **🗂️ Archivio**, **🛠️ Manutenzione** e **⚙️ Impostazioni**. Se la barra di scrittura copre parte del menu, `/start` e `/help` aprono tutte le categorie con pulsanti in chat. I pulsanti aggiornano il menu nello stesso messaggio e **Categorie** riporta all’elenco. Puoi digitare direttamente qualsiasi comando, anche con i suoi parametri.
+Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **🃏 Carte**, **🗂️ Archivio**, **📊 Statistiche**, **🔎 Diagnostica**, **🛠️ Manutenzione** e **⚙️ Impostazioni**. Se la barra di scrittura copre parte del menu, `/start` e `/help` aprono tutte le categorie con pulsanti in chat. I pulsanti aggiornano il menu nello stesso messaggio e **Categorie** riporta all’elenco. Puoi digitare direttamente qualsiasi comando, anche con i suoi parametri.
 
 | Comando | Operazione |
 | --- | --- |
@@ -77,9 +77,10 @@ Il menu nativo mostra **📸 Scansione**, **🎥 Webcam**, **📊 Statistiche**,
 | `/stopscan` | Ferma la scansione a fine carta. Il bot avvisa anche quando raggiunge il totale o scade l’attesa. |
 | `/status` | Mostra avanzamento, ESP32, livello IR, comandi ai motori e al servo, fotocamera Android, display e stato dei servizi. A riposo verifica la seriale e acquisisce una foto. |
 | `/riepilogo`, `/ultima`, `/errori` | Mostrano l’esito, i dati dell’ultima carta e gli errori recenti. `/ultima` include nome, codice set, codice univoco della carta, ID scansione e scatola. |
-| `/codaocr` | Mostra quante carte attendono o stanno completando l’OCR. Il comando è anche in **📊 Statistiche**. |
-| `/terminali` | Con `Avvia catalogatore.cmd`, mostra l’ultima riga non vuota di ogni riquadro e scheda, con data e ora fino ai secondi. Il comando è anche in **📊 Statistiche**. |
+| `/codaocr` | Mostra quante carte attendono o stanno completando l’OCR. Il comando è anche in **🔎 Diagnostica**. |
+| `/terminali` | Con `Avvia catalogatore.cmd`, mostra l’ultima riga non vuota di ogni riquadro e scheda, con data e ora fino ai secondi. Il comando è anche in **🔎 Diagnostica**. |
 | `/turing` | Mostra gli stessi conteggi del display Turing, per la scatola in scansione oppure per tutte le scatole a scanner fermo. |
+| `/scatole` | In **📊 Statistiche**, mostra quante scatole hanno copie attive e, per ciascuna, quante copie contiene, quante sono riconosciute e il valore stimato per Cardmarket e TCGplayer, con il numero di copie quotate per fonte. Usa i prezzi salvati nel CSV e attribuisce le copie spostate alla destinazione. L’azzeramento del contatore di scansione conserva i conteggi della collezione. |
 | `/foto` | Scatta dal telefono Android USB a motori fermi. Durante una scansione aspetta la fine della carta in corso e mette in pausa la sessione fino all’invio. Una pausa manuale richiede comunque `/resumescan`. |
 | `/live` | Accende la webcam USB e mostra il pulsante per aprire la diretta nella Mini App. |
 | `/stoplive` | Chiude la diretta e libera la webcam. |

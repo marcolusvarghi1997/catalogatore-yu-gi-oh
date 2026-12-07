@@ -659,8 +659,7 @@ class TestBot(TestCase):
         self.assertTrue(all(nome.isascii() and nome.isalnum() for nome in bot.COMANDI))
         pulsanti = bot.tastiera("manutenzione")["inline_keyboard"]
         self.assertEqual([riga[0]["text"] for riga in pulsanti],
-                         ["/servo", "/motore", "/piattaforma", "/ciclorecupero", "/sincronizza",
-                          "/archiviapendente", "← Categorie"])
+                         ["/servo", "/motore", "/piattaforma", "/ciclorecupero", "← Categorie"])
         self.assertEqual(pulsanti[3][0]["callback_data"], "esegui:ciclorecupero")
         privato = {"chat": {"id": 123, "type": "private"}}
         for testo in ("/piattaforma", "/recupera", "/recupera_piattaforma"):
@@ -670,8 +669,8 @@ class TestBot(TestCase):
         self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/piattaforma altro"}, 123))
         self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/ciclo altro"}, 123))
 
-    def test_codaocr_conta_le_carte_in_coda_ed_e_nel_menu_statistiche(self):
-        pulsanti = bot.tastiera("statistiche")["inline_keyboard"]
+    def test_codaocr_conta_le_carte_in_coda_ed_e_nel_menu_diagnostica(self):
+        pulsanti = bot.tastiera("diagnostica")["inline_keyboard"]
         self.assertIn([{"text": "/codaocr", "callback_data": "esegui:codaocr"}], pulsanti)
         comando = {"chat": {"id": 123, "type": "private"}, "text": "/codaocr"}
         self.assertEqual(bot.comando_autorizzato(comando, 123), ("codaocr", None))
@@ -1231,10 +1230,13 @@ class TestBot(TestCase):
         self.assertEqual(diretta.return_value.ferma.call_count, 2)
         invii = [p for metodo, p in api_chiamate if metodo == "sendMessage"]
         self.assertEqual(len(invii), 1)
-        categorie = ["📸 Scansione", "🎥 Webcam", "📊 Statistiche", "🗂️ Archivio", "🛠️ Manutenzione", "⚙️ Impostazioni"]
+        categorie = ["📸 Scansione", "🎥 Webcam", "🃏 Carte", "🗂️ Archivio",
+                     "📊 Statistiche", "🔎 Diagnostica", "🛠️ Manutenzione", "⚙️ Impostazioni"]
         nativo, = [p for metodo, p in api_chiamate if metodo == "setMyCommands"]
         self.assertEqual([voce["description"] for voce in nativo["commands"]], categorie)
-        self.assertEqual([riga[0]["text"] for riga in invii[0]["reply_markup"]["inline_keyboard"]], [*categorie, "❌"])
+        tastiera = invii[0]["reply_markup"]["inline_keyboard"]
+        self.assertEqual([len(riga) for riga in tastiera], [2, 2, 2, 2, 1])
+        self.assertEqual([pulsante["text"] for riga in tastiera for pulsante in riga], [*categorie, "❌"])
         modifiche = [p for metodo, p in api_chiamate if metodo == "editMessageText"]
         self.assertEqual([p["message_id"] for p in modifiche], [81] * 5)
         self.assertIn("/snapshot", modifiche[0]["text"])
@@ -1243,8 +1245,76 @@ class TestBot(TestCase):
         self.assertEqual(modifiche[1]["reply_markup"]["inline_keyboard"][0][0]["web_app"],
                          {"url": "https://video.example.com"})
         self.assertIn("Scegli una categoria", modifiche[-1]["text"])
-        self.assertEqual(set(bot.COMANDI) - {"help", "start"},
-                         {nome for _, comandi in bot.CATEGORIE.values() for nome in comandi})
+        self.assertCountEqual(set(bot.COMANDI) - {"help", "start"},
+                              [nome for _, comandi in bot.CATEGORIE.values() for nome in comandi])
+
+    def test_scatole_conta_le_copie_attive_nella_scatola_corrente_e_somma_i_prezzi_per_fonte(self):
+        self.assertIn("Nessuna scatola con copie attive.", bot.pagina_scatole()[0])
+        locale = bot.CatalogoLocale(bot.FILE_CATALOGO)
+        carta = {"Nome carta": "Kuriboh", "Codice set": "ABC-IT001", bot.CODICE_CARTA: "12345678"}
+        cm, tcg = bot.COLONNA_CARDMARKET, bot.COLONNA_TCGPLAYER
+        copie = [
+            carta | {"Scatola": "BOX01", cm: "0.10", tcg: "1.25"},
+            carta | {"Scatola": "BOX02", bot.SCATOLA_DESTINAZIONE: "box01", cm: "0.20", tcg: "n.d."},
+            carta | {"Scatola": "BOX01", bot.ESITO: bot.DA_RIGUARDARE},
+            {"Scatola": "BOX02", tcg: "0"},
+            {"Scatola": "BOX01", bot.STATO_COPIA: bot.ESCLUSA, cm: "99", tcg: "99"},
+            {"Scatola": "BOX03", bot.STATO_COPIA: bot.ESCLUSA, cm: "99", tcg: "99"},
+        ]
+        for identificativo, copia in enumerate(copie, 1):
+            locale.registra({"ID scansione": str(identificativo), **copia})
+        locale.stato_scatola("BOX01", azzera=True)
+
+        testo, _ = bot.pagina_scatole()
+        self.assertIn("Scatole catalogate · 2", testo)
+        self.assertIn("BOX01 · Copie 3 · Riconosciute 2\nCardmarket · 0,30 € (2/3 con prezzo)\n"
+                      "TCGplayer · 1,25 € (1/3 con prezzo)", testo)
+        self.assertIn("BOX02 · Copie 1 · Riconosciute 0\nCardmarket · Nessun prezzo\n"
+                      "TCGplayer · 0,00 € (1/1 con prezzo)", testo)
+        self.assertNotIn("BOX03", testo)
+
+    def test_scatole_risponde_nella_chat_privata_da_comando_e_menu_e_sfoglia_le_pagine(self):
+        locale = bot.CatalogoLocale(bot.FILE_CATALOGO)
+        for numero in (3, 1, 2):
+            locale.registra({"ID scansione": str(numero), "Scatola": f"BOX{numero:02d}"})
+        chat = {"id": 123, "type": "private"}
+        aggiornamenti = [{"update_id": id_, "message": {"chat": origine, "message_id": id_, "text": testo}}
+                        for id_, (origine, testo) in enumerate(((chat | {"id": 456}, "/scatole"),
+                                                               (chat | {"type": "group"}, "/scatole"),
+                                                               (chat, "/scatole"), (chat, "/statistiche")), 1)]
+        risposte = []
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                passo = payload["offset"]
+                if passo == 0:
+                    return aggiornamenti
+                azioni = {5: ("esegui:scatole", 123), 6: ("scatolepagina:1", 456),
+                          7: ("scatolepagina:1", 123), 8: ("scatolepagina:0", 123)}
+                if passo not in azioni:
+                    raise KeyboardInterrupt
+                azione, utente = azioni[passo]
+                return [{"update_id": passo, "callback_query": {
+                    "id": str(passo), "from": {"id": utente}, "data": azione,
+                    "message": {"chat": chat, "from": {"id": 99}, "message_id": 81,
+                                "reply_markup": risposte[-1]["reply_markup"]},
+                }}]
+            if metodo in {"sendMessage", "editMessageText"}:
+                risposte.append(payload)
+
+        with patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "OPZIONI_PER_PAGINA", 2):
+            self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
+        diretto, menu, prima, seconda, ritorno = risposte
+        self.assertIn([{"text": "/scatole", "callback_data": "esegui:scatole"}],
+                      menu["reply_markup"]["inline_keyboard"])
+        self.assertEqual(diretto["text"], prima["text"])
+        self.assertIn("Pagina 1 di 2", prima["text"])
+        self.assertLess(prima["text"].index("BOX01"), prima["text"].index("BOX02"))
+        self.assertNotIn("BOX03", prima["text"])
+        self.assertIn("Pagina 2 di 2", seconda["text"])
+        self.assertIn("BOX03", seconda["text"])
+        self.assertEqual(ritorno["text"], prima["text"])
+        self.assertEqual([risposta["message_id"] for risposta in (prima, seconda, ritorno)], [81] * 3)
 
     def test_terminali_risponde_in_privato_da_comando_e_menu_con_le_righe_correnti(self):
         chat = {"id": 123, "type": "private"}
@@ -1256,7 +1326,7 @@ class TestBot(TestCase):
         aggiornamenti = [{"update_id": id_, "message": {
             "chat": origine, "message_id": id_, "text": "/terminali",
         }} for id_, origine in enumerate((chat | {"id": 456}, chat | {"type": "group"}, chat), 1)]
-        for id_, azione, utente in ((4, "menu:statistiche", 123), (5, "esegui:terminali", 456),
+        for id_, azione, utente in ((4, "menu:diagnostica", 123), (5, "esegui:terminali", 456),
                                     (6, "esegui:terminali", 123)):
             aggiornamenti.append({"update_id": id_, "callback_query": {
                 "id": str(id_), "from": {"id": utente}, "data": azione,

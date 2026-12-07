@@ -1,9 +1,10 @@
 """Risponde ai comandi Telegram e inoltra foto da verificare ed errori del catalogatore."""
 
-from collections import deque
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
+from decimal import Decimal
 from functools import lru_cache, partial
 from hashlib import blake2s
 from html import escape
@@ -43,8 +44,8 @@ from catalogo.correzioni import opzioni_completamento
 from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
 from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, CatalogoOccupato
 from catalogo.schema import (
-    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, DA_RIGUARDARE, ESCLUSA, ESITO, SCATOLA_DESTINAZIONE, STATO_COPIA,
-    campi_mancanti, carta_capovolta,
+    CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_CARDMARKET, COLONNA_TCGPLAYER, COLONNE, DA_RIGUARDARE, ESCLUSA,
+    ESITO, I_STATO_COPIA, NUMERO, SCATOLA_DESTINAZIONE, STATO_COPIA, campi_mancanti, carta_capovolta, scatola_corrente,
 )
 from catalogo.sincronizzazione import (
     FASE_SINCRONIZZAZIONE, CatalogoSincronizzato, errore_sheets_temporaneo, esegui_sincronizzazione,
@@ -477,6 +478,42 @@ def pagina_revisione(pagina=0):
     dettaglio = (f"Scansioni da verificare · {len(righe)}\nPagina {pagina + 1} di {ultima + 1}"
                  if righe else "Nessuna scansione da verificare.")
     return messaggio("Carte da rivedere", dettaglio), {"inline_keyboard": pulsanti}
+
+
+def pagina_scatole(pagina=0):
+    _, righe = CatalogoLocale(FILE_CATALOGO).leggi()
+    scatole = defaultdict(list)
+    for riga in righe.values():
+        if riga[I_STATO_COPIA] != ESCLUSA and (scatola := scatola_corrente(riga)):
+            scatole[scatola].append(riga)
+
+    ultima = max(0, (len(scatole) - 1) // OPZIONI_PER_PAGINA)
+    pagina = min(pagina, ultima)
+    inizio = pagina * OPZIONI_PER_PAGINA
+    dettaglio = [f"Scatole catalogate · {len(scatole)}" if scatole else "Nessuna scatola con copie attive."]
+    if ultima:
+        dettaglio[0] += f"\nPagina {pagina + 1} di {ultima + 1}"
+    fonti = (("Cardmarket", COLONNE.index(COLONNA_CARDMARKET)), ("TCGplayer", COLONNE.index(COLONNA_TCGPLAYER)))
+    for scatola in sorted(scatole)[inizio:inizio + OPZIONI_PER_PAGINA]:
+        copie = scatole[scatola]
+        riconosciute = sum(dati[ESITO] != DA_RIGUARDARE and not campi_mancanti(dati)
+                          for dati in (dict(zip(COLONNE, riga)) for riga in copie))
+        blocco = [f"{scatola} · Copie {len(copie)} · Riconosciute {riconosciute}"]
+        for fonte, indice in fonti:
+            prezzi = [Decimal(riga[indice]) for riga in copie if NUMERO.fullmatch(riga[indice])]
+            valore = f"{sum(prezzi):.2f}".replace(".", ",") if prezzi else None
+            blocco.append(f"{fonte} · {valore} € ({len(prezzi)}/{len(copie)} con prezzo)"
+                          if prezzi else f"{fonte} · Nessun prezzo")
+        dettaglio.append("\n".join(blocco))
+
+    navigazione = []
+    if pagina:
+        navigazione.append({"text": "‹ Indietro", "callback_data": f"scatolepagina:{pagina - 1}"})
+    if pagina < ultima:
+        navigazione.append({"text": "Avanti ›", "callback_data": f"scatolepagina:{pagina + 1}"})
+    pulsanti = [navigazione] if navigazione else []
+    pulsanti.append([{"text": "← Statistiche", "callback_data": "menu:statistiche"}])
+    return messaggio("Scatole del catalogo locale", *dettaglio), {"inline_keyboard": pulsanti}
 
 
 def invia_catalogo_csv(token, chat_id):
@@ -2035,6 +2072,9 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
             elif comando == "rivedi":
                 testo, menu = pagina_revisione()
                 riuscito = True
+            elif comando == "scatole":
+                testo, menu = pagina_scatole()
+                riuscito = True
             elif comando == "puliscichat":
                 testo = pulisci_chat(token, chat_id, ricevuto["message_id"])
                 modifica = None
@@ -2157,13 +2197,21 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
             return
         if azione == "menu" and (not voce or voce in CATEGORIE):
             mostra_menu(voce or None, id_messaggio)
-        elif azione in {"rivedipagina", "apririvedi"}:
+        elif azione in {"rivedipagina", "scatolepagina", "apririvedi"}:
             if (str(origine.get("from", {}).get("id")) != token.partition(":")[0]
                     or not pulsante_presente(origine, callback["data"])):
                 return
             if azione == "rivedipagina" and re.fullmatch(r"[0-9]{1,6}", voce):
                 testo, menu = pagina_revisione(int(voce))
                 invia(testo, menu=menu, modifica=id_messaggio)
+            elif azione == "scatolepagina" and re.fullmatch(r"[0-9]{1,6}", voce):
+                try:
+                    testo, menu = pagina_scatole(int(voce))
+                except (OSError, ValueError) as errore:
+                    registra_problema("Elaborazione di /scatole non riuscita", errore)
+                    invia(messaggio("Dati temporaneamente non disponibili", "Riprova tra poco con /scatole."))
+                else:
+                    invia(testo, menu=menu, modifica=id_messaggio)
             elif azione == "apririvedi" and re.fullmatch(ID_SCANSIONE, voce):
                 esito = invia_foto_carta(token, chat_id, voce, gestione=True)
                 if esito:

@@ -23,6 +23,7 @@ COMANDI = {
     "sincronizza": "Allinea CSV e Google Sheets",
     "catalogo": "Invia il link al catalogo su Google Sheets",
     "catalogocsv": "Invia il catalogo locale aggiornato come file CSV",
+    "scatole": "Mostra copie, riconoscimenti e valore stimato per scatola",
     "servo": "Esegui un ciclo completo del servomotore",
     "motore": "Aziona il motore DC al 60% PWM per 0,5 s",
     "piattaforma": "Apri e richiudi la piattaforma, poi verifica l’IR",
@@ -41,11 +42,13 @@ COMANDI = {
 }
 
 CATEGORIE = {
-    "scansione": ("📸 Scansione", ("startscan", "pausescan", "resumescan", "stopscan", "status", "foto", "pendente")),
+    "scansione": ("📸 Scansione", ("startscan", "pausescan", "resumescan", "stopscan", "status", "foto")),
     "webcam": ("🎥 Webcam", ("live", "stoplive", "snapshot", "livestatus")),
-    "statistiche": ("📊 Statistiche", ("riepilogo", "turing", "codaocr", "ultima", "errori", "terminali")),
-    "archivio": ("🗂️ Archivio", ("rivedi", "fotocarta", "spostacarta", "backup", "catalogo", "catalogocsv", "aggiornavalori")),
-    "manutenzione": ("🛠️ Manutenzione", ("servo", "motore", "piattaforma", "ciclorecupero", "sincronizza", "archiviapendente")),
+    "carte": ("🃏 Carte", ("rivedi", "ultima", "fotocarta", "spostacarta")),
+    "archivio": ("🗂️ Archivio", ("catalogo", "catalogocsv", "aggiornavalori", "sincronizza", "backup")),
+    "statistiche": ("📊 Statistiche", ("scatole", "riepilogo", "turing")),
+    "diagnostica": ("🔎 Diagnostica", ("pendente", "archiviapendente", "codaocr", "errori", "terminali")),
+    "manutenzione": ("🛠️ Manutenzione", ("servo", "motore", "piattaforma", "ciclorecupero")),
     "impostazioni": ("⚙️ Impostazioni", ("azzeracontatore", "azzerascatola", "azzeracatalogo",
                                       "azzeraconferma", "puliscichat")),
 }
@@ -53,8 +56,8 @@ CATEGORIE = {
 
 def tastiera(categoria=None):
     if categoria is None:
-        righe = [[{"text": titolo, "callback_data": f"menu:{nome}"}]
-                 for nome, (titolo, _) in CATEGORIE.items()]
+        pulsanti = [{"text": titolo, "callback_data": f"menu:{nome}"} for nome, (titolo, _) in CATEGORIE.items()]
+        righe = [pulsanti[i:i + 2] for i in range(0, len(pulsanti), 2)]
     else:
         _, comandi = CATEGORIE[categoria]
         righe = [[{"text": f"/{nome}", "callback_data": f"esegui:{nome}"}] for nome in comandi]
