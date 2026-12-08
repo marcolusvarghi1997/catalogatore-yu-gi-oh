@@ -1178,6 +1178,25 @@ class TestBot(TestCase):
                                   "Fase · OCR\nNuovo errore &lt;OCR&gt; &amp; rete"])
         self.assertEqual(cursore["errori"], len(vecchio + nuovo))
 
+    def test_non_inoltra_il_csv_occupato_e_avanza_il_cursore(self):
+        occupato = "OSError: CSV locale occupato."
+        for fase in ("OCR scansione 000001", bot.FASE_SINCRONIZZAZIONE):
+            bot.registra_errore(fase, occupato, self.errori)
+        bot.registra_errore("OCR scansione 000001", "OSError: disco non accessibile", self.errori)
+        cursore = {}
+        invia = Mock(return_value={"message_id": 21, "date": int(bot.time())})
+        rimuovi = Mock()
+
+        for _ in range(2):
+            bot.inoltra_errori(invia, cursore, cursore.update, rimuovi)
+
+        invia.assert_called_once()
+        self.assertIn("OSError: disco non accessibile", invia.call_args.args[0])
+        self.assertEqual(cursore["errori"], self.errori.stat().st_size)
+        self.assertEqual(cursore["errori_sync"], [])
+        self.assertEqual(self.errori.read_text(encoding="utf-8").count(occupato), 2)
+        rimuovi.assert_not_called()
+
     def test_con_la_risincronizzazione_rimuove_solo_gli_avvisi_sheets_e_ritenta_la_cancellazione(self):
         fase = bot.FASE_SINCRONIZZAZIONE
         bot.registra_errore(fase, "ReadTimeout: prima sincronizzazione fallita", self.errori)

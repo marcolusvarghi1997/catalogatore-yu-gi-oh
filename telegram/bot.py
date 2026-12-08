@@ -1815,7 +1815,9 @@ def inoltra_errori(invia, cursore, conferma, rimuovi):
                         istante = int(datetime.fromisoformat(evento["data"]).timestamp() * 1_000_000_000)
                     except (ValueError, OverflowError, OSError):
                         istante = time_ns()
-                if evento.get("inoltra_telegram") is not False and (istante is None or istante >= sincronizzato):
+                if (evento["messaggio"] != "OSError: CSV locale occupato."
+                        and evento.get("inoltra_telegram") is not False
+                        and (istante is None or istante >= sincronizzato)):
                     inviato = invia(messaggio("Errore del catalogatore", testo_errore(evento)))
                     if istante is not None:
                         attivi = [*attivi, [inviato["message_id"], istante, inviato["date"]]]
