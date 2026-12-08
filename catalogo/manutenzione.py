@@ -19,10 +19,11 @@ from archivio.stato import (
 )
 
 from .cardmarket import quotazioni_euro
+from .correzioni import carica_catalogo, dati_stampa_mancanti
 from .google_sheets import CatalogoGoogle
 from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, leggi_azzeramento
 from .schema import (
-    CELLE_VALORE, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESCLUSA, ESITO, I_SCATOLA, I_STATO_COPIA, NUMERO,
+    CELLE_VALORE, CODICE_CARTA, COLONNE, COLONNE_VALORE, DA_RIGUARDARE, ESCLUSA, ESITO, I_SCATOLA, I_STATO_COPIA, NUMERO,
     scatola_corrente, testo_cella,
 )
 from .sincronizzazione import CatalogoSincronizzato, I_EDITABILI, I_FONTE, MANUALE, salva_conteggi_sheets
@@ -261,6 +262,31 @@ def _valutabile(riga):
     return not rarita or not opzioni or rarita in {opzione.strip().casefold() for opzione in opzioni.split(",")}
 
 
+def _stampe_manuali_cardmarket(righe):
+    manuali = (dict(zip(COLONNE, riga)) for riga in righe
+               if riga[I_FONTE] == MANUALE and not riga[I_SET] and riga[I_CODICE]
+               and riga[I_STATO_COPIA] != ESCLUSA and riga[COLONNE.index(ESITO)] != DA_RIGUARDARE)
+    candidati = [riga for riga in manuali if riga[CODICE_CARTA]]
+    if not candidati:
+        return {}
+    catalogo = carica_catalogo()
+    stampe = {}
+    for riga in candidati:
+        codice = riga["Codice set"].strip().upper()
+        lingua = riga["Lingua"].strip().upper() or lingua_stampa(codice)
+        riscontro = dati_stampa_mancanti(catalogo, riga)
+        if not riscontro.get("Set") and lingua in {"IT", "FR", "DE", "ES", "PT"}:
+            inglese = re.sub(rf"-{lingua}(?=[A-Z]{{0,2}}[0-9]+$)", "-EN", codice)
+            if inglese != codice:
+                riscontro = dati_stampa_mancanti(catalogo, riga | {"Codice set": inglese})
+                codice = inglese
+        if riscontro.get("Set"):
+            dati = riga | riscontro
+            stampe[riga["ID scansione"]] = Stampa(codice, dati["Set"], dati["Rarità"].strip(),
+                                                lingua, dati["Nome catalogo EN"])
+    return stampe
+
+
 def aggiorna_valori(preventivi=None, *, pubblica=None):
     locale = CatalogoLocale(FILE_CATALOGO)
     if pubblica is None:
@@ -269,24 +295,28 @@ def aggiorna_valori(preventivi=None, *, pubblica=None):
         _, righe = locale.leggi()
     da_valutare = {identificativo: _chiave_stampa(riga)
                    for identificativo, riga in righe.items() if _valutabile(riga)}
+    solo_cardmarket = _stampe_manuali_cardmarket(righe.values())
     preventivi = {} if preventivi is None else preventivi
     da_cercare = (None,) * len(COLONNE_VALORE)
-    mancanti = dict.fromkeys(chiave for chiave in da_valutare.values()
-                             if None in preventivi.get(chiave, da_cercare))
+    tcg_da_cercare = {chiave for chiave in da_valutare.values() if preventivi.get(chiave, da_cercare)[0] is None}
+    da_valutare.update(solo_cardmarket)
+    cm_da_cercare = {chiave for chiave in da_valutare.values() if None in preventivi.get(chiave, da_cercare)[1:3]}
+    mancanti = tcg_da_cercare | cm_da_cercare
     if mancanti:
         inglesi = leggi_carte(CATALOGO_EN)
-        equivalenti = equivalenti_inglesi(mancanti, inglesi, leggi_carte(CATALOGO_IT))
+        italiane = leggi_carte(CATALOGO_IT)
+        equivalenti = equivalenti_inglesi(mancanti, inglesi, italiane)
         with requests.Session() as sessione:
             tcgplayer = TCGPlayer(sessione)
-            cm_da_cercare = [chiave for chiave in mancanti if None in preventivi.get(chiave, da_cercare)[1:3]]
             cardmarket = {}
             if cm_da_cercare:
                 try:
-                    cardmarket = quotazioni_euro(sessione, cm_da_cercare, inglesi=inglesi, equivalenti=equivalenti)
+                    cardmarket = quotazioni_euro(sessione, cm_da_cercare, inglesi=inglesi, italiane=italiane,
+                                                 equivalenti=equivalenti)
                 except (OSError, ValueError, KeyError, TypeError) as errore:
                     print(f"Cardmarket non disponibile per questo aggiornamento · {type(errore).__name__}")
             cambio = None
-            if any(preventivi.get(chiave, da_cercare)[0] is None for chiave in mancanti):
+            if tcg_da_cercare:
                 try:
                     cambio = cambio_usd(sessione)
                 except (OSError, ValueError, ArithmeticError, ElementTree.ParseError) as errore:
@@ -296,7 +326,7 @@ def aggiorna_valori(preventivi=None, *, pubblica=None):
                 stampa = equivalenti.get(chiave)
                 if stampa is None and chiave.lingua in ("", "EN"):
                     stampa = StampaInglese(chiave.codice, chiave.set, chiave.nome_en)
-                if valore is None and cambio is not None and stampa is not None:
+                if chiave in tcg_da_cercare and cambio is not None and stampa is not None:
                     valore, link = minimo_euro(tcgplayer, stampa.codice, stampa.set, cambio, chiave.rarita, stampa.nome)
                 low, avg, link_cm = cardmarket.get(chiave, (low, avg, link_cm))
                 preventivi[chiave] = valore, low, avg, link, link_cm
@@ -305,6 +335,8 @@ def aggiorna_valori(preventivi=None, *, pubblica=None):
         prezzo = preventivi.get(chiave)
         if prezzo is None:
             continue
+        if identificativo in solo_cardmarket:
+            prezzo = (None, *prezzo[1:3], None, prezzo[4])
         riga = righe[identificativo]
         prezzo = _prezzi_da_scrivere(riga, prezzo)
         if _prezzi_diversi(riga, prezzo):

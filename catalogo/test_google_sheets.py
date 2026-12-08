@@ -29,7 +29,7 @@ class TestScritturaGoogle(TestCase):
                                               "startColumnIndex": 6, "endColumnIndex": 7}])
         self.assertEqual(manuale["booleanRule"]["condition"]["values"],
                          [{"userEnteredValue": '=AND(ISNUMBER($G3);$J3="")'}])
-        self.assertEqual([r["addConditionalFormatRule"]["index"] for r in richieste], [0, 1, 1, 1])
+        self.assertEqual([r["addConditionalFormatRule"]["index"] for r in richieste], [0, 1, 1, 1, 1])
         regola = richieste[1]["addConditionalFormatRule"]["rule"]
         self.assertEqual(regola["ranges"], [{"sheetId": 7, "startRowIndex": 2, "endColumnIndex": len(COLONNE)}])
         self.assertEqual(regola["booleanRule"]["condition"]["values"], [{"userEnteredValue": '=$L3="DA RIGUARDARE"'}])
@@ -51,7 +51,12 @@ class TestScritturaGoogle(TestCase):
         formula, = tcg["booleanRule"]["condition"]["values"]
         self.assertIn("ISNUMBER($G3);", formula["userEnteredValue"])
         self.assertIn('<>"EN"', formula["userEnteredValue"])
-        scheda["conditionalFormats"] = [manuale, tcg, capovolta, regola]
+        stima = richieste[4]["addConditionalFormatRule"]["rule"]
+        self.assertEqual(stima["ranges"], [{"sheetId": 7, "startRowIndex": 2,
+                                           "startColumnIndex": 7, "endColumnIndex": 9}])
+        self.assertEqual(stima["booleanRule"]["condition"]["values"],
+                         [{"userEnteredValue": '=RIGHT($K3;17)="#stima-cardmarket"'}])
+        scheda["conditionalFormats"] = [manuale, tcg, capovolta, regola, stima]
         for regola in scheda["conditionalFormats"]:
             regola["ranges"] = [{"startColumnIndex": 0} | regola["ranges"][0] | {"endRowIndex": 1001}]
         google.evidenzia_revisioni()
@@ -64,7 +69,7 @@ class TestScritturaGoogle(TestCase):
             "properties": {"sheetId": 7, "gridProperties": {"frozenColumnCount": 3}},
             "fields": "gridProperties.frozenColumnCount",
         })
-        self.assertEqual([r["updateConditionalFormatRule"]["index"] for r in aggiornamenti[1:]], [0, 3, 2, 1])
+        self.assertEqual([r["updateConditionalFormatRule"]["index"] for r in aggiornamenti[1:]], [0, 3, 2, 1, 4])
 
     def test_scheda_vuota_disponibile_per_inizializzazione(self):
         sessione = Mock()

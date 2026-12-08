@@ -46,7 +46,8 @@ from catalogo.google_sheets import CatalogoGoogle, id_foglio_configurato
 from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, CatalogoOccupato
 from catalogo.schema import (
     CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNE, COLONNE_PREZZO, DA_RIGUARDARE, ESCLUSA,
-    ESITO, I_STATO_COPIA, NUMERO, SCATOLA_DESTINAZIONE, STATO_COPIA, campi_mancanti, carta_capovolta, scatola_corrente,
+    ESITO, I_STATO_COPIA, LINK_CARDMARKET, NUMERO, SCATOLA_DESTINAZIONE, STATO_COPIA, SUFFISSO_STIMA_CARDMARKET,
+    campi_mancanti, carta_capovolta, scatola_corrente,
 )
 from catalogo.sincronizzazione import (
     FASE_SINCRONIZZAZIONE, CatalogoSincronizzato, errore_sheets_temporaneo, esegui_sincronizzazione,
@@ -523,15 +524,20 @@ def pagina_scatole(pagina=0):
         dettaglio[0] += f"\nPagina {pagina + 1} di {ultima + 1}"
     fonti = tuple(zip(("TCGplayer", "Cardmarket Low", "Cardmarket Avg"),
                       (COLONNE.index(colonna) for colonna in COLONNE_PREZZO), strict=True))
+    indice_link_cm = COLONNE.index(LINK_CARDMARKET)
     for scatola in sorted(scatole)[inizio:inizio + OPZIONI_PER_PAGINA]:
         copie = scatole[scatola]
         riconosciute = sum(dati[ESITO] != DA_RIGUARDARE and not campi_mancanti(dati)
                           for dati in (dict(zip(COLONNE, riga)) for riga in copie))
         blocco = [f"{scatola} · Copie {len(copie)} · Riconosciute {riconosciute}"]
         for fonte, indice in fonti:
-            prezzi = [Decimal(riga[indice]) for riga in copie if NUMERO.fullmatch(riga[indice])]
+            quotate = [riga for riga in copie if NUMERO.fullmatch(riga[indice])]
+            prezzi = [Decimal(riga[indice]) for riga in quotate]
+            stime = sum(riga[indice_link_cm].endswith(SUFFISSO_STIMA_CARDMARKET) for riga in quotate
+                        if fonte != "TCGplayer")
+            dettaglio_stime = f", stime {stime}" if stime else ""
             valore = f"{sum(prezzi):.2f}".replace(".", ",") if prezzi else None
-            blocco.append(f"{fonte} · {valore} € ({len(prezzi)}/{len(copie)} con prezzo)"
+            blocco.append(f"{fonte} · {valore} € ({len(prezzi)}/{len(copie)} con prezzo{dettaglio_stime})"
                           if prezzi else f"{fonte} · Nessun prezzo")
         dettaglio.append("\n".join(blocco))
 

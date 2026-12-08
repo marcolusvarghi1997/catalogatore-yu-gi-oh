@@ -388,6 +388,30 @@ class ManutenzioneTest(unittest.TestCase):
         google.scrivi_valori.assert_called_once_with({2: (None, "0.6", "0.8", None, link)})
         self.assertEqual(locale.leggi()[1][id_][CELLE_VALORE], ["2.5", "0.6", "0.8", "", link])
 
+    def test_riga_manuale_con_codice_e_passcode_riscontrati_aggiorna_solo_cardmarket(self):
+        dati = Path(self.enterContext(TemporaryDirectory()))
+        locale = CatalogoLocale(dati / "catalogo_locale.csv")
+        campi = {"Codice set": "BACH-IT071", "Nome carta": "Guscio Dinomorfia",
+                 "Fonte riconoscimento": "Modifica manuale", "Prezzo TCGplayer (€)": "2.5"}
+        _, riga = locale.registra({"ID scansione": "1", CODICE_CARTA: "25419323", **campi})
+        locale.registra({"ID scansione": "2", CODICE_CARTA: "47247413", **campi})
+        catalogo = Mock(nomi={"GUSCIODINOMORFIA": {25419323}}, stampe={"BACHEN071": [(25419323, {})]})
+        catalogo.dati_catalogo.return_value = {
+            "Set": "Battle of Chaos", "Rarità": "Common", "Nome catalogo EN": "Dinomorphia Shell",
+        }
+        chiave = manutenzione.Stampa("BACH-EN071", "Battle of Chaos", "Common", "IT", "Dinomorphia Shell")
+        link = "https://www.cardmarket.com/en/YuGiOh/Products?idProduct=101"
+        pubblica = Mock(return_value=1)
+        with patch.object(manutenzione, "FILE_CATALOGO", locale.percorso), \
+                patch.object(manutenzione, "carica_catalogo", return_value=catalogo), \
+                patch.object(manutenzione, "leggi_carte", return_value=[]), \
+                patch.object(manutenzione, "quotazioni_euro", return_value={chiave: ("0.12", "0.31", link)}), \
+                patch.object(manutenzione, "minimo_euro") as tcg:
+            self.assertEqual(manutenzione.aggiorna_valori(pubblica=pubblica), (1, 1))
+        tcg.assert_not_called()
+        pubblica.assert_called_once_with({riga[0]: (manutenzione._edizione(riga),
+                                                     (None, "0.12", "0.31", None, link))})
+
     def test_migra_e_aggiorna_cardmarket_anche_con_bce_irraggiungibile(self):
         dati = Path(self.enterContext(TemporaryDirectory()))
         locale = CatalogoLocale(dati / "catalogo_locale.csv")

@@ -1366,7 +1366,8 @@ class TestBot(TestCase):
         carta = {"Nome carta": "Kuriboh", "Codice set": "ABC-IT001", bot.CODICE_CARTA: "12345678"}
         tcg, low, avg = bot.COLONNE_PREZZO
         copie = [
-            carta | {"Scatola": "BOX01", low: "0.10", avg: "0.20", tcg: "1.25"},
+            carta | {"Scatola": "BOX01", low: "0.10", avg: "0.20", tcg: "1.25",
+                     bot.LINK_CARDMARKET: f"https://example.test/1{bot.SUFFISSO_STIMA_CARDMARKET}"},
             carta | {"Scatola": "BOX02", bot.SCATOLA_DESTINAZIONE: "box01", low: "0.20", avg: "0.30", tcg: "n.d."},
             carta | {"Scatola": "BOX01", bot.ESITO: bot.DA_RIGUARDARE},
             {"Scatola": "BOX02", tcg: "0"},
@@ -1380,7 +1381,8 @@ class TestBot(TestCase):
         testo, _ = bot.pagina_scatole()
         self.assertIn("Scatole catalogate · 2", testo)
         self.assertIn("BOX01 · Copie 3 · Riconosciute 2\nTCGplayer · 1,25 € (1/3 con prezzo)\n"
-                      "Cardmarket Low · 0,30 € (2/3 con prezzo)\nCardmarket Avg · 0,50 € (2/3 con prezzo)", testo)
+                      "Cardmarket Low · 0,30 € (2/3 con prezzo, stime 1)\n"
+                      "Cardmarket Avg · 0,50 € (2/3 con prezzo, stime 1)", testo)
         self.assertIn("BOX02 · Copie 1 · Riconosciute 0\nTCGplayer · 0,00 € (1/1 con prezzo)\n"
                       "Cardmarket Low · Nessun prezzo\nCardmarket Avg · Nessun prezzo", testo)
         self.assertNotIn("BOX03", testo)

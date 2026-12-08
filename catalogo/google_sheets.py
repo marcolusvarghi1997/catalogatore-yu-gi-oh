@@ -14,7 +14,7 @@ from .schema import (
     CODICE_CARTA, COLONNA_CARDMARKET_LOW, COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_PREZZO, COLONNE_VALORE,
     DA_RIGUARDARE, ESCLUSA, ESITO,
     LINK_CARDMARKET, LINK_TCGPLAYER,
-    I_STATO_COPIA, NUMERO, RINOMINA_COLONNE, VECCHIO_CARDMARKET, VECCHIO_LINK, VECCHIO_PREZZO,
+    I_STATO_COPIA, NUMERO, RINOMINA_COLONNE, SUFFISSO_STIMA_CARDMARKET, VECCHIO_CARDMARKET, VECCHIO_LINK, VECCHIO_PREZZO,
     codice_carta_testo, leggi_catalogo, riga_catalogo, testo_cella,
     verifica_uguaglianza,
 )
@@ -332,6 +332,11 @@ class CatalogoGoogle:
         )
         arancione = {"backgroundColorStyle": {"rgbColor": {"red": 1, "green": .945, "blue": .89}}}
         regole.append((f"=AND(ISNUMBER({prezzo_tcg}){separatore}{non_inglese})", regione_tcg, arancione))
+        link_cm = colonna_a1(I_LINK_CM + 1)
+        formula_stima = f'=RIGHT(${link_cm}3{separatore}{len(SUFFISSO_STIMA_CARDMARKET)})="{SUFFISSO_STIMA_CARDMARKET}"'
+        regione_cm = regione | {"startColumnIndex": INDICI_PREZZO[1], "endColumnIndex": I_LINK_TCG}
+        lilla = {"backgroundColorStyle": {"rgbColor": {"red": .94, "green": .89, "blue": .98}}}
+        regole.append((formula_stima, regione_cm, lilla))
 
         esistenti, obsolete = [], []
         vecchie_manuali = {f'=AND(ISNUMBER(G3){sep}{link}3="")' for sep in (",", ";") for link in ("I", "J")}
