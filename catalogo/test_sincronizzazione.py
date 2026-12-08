@@ -271,6 +271,29 @@ class TestSincronizzazione(TestCase):
         self.assertEqual(riga[1:6], ["Mago Nero", "", "04674609", "", ""])
         self.assertEqual(riga[COLONNE.index("ATK")], "2500")
 
+    def test_completa_la_traduzione_di_una_carta_coreana_gia_archiviata(self):
+        fonte = self.locale.percorso.with_name("cardinfo-ko.json")
+        fonte.write_text(json.dumps({"data": [{"id": 89631139, "name": "푸른 눈의 백룡",
+            "name_it": "Drago Bianco Occhi Blu", "desc_it": "Un drago leggendario.",
+            "card_sets": [{"set_code": "LOB-K001", "lingua": "KR"}],
+        }]}), encoding="utf-8")
+        precedente = riga_da_dati({"ID scansione": self.id_scansione, "Nome carta": "?",
+                                   "Codice set": "LOB-K001", CODICE_CARTA: "89631139"})
+        self.locale.scrivi({self.id_scansione: precedente})
+        online = self.modifica_google(precedente)
+
+        with patch("catalogo.correzioni.cataloghi_predefiniti", return_value=[fonte]):
+            self.assertEqual(self.catalogo.sincronizza(), 1)
+            self.assertEqual(self.catalogo.sincronizza(), 1)
+
+        locale = self.locale.leggi()[1][self.id_scansione]
+        self.assertEqual(locale, online)
+        self.assertEqual(locale[COLONNE.index("Nome catalogo IT")], "Drago Bianco Occhi Blu")
+        self.assertEqual(locale[COLONNE.index("Testo catalogo IT")], "Un drago leggendario.")
+        self.assertEqual(locale[1:4], precedente[1:4])
+        self.google.scrivi_celle.assert_called_once()
+        self.google.prepara_coreane.assert_called_with(1)
+
     def test_append_concorrente_conservato_e_pubblicato_al_giro_successivo(self):
         nuovo = "000003"
         conteggi = self.locale.percorso.with_name("conteggi_sheets.json")

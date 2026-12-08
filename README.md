@@ -18,9 +18,12 @@ py -3.12 -m venv .venv
 New-Item -ItemType Directory -Force dati, risorse | Out-Null
 Invoke-WebRequest 'https://db.ygoprodeck.com/api/v7/cardinfo.php' -OutFile 'dati/cardinfo.json'
 .\.venv\Scripts\python.exe -m catalogo.aggiorna_italiano
+.\.venv\Scripts\python.exe -m catalogo.aggiorna_coreano
 ```
 
 Il catalogo inglese serve per riconoscimento e quotazioni. Il comando crea `dati/cardinfo-it.json` con i nomi e i testi italiani di YGOPRODeck e i codici delle stampe italiane disponibili nell’archivio YGOJSON, inclusi quelli storici come `LDD-I003`. Puoi rieseguirlo per aggiornare il file. Riavvia il catalogatore dopo l’aggiornamento. [API YGOPRODeck](https://ygoprodeck.com/api-guide/) · [Archivio YGOJSON](https://github.com/iconmaster5326/YGOJSON)
+
+Il comando `aggiorna_coreano` installa `dati/cardinfo-ko.json` e il modello ONNX coreano di RapidOCR. Il riconoscimento incrocia il titolo in hangul con il codice stampa o il passcode. Salva il nome e il testo originali e registra il nome e il testo italiani disponibili nelle colonne **Nome catalogo IT** e **Testo catalogo IT**. Le traduzioni assenti dalle fonti hanno celle vuote. Dopo l’installazione riavvia il catalogatore. [Modelli RapidOCR](https://github.com/RapidAI/RapidOCRDocs/blob/main/docs/model_list.md)
 
 ### Firmware ESP32
 
@@ -100,7 +103,7 @@ Il menu nativo mostra `/start` seguito da **📸 Scansione**, **🎥 Webcam**, *
 | `/servo` | Fa completare al servomotore un ciclo di apertura e chiusura. |
 | `/motore` | Fa girare il motore DC al 60% PWM per 0,5 secondi, poi lo ferma. |
 | `/piattaforma` | Apre e richiude la piattaforma e controlla che il sensore IR sia libero. |
-| `/ciclorecupero` | Prova a liberare l’IR con massimo 5 tentativi di solo motore DC al 60%, seguiti, se serve, da massimo 20 con DC e stepper. |
+| `/ciclorecupero` | Prova a liberare l’IR con massimo 5 tentativi di solo motore DC al 45%, seguiti, se serve, da massimo 20 con DC e stepper. |
 
 Invia un comando senza i parametri obbligatori per ricevere le istruzioni. Telegram apre automaticamente la risposta al messaggio del bot. Inserisci i valori entro cinque minuti. Il bot elimina la domanda quando il flusso passa alla successiva. Dopo la calibrazione rimuove anche **Apri calibrazione**. Per **Foto** e **Manutenzione** ricevi direttamente l’esito.
 
@@ -135,7 +138,7 @@ Al termine dello scarico, Telegram indica l’ora, il motivo, il numero di carte
 
 A fine sessione lo scanner salva in `dati/tempi_scansione.json` il numero di carte misurate e il tempo totale dei cicli completati. La media comprende anche le carte scansionate in modalità `auto` e prescinde dall’attesa di conferma del ritaglio.
 
-Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Prova fino a 5 volte con il solo motore DC al 60%. Se l’IR resta occupato, prova fino a 20 volte con il DC al 65% e lo stepper. Ogni tentativo dura fino a 4 secondi a motori avviati. Appena l’IR si libera, i motori si fermano. Dopo 250 ms di segnale libero stabile, lo scanner riparte dalla foto a 40° anche se il recupero è avvenuto durante lo scarico. Completa le foto e lo scarico prima di alimentare la carta successiva. Se la nuova foto mostra la piattaforma vuota, conserva eventuali scatti validi già acquisiti nella stessa scansione. Se l’IR resta occupato al termine dei tentativi, i motori restano fermi e il bot segnala il blocco. `/ciclorecupero` esegue lo sblocco da **Manutenzione**, a scanner fermo. Dopo lo sblocco, la prossima acquisizione parte dalla fotografia della piattaforma. Puoi anche scrivere `/ciclo recupero`. `/archiviapendente ID` richiede che il sensore IR sia libero.
+Lo scanner avvia il recupero automatico se l’IR blocca l’avvio di un ciclo o lo scarico. Prova fino a 5 volte con il solo motore DC al 45%. Se l’IR resta occupato, prova fino a 20 volte con il DC al 65% e lo stepper. Ogni tentativo dura fino a 4 secondi a motori avviati. Appena l’IR si libera, i motori si fermano. Dopo 250 ms di segnale libero stabile, lo scanner riparte dalla foto a 40° anche se il recupero è avvenuto durante lo scarico. Completa le foto e lo scarico prima di alimentare la carta successiva. Se la nuova foto mostra la piattaforma vuota, conserva eventuali scatti validi già acquisiti nella stessa scansione. Se l’IR resta occupato al termine dei tentativi, i motori restano fermi e il bot segnala il blocco. `/ciclorecupero` esegue lo sblocco da **Manutenzione**, a scanner fermo. Dopo lo sblocco, la prossima acquisizione parte dalla fotografia della piattaforma. Puoi anche scrivere `/ciclo recupero`. `/archiviapendente ID` richiede che il sensore IR sia libero. Carica lo sketch aggiornato sull’ESP32 per applicare il PWM al 45%.
 
 Telegram mostra un solo avviso quando inizia il recupero automatico e lo mantiene se il sensore resta occupato. Appena lo scanner conferma lo sblocco, anche dopo `/ciclorecupero` o `/piattaforma`, il bot cancella l’avviso. Telegram consente ai bot di cancellare i messaggi inviati da meno di 48 ore.
 
@@ -158,6 +161,8 @@ La diretta e i JPEG di `/snapshot` sono ruotati di 180° per compensare il monta
 Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la scheda Carte. La prima riga mostra le scansioni, **Carte riconosciute** in D1:E1 e **Valore Stimato Collezione (TCG - Low,CM - Avg,CM)**, con tre totali in euro sopra le rispettive colonne. TCGplayer è azzurrino, Cardmarket Low è giallino e Cardmarket Avg è verdino. Le formule contano ogni copia attiva e includono anche le nuove scansioni. Le colonne A, B e C restano visibili durante lo scorrimento. Il foglio usa Arial 10. **Nome carta**, **Codice set**, **Codice univoco carta** e **Rarità** si adattano alle correzioni manuali alla sincronizzazione, anche quando una carta **Da riguardare** è stata compilata solo in parte. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
 
 **Esito riconoscimento** indica se una carta è **Riconosciuta**, **Da completare**, **Carta capovolta**, **Modifica manuale** o **DA RIGUARDARE**. L’allineamento compila gli esiti mancanti anche per le righe esistenti.
+
+La sincronizzazione crea **Carte coreane** nello stesso file Google Sheets. La prima colonna, **Nome in italiano**, precede le colonne della scheda **Carte**. La vista si aggiorna automaticamente e include le righe con lingua coreana o codice stampa coreano. Se codice stampa e passcode coincidono con il catalogo, la sincronizzazione completa anche le traduzioni mancanti delle carte già archiviate. Le correzioni si fanno in **Carte** o da Telegram.
 
 Per ogni carta catalogata lo scanner scatta a 40°, a 60°, a 60° con flash e a 80°. Android programma la coppia a 60° per un secondo fra le esposizioni. La prova fotocamera all’avvio della scansione verifica il flash e calibra il ritardo prima di caricare la prima carta. Lo scanner aspetta 1,5 secondi dopo ogni cambio di inclinazione e almeno 1,5 secondi dopo l’ultimo scatto prima dello scarico. Durante l’alimentazione normale il motore DC usa un PWM fisso al 30%. Prima dello scarico salva i JPEG nella coda su disco `dati/ocr_pendente/`. Il processo OCR legge le carte già scaricate anche a scanner fermo. Per le scansioni avviate da Telegram, le carte con dati mancanti restano in bozza fino a una scelta. Il bot sincronizza Google Sheets in un processo separato. `/pendente` mostra quanti lavori restano.
 

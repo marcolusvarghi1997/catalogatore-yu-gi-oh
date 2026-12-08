@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
+from catalogo.aggiorna_coreano import catalogo_coreano
 from catalogo.aggiorna_italiano import integra_stampe
 from catalogo.correzioni import opzioni_completamento
 from catalogo.locale import CatalogoLocale
@@ -29,6 +30,40 @@ class InterruzioneFotoTest(TestCase):
 
 
 class RiconoscimentoTest(TestCase):
+    def test_il_titolo_coreano_conferma_la_stampa_e_salva_originale_e_traduzione(self):
+        percorso = Path(self.enterContext(TemporaryDirectory()))
+        inglese = {"id": 89631139, "name": "Blue-Eyes White Dragon"}
+        carta = {"id": "drago", "passwords": ["89631139"], "externalIDs": {}, "text": {
+            "en": {"name": inglese["name"]}, "ko": {"name": "푸른 눈의 백룡", "effect": "전설의 드래곤"},
+            "it": {"name": "Drago Bianco Occhi Blu", "effect": "Un drago leggendario."},
+        }}
+        prodotto = {"name": {"en": "Legend of Blue Eyes", "ko": "푸른 눈의 백룡의 전설"},
+                    "locales": {"kr": {"prefix": "LOB-K"}}, "contents": [
+                        {"locales": ["kr"], "cards": [{"card": "drago", "suffix": "001", "rarity": "ultra"}]},
+                    ]}
+        cataloghi = [percorso / nome for nome in ("cardinfo.json", "cardinfo-ko.json")]
+        for file, carte in zip(cataloghi, ([inglese], catalogo_coreano([inglese], [carta], [prodotto])), strict=True):
+            file.write_text(json.dumps({"data": carte}, ensure_ascii=False), encoding="utf-8")
+        lettore = Riconoscitore(cataloghi)
+        modello = percorso / "coreano.onnx"
+        modello.touch()
+        punti_titolo = [(10, 23), (220, 23), (220, 47), (10, 47)]
+        punti_set = [(110, 255), (230, 255), (230, 274), (110, 274)]
+        lettore.ocr = Mock(return_value=([(punti_set, "LOB-K001", .98)], None))
+        lettore.ocr_coreano = Mock(return_value=([(punti_titolo, "푸른 눈의 백룡", .99)], None))
+
+        with patch("acquisizione.ocr.MODELLO_COREANO", modello):
+            dati = lettore.riconosci([lettore.leggi_fotogramma(Image.new("RGB", (300, 400)), 60)])
+        locale = CatalogoLocale(percorso / "catalogo.csv")
+        locale.registra(dati | {"ID scansione": "000001"})
+        riga = dict(zip(COLONNE, locale.leggi()[1]["000001"]))
+
+        self.assertEqual((riga["Lingua"], riga["Codice set"], riga["Nome carta"], riga["Testo carta"]),
+                         ("KR", "LOB-K001", "푸른 눈의 백룡", "전설의 드래곤"))
+        self.assertEqual((riga["Nome catalogo IT"], riga["Testo catalogo IT"]),
+                         ("Drago Bianco Occhi Blu", "Un drago leggendario."))
+        lettore.ocr_coreano.assert_called_once()
+
     def test_passcode_numerico_e_prima_edizione_nelle_due_zone(self):
         for fondo, fascia in (
                 ([("00123456 1ª Edizione", .92)], [("EDIZIONE LIMITATA", .94)]),
@@ -55,7 +90,7 @@ class RiconoscimentoTest(TestCase):
                 self.assertEqual(dati_stampati([], [(testo, score)])["Edizione"], "")
 
     def test_senza_abbinamento_conserva_lettura_dal_fotogramma_intero(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         lettore.nomi, lettore.stampe, lettore.carte = {}, {}, {}
         punti = [(10, 1450), (140, 1450), (140, 1460), (10, 1460)]
         lettore.ocr = Mock(return_value=([(punti, "01234567 1° Edizione", .92)], None))
@@ -70,7 +105,7 @@ class RiconoscimentoTest(TestCase):
         self.assertEqual(errore.exception.dati["Edizione"], "Prima edizione")
 
     def test_orienta_dalle_coordinate_anche_con_un_solo_indizio(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         lettore.nomi, lettore.stampe = {"KURIBOH": {12345678}}, {}
         foto = Image.new("RGB", (300, 400))
         alto = [(10, 23), (120, 23), (120, 47), (10, 47)]
@@ -94,7 +129,7 @@ class RiconoscimentoTest(TestCase):
         lettore.ocr.assert_called_once()
 
     def test_ocr_ridimensiona_il_fotogramma_e_conserva_le_coordinate(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         lettore.nomi, lettore.stampe = {}, {}
         punti = [(10, 1670), (140, 1670), (140, 1690), (10, 1690)]
         punti_testo = [(10, 1270), (450, 1270), (450, 1290), (10, 1290)]
@@ -110,7 +145,7 @@ class RiconoscimentoTest(TestCase):
         self.assertIn((descrizione, .90), lettura["descrizione"])
 
     def test_rilettura_ruota_i_pixel_se_il_contrasto_rivela_il_fronte_capovolto(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         lettore.leggi_fotogramma = Mock(side_effect=[{"rotazione": 180}, {"rotazione": 0}])
         foto = Image.new("RGB", (100, 150), "black")
         foto.paste("white", (0, 0, 100, 50))
@@ -161,7 +196,7 @@ class RiconoscimentoTest(TestCase):
             lettore.riconosci([lettura])
 
     def test_unisce_nome_e_codice_set_confermati_su_scatto_diverso(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         lettore.italiano, lettore.inglese = {}, {}
         lettore.nomi = {"KURIBOH": {12345678}, "MAGONERO": {87654321}}
         lettore.carte = {12345678: {"name": "Kuriboh"}, 87654321: {"name": "Mago Nero"}}
@@ -176,7 +211,7 @@ class RiconoscimentoTest(TestCase):
         self.assertEqual(dati["Confidenza passcode OCR"], .96)
 
     def test_due_identita_con_confidenze_vicine_restano_in_verifica(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         lettore.nomi = {"KURIBOH": {12345678}, "MAGONERO": {87654321}}
         lettore.stampe, lettore.carte = {}, {}
         letture = [{"angolo": angolo, "righe": [(nome, score)], "titoli": [(nome, score)], "fondo": []}
@@ -185,7 +220,7 @@ class RiconoscimentoTest(TestCase):
             lettore.riconosci(letture)
 
     def test_tre_angoli_completano_passcode_nome_e_codice_set_con_letture_parziali(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         lettore.italiano, lettore.inglese = {}, {}
         lettore.nomi = {"KURIBOH": {12345678}, "MAGONERO": {87654321}}
         lettore.carte = {12345678: {"name": "Kuriboh"}, 87654321: {"name": "Mago Nero"}}
@@ -207,7 +242,7 @@ class RiconoscimentoTest(TestCase):
         self.assertEqual(dati["Confidenza passcode OCR"], .94)
 
     def test_il_titolo_della_foto_archiviata_esclude_la_carta_letta_da_altri_angoli(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         lettore.italiano, lettore.inglese = {}, {}
         lettore.nomi = {"BLUEEYESTWINBURSTDRAGON": {2129638}, "MAJESTICREDDRAGON": {67030233}}
         lettore.carte = {2129638: {"name": "Blue-Eyes Twin Burst Dragon"},
@@ -222,7 +257,7 @@ class RiconoscimentoTest(TestCase):
                          ("Blue-Eyes Twin Burst Dragon", "", "02129638"))
 
     def test_stampa_simile_accetta_un_errore_ocr_senza_inventare_un_altra_stampa(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         stampa = {"set_code": "DUNE-EN038"}
         self.assertEqual(lettore._stampa_probabile([stampa], [("DUNE-ENO38", .95)]), [stampa])
         self.assertEqual(lettore._stampa_probabile([stampa], [("DUNE-ENSP1", .99)]), [])
@@ -335,7 +370,7 @@ class RiconoscimentoTest(TestCase):
                 self.assertEqual(dati["Codice set"], atteso)
 
     def test_set_unico_della_carta_identificata_conserva_il_codice_ocr_estraneo(self):
-        lettore = Riconoscitore.__new__(Riconoscitore)
+        lettore = Riconoscitore([])
         lettore.italiano, lettore.inglese = {}, {}
         lettore.nomi = {"KURIBOH": {12345678}}
         stampa, estranea = {"set_code": "PROVA-EN001"}, {"set_code": "PROVA-EN011"}

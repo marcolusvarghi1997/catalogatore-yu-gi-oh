@@ -54,7 +54,7 @@ int main() {
     assert(emitted("STATUS 10 IDLE 0\n"));
     command("RECOVERY_CYCLE");
     advance(55);
-    assert(phase == RECOVERY_DC && pwm[DC_PWM] == 2457 && !stepper_on());
+    assert(phase == RECOVERY_DC && pwm[DC_PWM] == 1843 && !stepper_on());
     release_ir("DONE");
     assert(phase == IDLE && pulses[DC_PWM] == 1 && attachments[SERVO] == 0);
     command("STOP");
@@ -112,7 +112,7 @@ int main() {
         advance(attempt == 1 ? 55 : ATTEMPT_MS);
         assert(recoveryAttempt == attempt);
         if (attempt <= 5) {
-            assert(phase == RECOVERY_DC && pwm[DC_PWM] == 2457 && !stepper_on());
+            assert(phase == RECOVERY_DC && pwm[DC_PWM] == 1843 && !stepper_on());
         } else {
             assert(phase == RECOVERY_FEED && pwm[DC_PWM] == 2662 && stepper_on());
         }
@@ -169,7 +169,7 @@ int main() {
     assert(phase == RECOVERY_START);
     assert_stopped();
     advance(50);
-    assert(phase == RECOVERY_DC && pwm[DC_PWM] == 2457 && !stepper_on());
+    assert(phase == RECOVERY_DC && pwm[DC_PWM] == 1843 && !stepper_on());
     release_ir("CAPTURE");
     assert(!emitted("FEEDING") && !emitted("DETECTED"));
 

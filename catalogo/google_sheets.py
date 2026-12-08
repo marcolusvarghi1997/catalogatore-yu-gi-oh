@@ -21,6 +21,8 @@ from .schema import (
 
 
 SCHEDA = "'Carte'"
+SCHEDA_COREANE = "Carte coreane"
+INTESTAZIONI_COREANE = ("Nome in italiano", *COLONNE)
 ETICHETTA_STATISTICHE = "Scansioni"
 FILE_ID_FOGLIO = DATI / "foglio-id.txt"
 LARGHEZZE_EDITABILI = (280, 170, 160, 170)
@@ -120,6 +122,7 @@ class CatalogoGoogle:
         self.preambolo = 0
         self.statistiche_valide = False
         self.celle_migrazione = []
+        self.righe_scheda_coreane = 0
 
     @classmethod
     def da_ambiente(cls):
@@ -162,6 +165,68 @@ class CatalogoGoogle:
         if type(valore) is not int or valore < 0:
             raise RuntimeError("Google Sheets non ha restituito il totale delle carte riconosciute.")
         return valore
+
+    def prepara_coreane(self, numero_carte):
+        if self.righe_scheda_coreane > numero_carte:
+            return
+        risposta = self.sessione.get(self.base, timeout=15, params={"fields": (
+            "properties(locale),sheets(properties(title,sheetId,gridProperties(rowCount,columnCount)))"
+        )})
+        risposta.raise_for_status()
+        documento = risposta.json()
+        scheda = next((s["properties"] for s in documento["sheets"]
+                       if s["properties"]["title"] == SCHEDA_COREANE), None)
+        colonne = len(INTESTAZIONI_COREANE)
+        righe = numero_carte + 100
+        intervallo = f"'{SCHEDA_COREANE}'!1:2"
+        if scheda is None:
+            risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": [
+                {"addSheet": {"properties": {"title": SCHEDA_COREANE, "gridProperties": {
+                    "rowCount": righe, "columnCount": colonne, "frozenRowCount": 1,
+                }}}},
+            ]})
+            risposta.raise_for_status()
+            scheda = risposta.json()["replies"][0]["addSheet"]["properties"]
+            attuali = []
+        else:
+            attuali = self._valori(intervallo, modo="FORMULA")
+            if attuali and tuple(attuali[0]) != INTESTAZIONI_COREANE:
+                raise ValueError(f"La scheda {SCHEDA_COREANE} contiene intestazioni diverse da quelle del catalogatore.")
+        foglio = scheda["sheetId"]
+        griglia = scheda["gridProperties"]
+        modifiche = {}
+        if griglia["rowCount"] <= numero_carte:
+            modifiche["rowCount"] = righe
+        if griglia["columnCount"] < colonne:
+            modifiche["columnCount"] = colonne
+
+        locale = documento.get("properties", {}).get("locale", "en_US").split("_")[0]
+        separatore = ";" if locale in {"it", "de", "es", "fr", "pt", "ru"} else ","
+        nome_it = colonna_a1(COLONNE.index("Nome catalogo IT") + 1)
+        lingua = colonna_a1(COLONNE.index("Lingua") + 1)
+        ultima = colonna_a1(len(COLONNE))
+        formula = (f'=IFNA(FILTER(HSTACK({SCHEDA}!{nome_it}3:{nome_it}{separatore}{SCHEDA}!A3:{ultima})'
+                   f'{separatore}(REGEXMATCH(UPPER({SCHEDA}!{lingua}3:{lingua}){separatore}"^(KR|KO)$")'
+                   f'+REGEXMATCH(UPPER({SCHEDA}!C3:C){separatore}"-K(R|O)?[A-Z]{{0,2}}[0-9]+$"))>0){separatore}"")')
+        richieste = []
+        if modifiche:
+            richieste.append({"updateSheetProperties": {
+                "properties": {"sheetId": foglio, "gridProperties": modifiche},
+                "fields": ",".join("gridProperties." + chiave for chiave in modifiche),
+            }})
+        if len(attuali) < 2 or attuali[1][:1] != [formula]:
+            richieste.append({"updateCells": {
+                "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 0},
+                "rows": [
+                    {"values": [{"userEnteredValue": {"stringValue": colonna}} for colonna in INTESTAZIONI_COREANE]},
+                    {"values": [{"userEnteredValue": {"formulaValue": formula}}]},
+                ],
+                "fields": "userEnteredValue",
+            }})
+        if richieste:
+            risposta = self.sessione.post(self.base + ":batchUpdate", timeout=15, json={"requests": richieste})
+            risposta.raise_for_status()
+        self.righe_scheda_coreane = modifiche.get("rowCount", griglia["rowCount"])
 
     def leggi(self):
         righe = self._valori(SCHEDA)

@@ -27,6 +27,8 @@ EDIZIONI_LIMITATE = {dicitura.translate(CARATTERI_EDIZIONE) for dicitura in (
     "EDICIONLIMITADA", "EDICAOLIMITADA",
 )}
 PASSCODE_OCR = re.compile(r"(?<![A-Z0-9])[0-9]{8}(?=$|[^A-Z0-9]|1(?:ST|A|O)?(?:EDITION|EDIZIONE))")
+HANGUL = re.compile(r"[가-힣]")
+MODELLO_COREANO = DATI / "korean_PP-OCRv4_rec_mobile.onnx"
 DISTACCO_MINIMO = .10
 MINIMO_CODICE_SET = .72
 MINIMO_TITOLO_FOTO = .95
@@ -42,8 +44,7 @@ class OCRDaVerificare(ValueError):
 
 def cataloghi_predefiniti():
     inglese = DATI / "cardinfo.json"
-    italiano = DATI / "cardinfo-it.json"
-    return [inglese, italiano] if italiano.is_file() else [inglese]
+    return [inglese, *(p for lingua in ("it", "ko") if (p := DATI / f"cardinfo-{lingua}.json").is_file())]
 
 
 def chiave(testo):
@@ -51,6 +52,9 @@ def chiave(testo):
 
 
 def parole(testo):
+    coreano = normalize("NFC", testo)
+    if HANGUL.search(coreano):
+        return re.findall(r"[A-Z0-9가-힣]+", coreano.upper())
     ascii_testo = normalize("NFKD", testo.upper()).encode("ascii", errors="ignore").decode()
     return re.findall(r"[A-Z0-9]+", ascii_testo)
 
@@ -69,10 +73,14 @@ def passcode_ocr(testo):
 
 
 def lingua_stampa(codice):
-    lingua = re.search(r"-([A-Z]{2}|I)[A-Z]{0,2}[0-9]+$", codice)
+    lingua = re.search(r"-([A-Z]{2}|I|K)[A-Z]{0,2}[0-9]+$", codice)
     if lingua is None:
         return ""
-    return "IT" if lingua[1] == "I" else lingua[1]
+    return {"I": "IT", "K": "KR", "KO": "KR"}.get(lingua[1], lingua[1])
+
+
+def lingua_della_stampa(stampa):
+    return stampa.get("lingua") or lingua_stampa(stampa["set_code"])
 
 
 def ridimensiona_ocr(foto):
@@ -88,6 +96,14 @@ class Riconoscitore:
 
     @cached_property
     def ocr(self):
+        return self._motore_ocr()
+
+    @cached_property
+    def ocr_coreano(self):
+        return self._motore_ocr(rec_model_path=str(MODELLO_COREANO))
+
+    @staticmethod
+    def _motore_ocr(**opzioni):
         directml = str(Path(sys.prefix) / "directml")
         abilita_gpu = os.environ.get("CATALOGATORE_OCR", "").lower() != "cpu"
         if abilita_gpu and Path(directml).is_dir() and directml not in sys.path:
@@ -97,12 +113,13 @@ class Riconoscitore:
 
         usa_dml = abilita_gpu and "DmlExecutionProvider" in get_available_providers()
         return RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, max_side_len=LATO_OCR,
-                        det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml)
+                        det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml, **opzioni)
 
     def carica_cataloghi(self, percorsi):
         self.carte = {}
         self.italiano = {}
         self.inglese = {}
+        self.coreano = {}
         self.nomi = defaultdict(set)
         self.stampe = defaultdict(list)
         self.descrizioni = defaultdict(lambda: defaultdict(set))
@@ -117,6 +134,9 @@ class Riconoscitore:
                 if percorso.stem.lower().endswith("-it"):
                     lingua = "IT"
                     self.italiano.setdefault(identita, carta)
+                elif percorso.stem.lower().endswith("-ko"):
+                    lingua = "KR"
+                    self.coreano.setdefault(identita, carta)
                 elif not carta.get("name_en"):
                     lingua = "EN"
                     self.inglese.setdefault(identita, carta)
@@ -140,7 +160,7 @@ class Riconoscitore:
             if score < .73:
                 continue
             valore = chiave(testo)
-            if (y < .34 or y > .66) and len(valore) >= 3 and valore in self.nomi:
+            if (y < .34 or y > .66) and len(valore) >= (2 if HANGUL.search(valore) else 3) and valore in self.nomi:
                 titoli[y > .5] = max(score, titoli.get(y > .5, 0))
             if abs(y - .5) > .05 and (
                     passcode_ocr(testo) or "KAZUKITAKAHASHI" in valore or STATS_OCR.search(testo)):
@@ -160,7 +180,17 @@ class Riconoscitore:
         def leggi(foto, gradi):
             larghezza, altezza = foto.size
             righe = []
-            risultati, _ = self.ocr(np.asarray(foto)[:, :, ::-1].copy(), use_cls=True)
+            pixel = np.asarray(foto)[:, :, ::-1].copy()
+            risultati, _ = self.ocr(pixel, use_cls=True)
+            risultati = risultati or []
+            if self.coreano and MODELLO_COREANO.is_file() and (
+                any(lingua_stampa(codice) == "KR" for _, testo, _ in risultati
+                    for codice in CODICE_GREZZO.findall(testo.upper()))
+                or (angolo == 60 and not any(score >= .85 and chiave(testo) in self.nomi
+                                           for _, testo, score in risultati))
+            ):
+                hangul, _ = self.ocr_coreano(pixel, use_cls=True)
+                risultati = [*risultati, *(riga for riga in hangul or () if HANGUL.search(riga[1]))]
             for punti, testo, score in risultati or ():
                 xs, ys = zip(*punti)
                 if max(xs) - min(xs) < max(ys) - min(ys):
@@ -285,7 +315,7 @@ class Riconoscitore:
                     codici[valore] = max(codici.get(valore, 0), confidenza)
         for testo, confidenza in titoli:
             valore = chiave(testo)
-            if confidenza >= .85 and len(valore) >= 3 and valore in self.nomi:
+            if confidenza >= .85 and len(valore) >= (2 if HANGUL.search(valore) else 3) and valore in self.nomi:
                 for identita in self.nomi[valore]:
                     nomi[identita] = max(nomi.get(identita, 0), confidenza)
 
@@ -329,15 +359,19 @@ class Riconoscitore:
             lingua_titolo, _ = statistica_ocr(
                 (lingua, score) for testo, score in titoli if score >= .85
                 for lingua, nome in nomi_localizzati.items() if nome == chiave(testo))
+        nome_coreano = chiave(self.coreano.get(identita, {}).get("name", ""))
+        if HANGUL.search(nome_coreano) and any(score >= .85 and chiave(testo) == nome_coreano for testo, score in titoli):
+            lingua_titolo = "KR"
         lingua_ocr = lingua_titolo or lingue_testo.get(identita, "") or self._lingua_da_testo_esatto(identita, descrizioni)
         set_letti = [(codice, score) for codice, score in codici.items()
-                     if any(candidato == identita and (not lingua_ocr or lingua_stampa(stampa["set_code"]) in ("", lingua_ocr))
+                     if any(candidato == identita and (not lingua_ocr or lingua_della_stampa(stampa) in ("", lingua_ocr))
                             for candidato, stampa in self.stampe[codice])]
         codice_scelto, _ = statistica_ocr(set_letti)
-        stampe = [stampa for candidato, stampa in self.stampe.get(codice_scelto, ()) if candidato == identita]
+        stampe = [stampa for candidato, stampa in self.stampe.get(codice_scelto, ())
+                  if candidato == identita and (not lingua_ocr or lingua_della_stampa(stampa) in ("", lingua_ocr))]
         if not codici:
             disponibili = [stampa for stampa in self.carte[identita].get("card_sets", ())
-                           if not lingua_ocr or lingua_stampa(stampa["set_code"]) in ("", lingua_ocr)]
+                           if not lingua_ocr or lingua_della_stampa(stampa) in ("", lingua_ocr)]
             stampe = self._stampa_probabile(disponibili, fascia_set)
             if stampe:
                 fonte += " (stampa da caratteri OCR simili)"
@@ -378,12 +412,15 @@ class Riconoscitore:
             return self.italiano.get(identita, self.carte[identita])
         if lingua == "EN":
             return self.inglese.get(identita, self.carte[identita])
+        if lingua == "KR":
+            return self.coreano.get(identita, self.carte[identita])
         return self.carte[identita]
 
     def dati_catalogo(self, identita, stampe, *, lingua_ocr=""):
         carta = self.carte[identita]
         codice_set = univoco(stampe, "set_code")
-        lingua = lingua_ocr or lingua_stampa(codice_set)
+        lingue_stampe = {lingua_della_stampa(stampa) for stampa in stampe} - {""}
+        lingua = lingua_ocr or (next(iter(lingue_stampe)) if len(lingue_stampe) == 1 else lingua_stampa(codice_set))
         italiano = self.italiano.get(identita, {})
         inglese = self.inglese.get(identita, {})
         localizzata = self.carta_localizzata(identita, lingua)
@@ -393,6 +430,9 @@ class Riconoscitore:
         tipo_rango = carta.get("frameType", "").startswith("xyz")
         immagini = carta.get("card_images") or [{}]
         banlist = carta.get("banlist_info") or {}
+        coreano = self.coreano.get(identita, {}) if lingua == "KR" else {}
+        testo_it = italiano.get("desc") or coreano.get("desc_it", "")
+        nome_it = italiano.get("name") or coreano.get("name_it", "")
         return {
             "Nome carta": localizzata.get("name", ""), "Codice set": codice_set,
             "Passcode": f"{identita:08d}" if identita < 100_000_000 else "",
@@ -403,9 +443,9 @@ class Riconoscitore:
             "Livello / rango / link": carta.get("level", carta.get("linkval", "")),
             "ATK": carta.get("atk", ""), "DEF": carta.get("def", ""), "Scala Pendulum": carta.get("scale", ""),
             "Frecce Link": ", ".join(carta.get("linkmarkers", [])), "Testo carta": localizzata.get("desc", ""),
-            "ID YGOPRODeck": identita, "Nome catalogo IT": italiano.get("name", ""),
+            "ID YGOPRODeck": identita, "Nome catalogo IT": nome_it,
             "Nome catalogo EN": inglese.get("name") or carta.get("name_en", ""),
-            "Testo catalogo IT": italiano.get("desc", ""), "Testo catalogo EN": inglese.get("desc", ""),
+            "Testo catalogo IT": testo_it, "Testo catalogo EN": inglese.get("desc", ""),
             "Frame": carta.get("frameType", ""), "Tipi stampati": ", ".join(carta.get("typeline", [])),
             "Livello": carta.get("level", "") if not tipo_rango and "linkval" not in carta else "",
             "Rango": carta.get("level", "") if tipo_rango else "", "Valore Link": carta.get("linkval", ""),
@@ -421,7 +461,7 @@ class Riconoscitore:
         # shortcut: ricompone al massimo due righe, usare la geometria se servono più frammenti.
         lette = {tuple(parole(testo)) for testo, score in righe if score >= .88} - {()}
         lingue = []
-        for lingua, catalogo in (("IT", self.italiano), ("EN", self.inglese)):
+        for lingua, catalogo in (("IT", self.italiano), ("EN", self.inglese), ("KR", self.coreano)):
             carta = catalogo.get(identita, {})
             for campo in ("desc", "pend_desc", "monster_desc"):
                 testo = tuple(parole(carta.get(campo) or ""))

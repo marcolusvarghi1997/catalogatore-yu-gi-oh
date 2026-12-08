@@ -19,7 +19,7 @@ TIMEOUT = 10              # Attesa massima per rilevare una carta
 IR_ATTIVO = 0             # Livello D0 quando l'IR è occupato
 
 # Recupero dell'IR (tempi in secondi)
-RECUPERO_SOLO_DC = 0.60   # PWM della prima fase, fisso nel firmware
+RECUPERO_SOLO_DC = 0.45   # PWM della prima fase, fisso nel firmware
 RECUPERO_SOLO_DC_MAX = 5  # Tentativi della prima fase, fissi nel firmware
 RECUPERO_DC = 0.65        # PWM DC nella fase con stepper
 RECUPERO_STEPPER = 0.1    # Intervallo tra passi

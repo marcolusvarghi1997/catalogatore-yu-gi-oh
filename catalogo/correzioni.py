@@ -2,7 +2,7 @@
 
 from itertools import chain
 
-from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti, chiave, lingua_stampa
+from acquisizione.ocr import CODICE_GREZZO, Riconoscitore, cataloghi_predefiniti, chiave, lingua_della_stampa
 
 from .schema import (
     CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE,
@@ -66,10 +66,10 @@ def opzioni_completamento(catalogo, riga, identita_foto=(), *, scelta=None):
     opzioni = {}
     stampate = set()
 
-    def aggiungi(carta, codice_set):
+    def aggiungi(carta, codice_set, lingua):
         id_catalogo = f"{carta:08d}"
         passcode = id_catalogo if carta < 100_000_000 else ""
-        nome = catalogo.carta_localizzata(carta, lingua_stampa(codice_set) or lingua_ocr)["name"]
+        nome = catalogo.carta_localizzata(carta, lingua or lingua_ocr)["name"]
         dati = dict(zip(CAMPI_RICONOSCIMENTO, (nome, codice_set, passcode)))
         if not mancanti or any(dati[campo] for campo in mancanti):
             opzioni[id_catalogo, codice_set or "-"] = dati
@@ -77,14 +77,15 @@ def opzioni_completamento(catalogo, riga, identita_foto=(), *, scelta=None):
     for carta, stampa in riferimenti:
         if identita is None or carta in identita:
             codice_set = stampa["set_code"].upper()
-            if not codice and lingua_ocr and lingua_stampa(codice_set) not in ("", lingua_ocr):
+            lingua = lingua_della_stampa(stampa)
+            if not codice and lingua_ocr and lingua not in ("", lingua_ocr):
                 continue
             if CODICE_GREZZO.fullmatch(codice_set):
                 stampate.add(carta)
-                aggiungi(carta, codice_set)
+                aggiungi(carta, codice_set, lingua)
     if not codice_ricerca:
         for carta in (set(catalogo.carte) if identita is None else identita & catalogo.carte.keys()) - stampate:
-            aggiungi(carta, "")
+            aggiungi(carta, "", "")
     return opzioni
 
 

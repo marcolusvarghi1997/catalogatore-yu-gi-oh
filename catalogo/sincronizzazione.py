@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import suppress
 import sys
 
+from acquisizione.ocr import lingua_stampa
 from archivio.file_locali import apri_lettura_condivisa, scrivi_atomico
 from archivio.stato import COUNT_SHEETS, registra_errore, scrivi_json
 
@@ -20,11 +21,18 @@ CORREGGIBILI = (*CAMPI_EDITABILI, *CAMPI_DERIVATI, *CAMPI_OCR, *COLONNE_VALORE, 
 I_EDITABILI = tuple(COLONNE.index(campo) for campo in CAMPI_EDITABILI)
 I_FONTE = COLONNE.index("Fonte riconoscimento")
 I_ESITO = COLONNE.index(ESITO)
+I_LINGUA = COLONNE.index("Lingua")
+I_CODICE_SET = COLONNE.index("Codice set")
+I_TRADUZIONE = tuple(COLONNE.index(campo) for campo in ("Nome catalogo IT", "Testo catalogo IT"))
 I_RICONOSCIMENTO = tuple(COLONNE.index(campo) for campo in CAMPI_RICONOSCIMENTO)
 I_GESTIONE_COPIA = tuple(COLONNE.index(campo) for campo in CAMPI_GESTIONE_COPIA)
 FASE_SINCRONIZZAZIONE = "sincronizzazione Google Sheets"
 INTERVALLO_SYNC = 20
 ATTESE_RETE = (INTERVALLO_SYNC, 40, 80, 120)
+
+
+def stampa_coreana(riga):
+    return riga[I_LINGUA].upper() in ("KR", "KO") or lingua_stampa(riga[I_CODICE_SET]) == "KR"
 
 
 def salva_conteggi_sheets(percorso, righe):
@@ -112,6 +120,7 @@ class CatalogoSincronizzato:
             online = self._sincronizza(pendente)
             if conteggi is not None:
                 salva_conteggi_sheets(conteggi, online)
+            self.google.prepara_coreane(sum(map(stampa_coreana, online.values())))
             return len(online)
 
     def _sincronizza(self, pendente, tentativi=3):
@@ -165,6 +174,20 @@ class CatalogoSincronizzato:
         correzioni = {}
         catalogo = None
         ridimensiona = False
+
+        def integra_traduzione(riga):
+            nonlocal catalogo
+            da_compilare = [i for i in I_TRADUZIONE if not riga[i]]
+            if not da_compilare or not stampa_coreana(riga) or riga[I_ESITO] == DA_RIGUARDARE:
+                return {}
+            if catalogo is None:
+                try:
+                    catalogo = carica_catalogo()
+                except FileNotFoundError:
+                    return {}
+            dati = dati_stampa_mancanti(catalogo, dict(zip(COLONNE, riga)))
+            return {i + 1: dati[COLONNE[i]] for i in da_compilare if dati.get(COLONNE[i])}
+
         for numero, (identificativo, riga_online) in enumerate(online.items(), 2):
             precedente = da_sincronizzare.get(identificativo)
             if precedente is None:
@@ -195,11 +218,12 @@ class CatalogoSincronizzato:
                 unione[identificativo] = aggiornata
         for numero, (identificativo, riga_online) in enumerate(online.items(), 2):
             precedente = da_sincronizzare.get(identificativo)
-            if precedente is None:
-                continue
-            celle = {i + 1: precedente[i] for i in I_GESTIONE_COPIA if riga_online[i] != precedente[i]}
+            aggiornata = unione[identificativo]
+            celle = integra_traduzione(aggiornata)
+            if precedente is not None:
+                celle.update({i + 1: precedente[i] for i in I_GESTIONE_COPIA if riga_online[i] != precedente[i]})
             if celle:
-                aggiornata = unione[identificativo].copy()
+                aggiornata = aggiornata.copy()
                 for colonna, valore in celle.items():
                     aggiornata[colonna - 1] = valore
                 unione[identificativo] = aggiornata
@@ -209,7 +233,16 @@ class CatalogoSincronizzato:
                 return None
             if list(self.google.leggi()[1].items()) != list(unione.items()):
                 return None
-        mancanti = [riga for id_, riga in da_sincronizzare.items() if id_ not in online]
+        mancanti = []
+        for id_, riga in da_sincronizzare.items():
+            if id_ in online:
+                continue
+            celle = integra_traduzione(riga)
+            if celle:
+                riga = riga.copy()
+                for colonna, valore in celle.items():
+                    riga[colonna - 1] = valore
+            mancanti.append(riga)
         for inizio in range(0, len(mancanti), 100):
             self.google.scrivi(len(online) + inizio + 2, mancanti[inizio:inizio + 100])
         if ridimensiona:

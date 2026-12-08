@@ -81,19 +81,23 @@ def integra_stampe(inglesi, italiane, carte_ygojson, set_ygojson):
     return list(italiano.values()), len({stampa[0] for riferimenti in stampe.values() for stampa in riferimenti})
 
 
-def main():
-    inglesi = json.loads((DATI / "cardinfo.json").read_bytes())["data"]
-    risposta = requests.get(YGOPRODECK, timeout=(10, 60))
-    risposta.raise_for_status()
-    italiane = risposta.json()["data"]
+def leggi_ygojson():
     with TemporaryFile() as scaricato:
         with requests.get(YGOJSON, stream=True, timeout=(10, 60)) as risposta:
             risposta.raise_for_status()
             copyfileobj(risposta.raw, scaricato)
         with ZipFile(scaricato) as archivio:
             with archivio.open("cards.json") as carte, archivio.open("sets.json") as set_:
-                dati, codici = integra_stampe(inglesi, italiane, json.load(carte), json.load(set_))
-            data_stampe = json.loads(archivio.read("meta.json"))["lastYugipediaRead"][:10]
+                return json.load(carte), json.load(set_), json.loads(archivio.read("meta.json"))["lastYugipediaRead"][:10]
+
+
+def main():
+    inglesi = json.loads((DATI / "cardinfo.json").read_bytes())["data"]
+    risposta = requests.get(YGOPRODECK, timeout=(10, 60))
+    risposta.raise_for_status()
+    italiane = risposta.json()["data"]
+    carte, set_, data_stampe = leggi_ygojson()
+    dati, codici = integra_stampe(inglesi, italiane, carte, set_)
     if not italiane or not codici:
         raise ValueError("Catalogo italiano o elenco delle stampe vuoto.")
     catalogo = {"data": dati, "fonte_stampe": YGOJSON, "data_stampe": data_stampe}

@@ -7,7 +7,8 @@ from unittest.mock import Mock, call, patch, sentinel
 from google.auth.exceptions import DefaultCredentialsError
 from requests import ReadTimeout
 
-from .google_sheets import CatalogoGoogle, ETICHETTA_STATISTICHE, STATISTICHE, id_foglio_configurato
+from .google_sheets import (CatalogoGoogle, ETICHETTA_STATISTICHE, INTESTAZIONI_COREANE,
+                            SCHEDA_COREANE, STATISTICHE, id_foglio_configurato)
 from .schema import (
     CELLE_VALORE, COLONNE, COLONNE_CON_CARDMARKET, COLONNE_CON_EDIZIONE_ESTESA,
     COLONNE_LEGACY_RARITA, ESITO, TITOLO_ESTESO_EDIZIONE, riga_catalogo, riga_da_dati,
@@ -15,6 +16,37 @@ from .schema import (
 
 
 class TestScritturaGoogle(TestCase):
+    def test_crea_la_scheda_coreana_con_il_nome_italiano_in_a_e_riusa_la_scheda(self):
+        sessione = Mock()
+        catalogo = CatalogoGoogle(sessione, "foglio-fittizio")
+        documento = {"properties": {"locale": "it_IT"}, "sheets": [{"properties": {"title": "Carte"}}]}
+        proprieta = {"title": SCHEDA_COREANE, "sheetId": 42,
+                     "gridProperties": {"rowCount": 102, "columnCount": len(INTESTAZIONI_COREANE)}}
+        sessione.get.return_value.json.return_value = documento
+        sessione.post.return_value.json.return_value = {"replies": [{"addSheet": {"properties": proprieta}}]}
+
+        catalogo.prepara_coreane(2)
+
+        aggiunta, scrittura = (c.kwargs["json"]["requests"][0] for c in sessione.post.call_args_list)
+        self.assertEqual(aggiunta["addSheet"]["properties"]["title"], SCHEDA_COREANE)
+        self.assertEqual(scrittura["updateCells"]["start"]["sheetId"], 42)
+        intestazioni, dati = scrittura["updateCells"]["rows"]
+        self.assertEqual(tuple(cella["userEnteredValue"]["stringValue"] for cella in intestazioni["values"]),
+                         ("Nome in italiano", *COLONNE))
+        formula = dati["values"][0]["userEnteredValue"]["formulaValue"]
+        self.assertIn("=IFNA(FILTER(HSTACK('Carte'!", formula)
+        self.assertIn(';"^(KR|KO)$")', formula)
+
+        catalogo.prepara_coreane(3)
+        self.assertEqual(sessione.post.call_count, 2)
+        documento["sheets"].append({"properties": proprieta})
+        sessione.get.return_value.json.side_effect = [documento, {"values": [list(INTESTAZIONI_COREANE), [formula]]}]
+        catalogo.prepara_coreane(102)
+        self.assertEqual(sessione.post.call_args.kwargs["json"]["requests"], [{"updateSheetProperties": {
+            "properties": {"sheetId": 42, "gridProperties": {"rowCount": 202}},
+            "fields": "gridProperties.rowCount",
+        }}])
+
     def test_evidenzia_revisioni_e_capovolte_riusando_le_regole_restituite_da_google(self):
         sessione = Mock()
         google = CatalogoGoogle(sessione, "foglio-fittizio")
