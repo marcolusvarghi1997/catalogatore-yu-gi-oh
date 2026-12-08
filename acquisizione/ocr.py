@@ -2,7 +2,6 @@
 
 from argparse import ArgumentParser
 from collections import defaultdict
-from difflib import SequenceMatcher
 from functools import cached_property
 import json
 from pathlib import Path
@@ -243,7 +242,14 @@ class Riconoscitore:
         titoli = [riga for lettura in letture for riga in lettura["titoli"]]
         fondo = [riga for lettura in letture for riga in lettura["fondo"]]
         descrizioni = [riga for lettura in letture for riga in lettura.get("descrizione", lettura["fondo"])]
-        stampati = dati_stampati(fondo, righe)
+        fascia_set = []
+        for lettura in letture:
+            coordinate = lettura.get("coordinate")
+            # shortcut: le coordinate sono normalizzate sulla foto, da ricalibrare se cambia l’inquadratura.
+            in_fascia = None if coordinate is None else {testo for testo, _, y in coordinate if .48 <= y <= .96}
+            fascia_set.extend((testo, score) for testo, score in lettura["righe"]
+                              if in_fascia is None or testo in in_fascia)
+        stampati = dati_stampati(fondo, fascia_set, righe)
         traccia = {
             "Testo OCR": "\n".join(dict.fromkeys(testo for testo, _ in righe)),
             "Dettaglio OCR (JSON)": json.dumps(
@@ -251,14 +257,13 @@ class Riconoscitore:
                 ensure_ascii=False, separators=(",", ":")),
         }
         try:
-            return self.abbina(righe, stampati, titoli, descrizioni=descrizioni, fondo=fondo,
+            return self.abbina(righe, stampati, titoli, fascia_set=fascia_set, descrizioni=descrizioni, fondo=fondo,
                                nomi_foto=self.nomi_foto(letture, minimo=MINIMO_TITOLO_FOTO)) | traccia
         except ValueError as errore:
-            if stampati["Passcode"] and int(stampati["Passcode"]) in self.carte:
-                stampati["Passcode"] = ""
+            stampati["Passcode"] = ""
             raise OCRDaVerificare(str(errore), letture, stampati | traccia) from errore
 
-    def abbina(self, righe, stampati, titoli, *, descrizioni=(), fondo=(), nomi_foto=()):
+    def abbina(self, righe, stampati, titoli, *, fascia_set, descrizioni=(), fondo=(), nomi_foto=()):
         codici, passcode, nomi = {}, {}, {}
         codice_stampato = chiave(stampati["Codice set OCR"])
         if codice_stampato in self.stampe:
@@ -271,8 +276,8 @@ class Riconoscitore:
                     identita = int(codice)
                     if identita in self.carte:
                         passcode[identita] = max(passcode.get(identita, 0), confidenza)
-        for testo, confidenza in righe:
-            if confidenza < 0.70:
+        for testo, confidenza in fascia_set:
+            if confidenza < MINIMO_CODICE_SET:
                 continue
             stampato = re.sub(r"\s*[-–—]\s*", "-", testo.upper())
             for valore in {chiave(testo), *(chiave(codice) for codice in CODICE_GREZZO.findall(stampato))}:
@@ -280,7 +285,7 @@ class Riconoscitore:
                     codici[valore] = max(codici.get(valore, 0), confidenza)
         for testo, confidenza in titoli:
             valore = chiave(testo)
-            if confidenza >= .70 and len(valore) >= 3 and valore in self.nomi:
+            if confidenza >= .85 and len(valore) >= 3 and valore in self.nomi:
                 for identita in self.nomi[valore]:
                     nomi[identita] = max(nomi.get(identita, 0), confidenza)
 
@@ -292,7 +297,7 @@ class Riconoscitore:
         if nomi_foto:
             # Il titolo dello scatto archiviato esclude le carte intraviste negli altri angoli.
             candidati.intersection_update(nomi_foto)
-        carta_dal_testo, fiducia_testo, lingue_testo = self._descrizione_probabile(descrizioni)
+        carta_dal_testo, fiducia_testo, lingue_testo = self._descrizione_probabile(descrizioni, candidati)
         nome_letto = ("", "")
         if candidati:
             indizi = (fiducia_set, passcode, nomi)
@@ -302,6 +307,8 @@ class Riconoscitore:
                 if max(punteggi.values()) - punteggi.get(carta_dal_testo, 0) >= DISTACCO_MINIMO:
                     raise ValueError("Le letture indicano carte diverse con confidenze troppo vicine.")
                 identita = carta_dal_testo
+            if identita not in nomi and identita not in passcode and identita != carta_dal_testo:
+                raise ValueError("Il codice set richiede conferma da titolo, passcode o descrizione.")
             fonte = "OCR + codice set" if identita in fiducia_set else (
                 "OCR + passcode" if identita in passcode else "OCR + nome")
             nome_letto = evidenza(titoli, lambda testo: identita in self.nomi.get(chiave(testo), ()))
@@ -313,9 +320,7 @@ class Riconoscitore:
             identita, confidenza = carta_dal_testo, fiducia_testo
             fonte = "OCR + descrizione"
         else:
-            identita, confidenza, testo = self._nome_probabile(titoli)
-            nome_letto = (testo, round(confidenza, 3))
-            fonte = "OCR + somiglianza del nome"
+            raise ValueError("Nessun abbinamento OCR sufficientemente affidabile.")
 
         nomi_localizzati = {lingua: chiave(carte.get(identita, {}).get("name", ""))
                             for lingua, carte in (("IT", self.italiano), ("EN", self.inglese))}
@@ -330,30 +335,26 @@ class Riconoscitore:
                             for candidato, stampa in self.stampe[codice])]
         codice_scelto, _ = statistica_ocr(set_letti)
         stampe = [stampa for candidato, stampa in self.stampe.get(codice_scelto, ()) if candidato == identita]
-        frammento = "", ""
-        if not stampe:
-            disponibili = [stampa for riferimenti in self.stampe.values() for candidato, stampa in riferimenti
-                           if candidato == identita and CODICE_GREZZO.fullmatch(stampa["set_code"].upper())
-                           and (not lingua_ocr or lingua_stampa(stampa["set_code"]) in ("", lingua_ocr))]
-            if not codici:
-                stampe = self._stampa_probabile(disponibili, righe)
-                if stampe:
-                    fonte += " (stampa stimata)"
-            codice_unico = univoco(disponibili, "set_code")
-            if not stampe and codice_unico:
-                frammento = riscontro_stampa_parziale(codice_unico, righe)
-                bilingue = identita in self.italiano and identita in self.inglese
-                if frammento[0] or (not lingua_ocr and not bilingue):
-                    stampe = disponibili
-                    fonte += " (stampa da codice parziale)" if frammento[0] else " (unico set a catalogo)"
+        if not codici:
+            disponibili = [stampa for stampa in self.carte[identita].get("card_sets", ())
+                           if not lingua_ocr or lingua_stampa(stampa["set_code"]) in ("", lingua_ocr)]
+            stampe = self._stampa_probabile(disponibili, fascia_set)
+            if stampe:
+                fonte += " (stampa da caratteri OCR simili)"
+        codice_set = univoco(stampe, "set_code")
+        codice_letto = evidenza(fascia_set, lambda testo: bool(codice_set) and chiave(testo) == chiave(codice_set))
+        if not codice_letto[0]:
+            codice_letto = evidenza(fascia_set, lambda testo: bool(codice_set)
+                                    and corrisponde_stampa(codice_set, testo), minimo=MINIMO_CODICE_SET)
+        if codice_letto[0]:
+            prefisso = codice_set.upper().partition("-")[0] + "-"
+            if any(codice.startswith(prefisso) and len(codice) == len(codice_set)
+                   and not corrisponde_stampa(codice_set, codice)
+                   for testo, score in fascia_set
+                   if score >= max(MINIMO_CODICE_SET, codice_letto[1] - DISTACCO_MINIMO)
+                   for codice in CODICE_OCR.findall(re.sub(r"\s*[-–—]\s*", "-", testo.upper()))):
+                stampe, codice_letto = [], ("", "")
         dati_catalogo = self.dati_catalogo(identita, stampe, lingua_ocr=lingua_ocr)
-        codice_set = dati_catalogo["Codice set"]
-        codice_letto = evidenza(righe, lambda testo: bool(codice_set) and chiave(testo) == chiave(codice_set))
-        if not codice_letto[0]:
-            codice_letto = evidenza(righe, lambda testo: bool(codice_set)
-                                    and somiglianza_stampa(codice_set, testo) >= 0.88, minimo=MINIMO_CODICE_SET)
-        if not codice_letto[0]:
-            codice_letto = frammento
         statistiche = defaultdict(list)
         for testo, score in righe:
             if score >= 0.75:
@@ -430,7 +431,7 @@ class Riconoscitore:
                     break
         return lingue[0] if len(lingue) == 1 else ""
 
-    def _descrizione_probabile(self, righe):
+    def _descrizione_probabile(self, righe, candidati):
         frammenti = {}
         for testo, confidenza in righe:
             if confidenza < .78:
@@ -444,7 +445,8 @@ class Riconoscitore:
             return "", "", {}
         ricerca = re.compile("(?:" + "|".join(frammenti) + ")(?= )")
         migliori, lingue = {}, defaultdict(dict)
-        for identita, testi in self.descrizioni.items():
+        for identita in candidati or self.descrizioni:
+            testi = self.descrizioni.get(identita, {})
             for testo, lingue_catalogo in testi.items():
                 corrispondenze = {m.group() for m in ricerca.finditer(testo)}
                 # shortcut: servono due frammenti distinti e disgiunti, da ricalibrare su foto reali.
@@ -463,36 +465,10 @@ class Riconoscitore:
                      for codice in CODICE_GREZZO.findall(re.sub(r"\s*[-–—]\s*", "-", testo.upper()))]
         punteggi = {}
         for stampa in stampe:
-            codice = chiave(stampa["set_code"])
-            confronti = [(somiglianza_stampa(codice, testo), confidenza) for testo, confidenza in osservati]
-            punteggi[codice] = max((simile * confidenza for simile, confidenza in confronti if simile >= .88), default=0)
+            codice = stampa["set_code"]
+            punteggi[codice] = max((score for testo, score in osservati if corrisponde_stampa(codice, testo)), default=0)
         migliore, _ = statistica_ocr((codice, score) for codice, score in punteggi.items() if score)
-        if migliore:
-            return [stampa for stampa in stampe if chiave(stampa["set_code"]) == migliore]
-        return []
-
-    def _nome_probabile(self, righe):
-        migliori = {}
-        for testo, confidenza in righe:
-            valore = chiave(testo)
-            if confidenza < 0.80 or not 8 <= len(valore) <= 48:
-                continue
-            for nome, identita in self.nomi.items():
-                if abs(len(nome) - len(valore)) > max(2, len(valore) // 8):
-                    continue
-                punteggio = SequenceMatcher(None, valore, nome).ratio()
-                if punteggio >= 0.86:
-                    evidenza_nome = punteggio * confidenza, punteggio, confidenza, testo
-                    for carta in identita:
-                        migliori[carta] = max(migliori.get(carta, evidenza_nome), evidenza_nome)
-        graduatoria = sorted(migliori, key=migliori.get, reverse=True)
-        if graduatoria:
-            prima = graduatoria[0]
-            qualita, punteggio, confidenza, testo = migliori[prima]
-            seconda = migliori[graduatoria[1]][0] if len(graduatoria) > 1 else 0
-            if punteggio >= .94 and qualita - seconda >= .06:
-                return prima, confidenza, testo
-        raise ValueError("Nessun abbinamento OCR sufficientemente affidabile.")
+        return [stampa for stampa in stampe if stampa["set_code"] == migliore] if migliore else []
 
 
 def evidenza(righe, corrisponde, minimo=0.70):
@@ -503,14 +479,15 @@ def evidenza(righe, corrisponde, minimo=0.70):
     return testo, round(score, 3)
 
 
-def dati_stampati(fondo, fascia):
+def dati_stampati(fondo, fascia, righe=None):
     passcode, fiducia_passcode = statistica_ocr([
         (codice, score) for testo, score in fondo if score >= .73 for codice in passcode_ocr(testo)
     ])
     codici = [(codice, score) for testo, score in fascia if score >= MINIMO_CODICE_SET
               for codice in CODICE_OCR.findall(re.sub(r"\s*[-–—]\s*", "-", testo.upper()))]
     codice_set, fiducia_set = statistica_ocr(codici)
-    righe = fondo + fascia
+    if righe is None:
+        righe = fondo + fascia
     edizione_letta, fiducia_edizione = evidenza(
         righe, lambda testo: PRIME_EDIZIONI.search(re.sub(r"^[0-9]{8}", "", chiave(testo))), minimo=.73,
     )
@@ -538,27 +515,12 @@ def statistica_ocr(letture):
     return valore, round(score, 3)
 
 
-def somiglianza_stampa(codice, testo):
-    if not CODICE_GREZZO.fullmatch(testo.strip().upper()):
-        return 0
-    atteso = chiave(codice).translate(CARATTERI_SIMILI)
-    letto = chiave(testo).translate(CARATTERI_SIMILI)
-    return SequenceMatcher(None, atteso, letto).ratio() if len(atteso) == len(letto) else 0
-
-
-def riscontro_stampa_parziale(codice, righe):
-    prefisso, separatore, finale = codice.upper().partition("-")
-    if not separatore or not finale.isalnum():
-        return "", ""
-    ricerca = re.compile(rf"\b{re.escape(prefisso)}\s*[-–—]?\s*([A-Z0-9]{{2,7}})\b")
-    atteso = finale.translate(CARATTERI_SIMILI)
-    letti = [(testo, score, suffisso.translate(CARATTERI_SIMILI)) for testo, score in righe if score >= .85
-             for suffisso in ricerca.findall(testo.upper()) if sum(c.isdigit() for c in suffisso) >= 2]
-    if any(len(suffisso) >= len(atteso) and suffisso != atteso for _, _, suffisso in letti):
-        return "", ""
-    risultati = [(testo, round(score, 3)) for testo, score, suffisso in letti
-                 if len(suffisso) < len(atteso) and atteso.startswith(suffisso)]
-    return max(risultati, key=lambda lettura: lettura[1], default=("", ""))
+def corrisponde_stampa(codice, testo):
+    prefisso, separatore, atteso = codice.upper().partition("-")
+    letto_prefisso, _, letto = testo.strip().upper().partition("-")
+    return (bool(separatore) and prefisso == letto_prefisso and len(atteso) == len(letto)
+            and all(a == b or (a.isdigit() and b.translate(CARATTERI_SIMILI) == a)
+                    for a, b in zip(atteso, letto)))
 
 
 def univoco(stampe, campo):

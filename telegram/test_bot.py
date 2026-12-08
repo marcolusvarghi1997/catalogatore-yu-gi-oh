@@ -9,6 +9,7 @@ import os
 from html import unescape
 from multiprocessing import get_context
 from pathlib import Path
+from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
@@ -103,8 +104,7 @@ class TestBot(TestCase):
             ({"Nome carta": "Mago Nero", "Passcode": "87654321"}, [f"ALT-EN00{i}" for i in range(1, 5)]),
             ({"Codice set": "PRV-EN001"}, ["Kuriboh · 12345678"]),
             ({"Nome carta": "Kuriboh", "Passcode": "87654321"}, []),
-            ({}, ["Kuriboh · PRV-EN001 · 12345678", "Kuriboh · PRV-EN002 · 12345678",
-                  *[f"Mago Nero · ALT-EN00{i} · 87654321" for i in range(1, 5)]]),
+            ({}, []),
         )
         risposta = Mock(status_code=200)
         risposta.json.return_value = {"ok": True}
@@ -152,18 +152,25 @@ class TestBot(TestCase):
                 "caption": f"ID scansione · {identificativo}", "reply_markup": opzioni["tastiera"]}
         azioni = deque(riga[0]["callback_data"] for riga in tasti[-3:])
         didascalie = []
+        modifiche = Queue()
+        risposte = []
 
         def api(_token, metodo, payload, **_kwargs):
             if metodo == "getUpdates":
+                if risposte:
+                    modifiche.get(timeout=8)
                 if not azioni:
                     raise KeyboardInterrupt
                 return [{"update_id": len(didascalie) + 1, "callback_query": {
                     "id": str(len(didascalie) + 1), "from": {"id": 123}, "data": azioni.popleft(), "message": dict(foto),
                 }}]
+            if metodo == "answerCallbackQuery":
+                risposte.append(payload["text"])
             if metodo == "editMessageCaption":
                 self.assertEqual(payload["message_id"], 81)
                 foto.update(caption=payload["caption"], reply_markup=payload["reply_markup"])
                 didascalie.append(payload["caption"])
+                modifiche.put(None)
 
         google = Mock()
         google.leggi.return_value = bot.COLONNE, {}
@@ -172,11 +179,44 @@ class TestBot(TestCase):
             self.assertEqual(bot.ascolta("99:token-finto", 123), 0)
         self.assertFalse(bozza.exists())
         self.assertEqual(locale.leggi()[1][identificativo][1:4], ["KURIBOH", "FUORI-IT001", "01234567"])
+        self.assertEqual(risposte, ["Lettura OCR in salvataggio…"] * 3)
         self.assertEqual(len(didascalie), 3)
         self.assertIn("Nome carta · KURIBOH", didascalie[0])
         self.assertIn("Codice set · FUORI-IT001", didascalie[1])
         self.assertIn("Carta archiviata", didascalie[2])
         self.assertEqual(foto["reply_markup"], bot.tastiera_elimina())
+
+    def test_ocr_accodato_riprova_dopo_una_sincronizzazione_e_ignora_una_foto_obsoleta(self):
+        locale = self.prepara_pulsanti()
+        identificativo = "000001"
+        jpeg = self.registra_foto_per_pulsanti(locale, identificativo, **{"Codice set OCR": "FUORI-IT001"})
+        riga, opzioni = bot.verifica_foto(identificativo, jpeg.name)
+        tasto = next(t["callback_data"] for r in opzioni["tastiera"]["inline_keyboard"] for t in r
+                     if t["callback_data"].startswith("ocr:"))
+        foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
+                "caption": f"ID scansione · {identificativo}", "reply_markup": opzioni["tastiera"]}
+        with patch.object(bot, "completa_foto", side_effect=[bot.CatalogoOccupato(), (None, False)]) as completa, \
+                patch.object(bot, "ultima_sincronizzazione", return_value=0) as ultima, \
+                patch.object(bot, "api_telegram") as api:
+            for _ in range(2):
+                self.assertEqual(bot.compila_foto_da_ocr("99:token-finto", 123, foto, tasto[4:]), "")
+            completa.assert_not_called()
+            api.assert_not_called()
+            percorso, = bot.CODA_ARCHIVIAZIONI.glob("*.json")
+            bot.inoltra_archiviazioni("99:token-finto", 123)
+            bot.inoltra_archiviazioni("99:token-finto", 123)
+            completa.assert_called_once()
+            ultima.return_value = bot.leggi_json(percorso)["ritenta_dopo_sync"] + 1
+            bot.inoltra_archiviazioni("99:token-finto", 123)
+            self.assertFalse(percorso.exists())
+            self.assertEqual(completa.call_count, 2)
+            self.assertEqual(api.call_args.args[1], "editMessageCaption")
+
+            bot.compila_foto_da_ocr("99:token-finto", 123, foto, tasto[4:])
+            with patch.object(bot, "riga_foto", return_value=dict(riga, **{"File foto": "ALTRO_000001.jpg"})):
+                bot.inoltra_archiviazioni("99:token-finto", 123)
+            self.assertEqual(completa.call_count, 2)
+            self.assertFalse(percorso.exists())
 
     def test_rivedi_riapre_la_foto_e_permette_di_escludere_e_ripristinare(self):
         locale = self.prepara_pulsanti()

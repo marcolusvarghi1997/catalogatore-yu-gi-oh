@@ -14,7 +14,7 @@ from acquisizione.area import area_pixel
 from acquisizione.elaborazione import riconosci_carta, rotazione_condivisa
 from acquisizione.fotocamera_android import FOTO_60_FLASH
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
-from acquisizione.qualita import analizza_foto_60
+from acquisizione.qualita import PIU_CARTE, TITOLO_DISCORDE, analizza_foto_60
 from archivio.file_locali import riprova_permesso, scrivi_atomico
 from archivio.foto import TITOLO_PROBLEMI_FOTO, bozza_foto, motivo_foto_senza_recupero, ora_di_roma, salva_foto
 from archivio.stato import registra_evento, scrivi_json
@@ -91,6 +91,11 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
             if rotazione is None:
                 rotazione = rotazione_riferimenti(foto_60)
             esito["problemi_foto"] = analizza_foto_60(foto_60, letture, area_60, rotazione, riconoscitore.nomi, titoli)
+            if not ripresa and not retro and {PIU_CARTE, TITOLO_DISCORDE}.intersection(esito["problemi_foto"]):
+                # La foto archiviata deve identificare la stessa carta delle letture confermate.
+                dati = {campo: valore for campo, valore in dati.items()
+                        if "OCR" in campo or campo in {"ID scansione", "Scatola", "Data e ora", "Durata (s)"}}
+                esito.update(riga=dati, codice="ND")
             scrivi_json(registro, esito)
         precedente = None
         if ripresa:

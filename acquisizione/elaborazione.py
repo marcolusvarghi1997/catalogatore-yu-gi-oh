@@ -47,7 +47,7 @@ def riconosci_carta(riconoscitore, fotogrammi, area_60):
                 for angolo, foto in fotogrammi.items()}
 
     retro_60 = 60 in foto_ocr and is_retro_tcg(foto_ocr[60])
-    if retro_60 or any(is_retro_tcg(foto) for angolo, foto in foto_ocr.items() if angolo != 60):
+    if retro_60 or sum(is_retro_tcg(foto) for angolo, foto in foto_ocr.items() if angolo != 60) >= 2:
         riferimenti = [{"angolo": angolo, "rotazione": rotazione, "rotazione_riferimenti": rotazione,
                         "orientamento_ocr": False, "retro": angolo == 60 and retro_60}
                        for angolo, rotazione in rotazioni.items() if rotazione is not None or (angolo == 60 and retro_60)]

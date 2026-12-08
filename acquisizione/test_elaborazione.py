@@ -36,7 +36,7 @@ class ElaborazioneTest(TestCase):
         self.assertEqual(self.fotogrammi[60].size, (200, 300))
 
     def test_retro_visivo_salta_ocr(self):
-        self.retro.side_effect = [False, False, True]
+        self.retro.side_effect = [False, True, True]
 
         dati, letture, motivo, retro = elaborazione.riconosci_carta(self.riconoscitore, self.fotogrammi, self.area)
 
@@ -44,6 +44,13 @@ class ElaborazioneTest(TestCase):
         self.assertEqual(dati["Esito riconoscimento"], "Carta capovolta")
         self.riconoscitore.leggi_fotogramma.assert_not_called()
         self.riconoscitore.riconosci.assert_not_called()
+
+    def test_un_solo_scatto_laterale_non_basta_per_riconoscere_il_retro(self):
+        self.retro.side_effect = [False, False, True]
+        dati, _, _, retro = elaborazione.riconosci_carta(self.riconoscitore, self.fotogrammi, self.area)
+        self.assertFalse(retro)
+        self.assertEqual(dati, self.dati)
+        self.riconoscitore.riconosci.assert_called_once()
 
     def test_orienta_dai_quattro_riferimenti_prima_del_riconoscimento(self):
         foto = Image.new("RGB", (800, 600), "gray")

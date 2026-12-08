@@ -65,7 +65,8 @@ class RiconoscimentoTest(TestCase):
             lettore.riconosci(letture)
         self.assertEqual([lettura["angolo"] for lettura in letture], [40, 60])
         self.assertTrue(all(c.args[0].shape == (1920, 1080, 3) for c in lettore.ocr.call_args_list))
-        self.assertEqual(errore.exception.dati["Passcode"], "01234567")
+        self.assertEqual(errore.exception.dati["Passcode"], "")
+        self.assertEqual(errore.exception.dati["Passcode OCR"], "01234567")
         self.assertEqual(errore.exception.dati["Edizione"], "Prima edizione")
 
     def test_orienta_dalle_coordinate_anche_con_un_solo_indizio(self):
@@ -248,7 +249,11 @@ class RiconoscimentoTest(TestCase):
         for codice, lingua, nome, testo in (("LDD-I003", "IT", "Mago Nero", "Testo italiano"),
                                            ("LOB-EN005", "EN", "Dark Magician", "English text")):
             with self.subTest(codice=codice):
-                dati = lettore.riconosci([{"righe": [(codice, .99)], "titoli": [], "fondo": []}])
+                lettura = {"righe": [(codice, .99)], "titoli": [], "fondo": []}
+                with self.assertRaisesRegex(OCRDaVerificare, "richiede conferma") as errore:
+                    lettore.riconosci([lettura])
+                self.assertEqual(errore.exception.dati["Codice set OCR"], codice)
+                dati = lettore.riconosci([dict(lettura, titoli=[(nome, .99)])])
                 self.assertEqual((dati["Codice set"], dati["Lingua"], dati["Nome carta"], dati["Testo carta"]),
                                  (codice, lingua, nome, testo))
                 opzioni = opzioni_completamento(lettore, {"Codice set": codice})
@@ -289,7 +294,7 @@ class RiconoscimentoTest(TestCase):
         dati = lettore.riconosci([{"righe": titoli, "titoli": titoli, "fondo": []}])
         self.assertEqual((dati["Nome carta"], dati["Lingua"], dati["Testo carta"]), ("Raigeki", "", ""))
 
-    def test_compila_la_stampa_unica_anche_senza_codice_letto(self):
+    def test_la_stampa_unica_richiede_la_lettura_del_codice_completo(self):
         carta = {"id": 12345678, "name": "Kuriboh", "card_sets": [
             {"set_code": "PROVA-IT014", "set_rarity": "Comune"},
             {"set_code": "PROVA-IT014", "set_rarity": "Rara"},
@@ -304,21 +309,30 @@ class RiconoscimentoTest(TestCase):
         def riconosci(righe):
             return lettore.riconosci([{"righe": righe, "titoli": [("Kuriboh", .99)], "fondo": [("12345678", .99)]}])
 
-        for righe in ([], [("PROVA", .99)], [("PROVA-IT0", .99)], [("PROVA-EN01", .99)],
-                      [("PROVA-IT01", .84)], [("PROVA-IT01", .98), ("PROVA-IT099", .98)]):
+        for righe in ([], [("PROVA", .99)], [("PROVA-IT01", .99)], [("PROVA-EN014", .99)],
+                      [("PROVA-IT019", .99)], [("PROVA-IT014", .99), ("PROVA-IT099", .98)]):
             with self.subTest(righe=righe):
-                dati = riconosci(righe)
-                self.assertEqual(dati["Codice set"], "PROVA-IT014")
-                self.assertIn("unico set a catalogo", dati["Fonte riconoscimento"])
-                self.assertEqual(dati["Rarità possibili"], "Comune, Rara")
+                self.assertEqual(riconosci(righe)["Codice set"], "")
 
-        dati = riconosci([("PROVA-IT01", .94)])
-        self.assertEqual((dati["Codice set"], dati["Codice set OCR"]), ("PROVA-IT014", "PROVA-IT01"))
-        self.assertEqual((dati["Rarità"], dati["Rarità possibili"]), ("", "Comune, Rara"))
+        for codice in ("PROVA-IT014", "PROVA-ITO14"):
+            with self.subTest(codice=codice):
+                dati = riconosci([(codice, .94)])
+                self.assertEqual((dati["Codice set"], dati["Codice set OCR"]), ("PROVA-IT014", codice))
+                self.assertEqual((dati["Rarità"], dati["Rarità possibili"]), ("", "Comune, Rara"))
 
         lettore = Riconoscitore([inglese, italiano])
-        dati = riconosci([("PROVA-IT01", .94)])
-        self.assertEqual(dati["Codice set"], "")
+        self.assertEqual(riconosci([("PROVA-IT01", .94)])["Codice set"], "")
+
+    def test_il_codice_sopra_la_meta_della_foto_non_conferma_una_stampa(self):
+        lettore = Riconoscitore([])
+        lettore.nomi["KURIBOH"] = {12345678}
+        lettore.carte[12345678] = {"name": "Kuriboh"}
+        lettore.stampe["PROVAEN001"] = [(12345678, {"set_code": "PROVA-EN001"})]
+        lettura = {"angolo": 60, "righe": [("PROVA-EN001", .99)], "titoli": [("Kuriboh", .99)], "fondo": []}
+        for y, atteso in ((.22, ""), (.65, "PROVA-EN001"), (.91, "PROVA-EN001")):
+            with self.subTest(y=y):
+                dati = lettore.riconosci([dict(lettura, coordinate=[("PROVA-EN001", .6, y)])])
+                self.assertEqual(dati["Codice set"], atteso)
 
     def test_set_unico_della_carta_identificata_conserva_il_codice_ocr_estraneo(self):
         lettore = Riconoscitore.__new__(Riconoscitore)
@@ -334,7 +348,7 @@ class RiconoscimentoTest(TestCase):
         dati = lettore.riconosci(letture)
 
         self.assertEqual((dati["Nome carta"], dati["Codice set OCR"], dati["Codice set"]),
-                         ("Kuriboh", "PROVA-EN011", "PROVA-EN001"))
+                         ("Kuriboh", "PROVA-EN011", ""))
 
     def test_area_riutilizzabile_su_risoluzioni_diverse(self):
         with TemporaryDirectory() as cartella:

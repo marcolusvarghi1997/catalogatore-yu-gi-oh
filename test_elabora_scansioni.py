@@ -151,6 +151,27 @@ class ElaboraScansioniTest(TestCase):
         self.assertEqual(nome, dati["File foto"])
         self.assertIn("60° · si vede il retro della carta", motivo)
 
+    def test_due_carte_nella_foto_lasciano_una_bozza_anche_con_ocr_completo(self):
+        avvisa = Mock()
+        lavoro = salva_lavoro(self.pendente, {
+            "id": "000001", "data": "2026-12-03T22:00:00", "scatola": "BOX01",
+            "durata": 1, "destinazione": "locale", "revisione_telegram": True,
+        }, self.fotogrammi)
+        bozza = self.cartella / "BOX01_000001.jpg.bozza"
+        self.riconoscitore.riconosci.side_effect = None
+        self.riconoscitore.riconosci.return_value = {
+            "Nome carta": "Kuriboh", "Codice set": "PROVA-IT001", "Passcode": "01234567", "Nome OCR": "Kuriboh",
+        }
+        with patch.object(elabora, "analizza_foto_60", return_value=[elabora.PIU_CARTE]), \
+                patch.object(elabora, "bozza_foto", return_value=bozza):
+            dati, _ = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, avvisa)
+        self.assertEqual(self.csv.leggi()[1], {})
+        self.assertFalse(any(dati.get(campo) for campo in CAMPI_RICONOSCIMENTO))
+        self.assertEqual(dati["Nome OCR"], "Kuriboh")
+        self.assertTrue(bozza.is_file())
+        self.assertTrue(bozza.with_suffix(".jpeg").is_file())
+        avvisa.assert_called_once_with(dati["File foto"], f"Problemi nella foto\n60° · {elabora.PIU_CARTE}")
+
     def test_il_solo_recupero_ir_non_accoda_una_foto(self):
         dati = {"id": "000001", "data": "2026-12-03T22:00:00", "scatola": "BOX01", "durata": 1,
                 "destinazione": "locale", "dopo_recupero": True}

@@ -194,6 +194,10 @@ def piu_piedi_di_carta(lettura):
             or bool(copyright and max(copyright) - min(copyright) >= .03))
 
 
+PIU_CARTE = "più carte leggibili nello stesso scatto"
+TITOLO_DISCORDE = "titolo diverso da quello letto negli altri scatti"
+
+
 def analizza_foto_60(foto, letture, area_60, rotazione, nomi, titoli_attesi):
     principali = [r for r in letture if r["angolo"] == 60]
     attesi = {chiave(testo) for testo in titoli_attesi if testo}
@@ -220,12 +224,12 @@ def analizza_foto_60(foto, letture, area_60, rotazione, nomi, titoli_attesi):
     identita = [set(nomi[testo]) for testo in interi]
     due_titoli = len(identita) > 1 and not set.intersection(*identita)
     if due_titoli or any(piu_piedi_di_carta(lettura) for lettura in principali):
-        problemi.append("più carte leggibili nello stesso scatto")
+        problemi.append(PIU_CARTE)
     elif principali and not retro and not titolo_atteso and confermato_altrove:
         identita_attese = set().union(*(nomi.get(testo, ()) for testo in attesi)) if interi else set()
         if identita_attese and any(identita_attese.isdisjoint(nomi[testo])
                                    and not any(testo in atteso for atteso in attesi) for testo in interi):
-            problemi.append("titolo diverso da quello letto negli altri scatti")
+            problemi.append(TITOLO_DISCORDE)
     foto = ruota_foto(foto, rotazione)
     if foto.width > foto.height:
         problemi.append("carta rimasta di lato")

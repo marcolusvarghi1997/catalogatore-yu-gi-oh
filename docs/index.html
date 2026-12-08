@@ -98,23 +98,23 @@
         <li>
           <h2>Acquisizione</h2>
           <p>Il telefono scatta a 40°, 60°, 60° con flash e 80°, con zoom 2× e alla massima risoluzione disponibile. Le due foto a 60° si susseguono a un secondo di distanza.</p>
-          <p>Lo scanner attende 1,5 secondi dopo ogni cambio di inclinazione e almeno 1,5 secondi dopo la terza foto prima dello scarico.</p>
+          <p>Lo scanner attende 1,5 secondi dopo ogni cambio di inclinazione e almeno 1,5 secondi dopo l’ultimo scatto prima dello scarico.</p>
           <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#fotocamera-android-via-usb">Configurazione Android USB</a>
         </li>
-        <li><h2>Riconoscimento</h2><p>L’OCR unisce le letture dei tre scatti, raddrizza il fronte e rilegge a 60° con più contrasto se manca un dato.</p></li>
+        <li><h2>Riconoscimento</h2><p>L’OCR combina i quattro scatti, raddrizza il fronte e rilegge a 60° con più contrasto se manca un dato.</p></li>
         <li><h2>Salvataggio</h2><p>Conserva il JPEG a 60° con il ritaglio calibrato e il nome <code>BOX7A_000123.jpg</code>, composto da scatola e ID scansione.</p></li>
       </ol>
     </section>
     <section class="dettagli" aria-label="Funzioni del catalogatore">
       <div>
         <h2>Completamento del codice set</h2>
-        <p>Quando l’OCR identifica la carta e il catalogo contiene un solo codice set compatibile, lo compila automaticamente. Se il set resta incerto, Telegram mostra le opzioni compatibili sotto la foto.</p>
+        <p>Il codice set richiede una lettura completa confermata dal titolo, dal passcode o dalla descrizione. Se la stampa resta incerta, Telegram propone solo le opzioni compatibili con gli indizi della scansione.</p>
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#catalogo-e-acquisizione">Come funziona il riconoscimento</a>
       </div>
       <div>
-        <h2>Carte da riguardare</h2>
-        <p>Le nuove scansioni con dati mancanti restano in bozza. Tocca <strong>🗑 Scarta scansione</strong> per eliminare foto e dati della bozza, per esempio se la piattaforma era vuota. Puoi anche completare la carta o archiviarla con <strong>🟨 Da riguardare</strong>. Google Sheets evidenzia in giallo le carte archiviate da riguardare.</p>
-        <p>Telegram apre la risposta quando il bot chiede informazioni e rimuove la domanda al passaggio successivo. Il link di calibrazione sparisce a calibrazione chiusa. I comandi spariscono dopo l’esecuzione riuscita. Quando completi una carta in chat, il bot rimuove i messaggi relativi alla scansione.</p>
+        <h2>Revisione su Telegram</h2>
+        <p>Le nuove scansioni con dati mancanti o con letture che indicano più carte restano in bozza e compaiono come <strong>Carta da verificare</strong>. Tocca <strong>🗑 Scarta scansione</strong> per eliminare foto e dati della bozza, per esempio se la piattaforma era vuota. Puoi anche completare la carta o archiviarla con <strong>🟨 Da riguardare</strong>. Google Sheets evidenzia in giallo le carte archiviate da riguardare.</p>
+        <p>Con il pulsante <strong>OCR</strong> confermi un valore letto dalla foto. Telegram conferma la presa in carico e aggiorna la stessa foto quando il salvataggio è concluso.</p>
         <a href="https://github.com/marcolusvarghi1997/catalogatore-yu-gi-oh#comandi-telegram">Comandi del bot</a>
       </div>
       <div>

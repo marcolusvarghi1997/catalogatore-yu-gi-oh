@@ -328,7 +328,8 @@ def verifica_foto(identificativo, nome, pagina=0, *, riga=None, gestione=False):
         try:
             catalogo = catalogo_foto()
             riga, identita = riga_verifica(riga, catalogo)
-            opzioni = opzioni_completamento(catalogo, riga, identita)
+            if identita or any(riga.get(campo) for campo in CAMPI_RICONOSCIMENTO):
+                opzioni = opzioni_completamento(catalogo, riga, identita)
         except (OSError, ValueError, KeyError) as errore:
             registra_problema("Opzioni di catalogazione temporaneamente non disponibili", errore)
 
@@ -375,7 +376,15 @@ def data_foto(riga):
     return ""
 
 
-def didascalia_foto(titolo, identificativo, riga, opzioni):
+def titolo_foto(riga):
+    if carta_capovolta(riga):
+        return "Carta capovolta"
+    if riga.get(ESITO) == DA_RIGUARDARE:
+        return "Carta da riguardare"
+    return "Carta da verificare" if compilabile(riga) else "Carta archiviata"
+
+
+def didascalia_foto(titolo, identificativo, riga, opzioni, *, problema=""):
     mancanti = campi_mancanti(riga)
     trovati = [f"{campo} · {riga[campo]}" for campo in CAMPI_RICONOSCIMENTO
                if campo not in mancanti and riga.get(campo)]
@@ -392,9 +401,9 @@ def didascalia_foto(titolo, identificativo, riga, opzioni):
         ha_scelte = (tasti[0][0]["callback_data"].startswith("archivia:")
                      or tasti[-1][0]["callback_data"].startswith("ocr:"))
         invita = ("Scegli · " if ha_scelte else "Manca · ") + ", ".join(etichette[c] for c in mancanti)
-    scatto = data_foto(riga) if mancanti or carta_capovolta(riga) else ""
+    scatto = data_foto(riga) if mancanti or carta_capovolta(riga) or problema else ""
     dettagli = [f"ID scansione · {identificativo}", scatto, *trovati]
-    return messaggio(titolo, "\n".join(filter(None, dettagli)), invita, limite=1024)
+    return messaggio(titolo, "\n".join(filter(None, dettagli)), problema, invita, limite=1024)
 
 
 def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None, come_documento=False):
@@ -453,10 +462,7 @@ def invia_foto_carta(token, chat_id, identificativo, *, gestione=False):
         return messaggio("Foto carta", f"Nessun JPEG trovato per l’ID {identificativo}.")
     percorso, nome = (foto, foto.name) if foto else (bozze[0].with_suffix(".jpeg"), bozze[0].stem)
     riga, opzioni = verifica_foto(identificativo, nome, gestione=gestione)
-    titolo = "Carta capovolta" if carta_capovolta(riga) else "Foto carta"
-    if riga.get(ESITO) == DA_RIGUARDARE:
-        titolo = "Carta da riguardare"
-    didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)
+    didascalia = didascalia_foto(titolo_foto(riga), identificativo, riga, opzioni)
     with percorso.open("rb") as file:
         risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni)
     risposta.raise_for_status()
@@ -592,14 +598,13 @@ def inoltra_foto(token, chat_id):
         riga, opzioni = verifica_foto(identificativo, nome)
         if not riga:
             continue
-        retro = carta_capovolta(riga)
-        mancanti = campi_mancanti(riga)
+        titolo = titolo_foto(riga)
+        problema = ""
         if motivo.startswith(TITOLO_PROBLEMI_FOTO + "\n"):
-            didascalia = messaggio(TITOLO_PROBLEMI_FOTO, f"ID scansione · {identificativo}",
-                                  data_foto(riga), motivo.partition("\n")[2], limite=1024)
-        else:
-            titolo = "Carta capovolta" if retro else "Carta da verificare" if mancanti else "Foto carta"
-            didascalia = didascalia_foto(titolo, identificativo, riga, opzioni)
+            problema = motivo.partition("\n")[2]
+            if titolo == "Carta archiviata" or carta_capovolta(riga):
+                titolo = TITOLO_PROBLEMI_FOTO
+        didascalia = didascalia_foto(titolo, identificativo, riga, opzioni, problema=problema)
         try:
             with foto.open("rb") as file:
                 risposta = invia_anteprima_archiviata(token, chat_id, nome, file, didascalia, **opzioni)
@@ -902,6 +907,8 @@ def completa_foto(identificativo, testo="", *, impronta=None, data_foto=0, scelt
     except ValueError as errore:
         return messaggio("Verifica i campi", str(errore)), False
     except Exception as errore:
+        if scelta_ocr is not None and (isinstance(errore, CatalogoOccupato) or errore_sheets_temporaneo(errore)):
+            raise
         registra_problema("Correzione della carta interrotta", errore)
         riprova = ("Tocca di nuovo il pulsante OCR." if scelta_ocr is not None
                    else "Rispondi di nuovo alla foto con gli stessi valori.")
@@ -939,25 +946,44 @@ def compila_foto_da_ocr(token, chat_id, foto, scelta):
     identificativo, etichetta, impronta, firma = parti
     if etichetta not in CAMPI_COMPILAZIONE or not re.fullmatch(r"[0-9a-f]{10}:[0-9a-f]{10}", f"{impronta}:{firma}"):
         return "Lettura OCR non disponibile per questa foto."
-    errore, _ = completa_foto(identificativo, impronta=impronta, scelta_ocr=(etichetta, firma))
+    if not pulsante_della_foto(token, foto, identificativo, f"ocr:{scelta}"):
+        return "Opzione non disponibile per questa foto."
+    percorso = CODA_ARCHIVIAZIONI / f"{chat_id}-{foto['message_id']:020d}-{etichetta}-{firma}.json"
+    if not percorso.exists():
+        scrivi_json(percorso, {"id": identificativo, "impronta": impronta, "scelta_ocr": [etichetta, firma],
+                             "messaggio": foto["message_id"], "fase": "ocr",
+                             "gestione": pulsante_presente(foto, f"copia:{identificativo}:escludi:{impronta}")})
+    return ""
+
+
+def inoltra_compilazione_ocr(token, chat_id, percorso, dati):
+    identificativo, impronta = dati["id"], dati["impronta"]
+    riga = riga_foto(identificativo)
+    if not riga or foto_obsoleta(riga, impronta):
+        percorso.unlink()
+        return
+    try:
+        errore, _ = completa_foto(identificativo, impronta=impronta, scelta_ocr=dati["scelta_ocr"])
+    except Exception as errore:
+        if not (isinstance(errore, CatalogoOccupato) or errore_sheets_temporaneo(errore)):
+            raise
+        scrivi_json(percorso, dict(dati, ritenta_dopo_sync=time_ns()))
+        return
     riga = riga_foto(identificativo)
     if errore:
         inviato = api_telegram(token, "sendMessage", {
             "chat_id": chat_id, "text": errore, "parse_mode": "HTML",
-            "reply_parameters": {"message_id": foto["message_id"]},
+            "reply_parameters": {"message_id": dati["messaggio"], "allow_sending_without_reply": True},
         })
-        memorizza_messaggi(registro_carta(chat_id, riga), foto, inviato)
-        return ""
-    gestione = pulsante_presente(foto, f"copia:{identificativo}:escludi:{impronta}")
-    riga, opzioni = verifica_foto(identificativo, riga.get("File foto", ""), riga=riga, gestione=gestione)
-    titolo = ("Carta da riguardare" if riga.get(ESITO) == DA_RIGUARDARE else
-              "Carta da verificare" if compilabile(riga) else "Carta archiviata")
-    api_telegram(token, "editMessageCaption", {
-        "chat_id": chat_id, "message_id": foto["message_id"],
-        "caption": didascalia_foto(titolo, identificativo, riga, opzioni), "parse_mode": "HTML",
-        "reply_markup": opzioni.get("tastiera") or tastiera_elimina(),
-    })
-    return ""
+        memorizza_messaggi(registro_carta(chat_id, riga), inviato)
+    else:
+        riga, opzioni = verifica_foto(identificativo, riga.get("File foto", ""), riga=riga, gestione=dati["gestione"])
+        api_telegram(token, "editMessageCaption", {
+            "chat_id": chat_id, "message_id": dati["messaggio"],
+            "caption": didascalia_foto(titolo_foto(riga), identificativo, riga, opzioni), "parse_mode": "HTML",
+            "reply_markup": opzioni.get("tastiera") or tastiera_elimina(),
+        })
+    percorso.unlink()
 
 
 def sfoglia_foto(token, chat_id, foto, scelta):
@@ -1087,6 +1113,9 @@ def inoltra_archiviazioni(token, chat_id):
             dati = leggi_json(percorso)
             dopo = dati.get("ritenta_dopo_sync")
             if dopo is not None and ultima_sincronizzazione(FILE_CATALOGO) <= dopo:
+                continue
+            if dati["fase"] == "ocr":
+                inoltra_compilazione_ocr(token, chat_id, percorso, dati)
                 continue
             if dati["fase"] == "scarta":
                 if not risolvi_bozza(dati["nome"], dati["impronta"], conserva=False):
@@ -2234,6 +2263,8 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
             elif azione == "archivia":
                 risposta["text"] = ("Scarto in corso…" if voce.partition(":")[2].startswith("scarta:-:")
                                     else "Archiviazione in corso…")
+            elif azione == "ocr":
+                risposta["text"] = "Lettura OCR in salvataggio…"
             with suppress(OSError, ValueError):
                 api_telegram(token, "answerCallbackQuery", risposta)
             if not valido:
