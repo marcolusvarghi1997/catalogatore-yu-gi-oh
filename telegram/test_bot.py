@@ -796,6 +796,8 @@ class TestBot(TestCase):
             foto.crop((0, 0, 240, 260)).save(file, "JPEG")
             tagliata = file.getvalue()
         dati_carta = {"Nome carta": "Kuriboh", "Codice set": "PRV-EN001", "Passcode": "12345678"}
+        letture_senza_titolo_a_60 = [{"angolo": 60, "titoli": []},
+                                    *({"angolo": angolo, "titoli": [("Kuriboh", .99)]} for angolo in (40, 80))]
         lettura = {"angolo": 60, "righe": [("12345678", .99), ("23456789", .99)],
                    "coordinate": [("12345678", .2, .84), ("23456789", .2, .92)]}
         ricevuti = []
@@ -808,8 +810,8 @@ class TestBot(TestCase):
             risposta.json.return_value = {"ok": True}
             return risposta
 
-        with patch("elabora_scansioni.riconosci_carta", side_effect=[(dati_carta, [], "", False),
-                                                                   (dati_carta, [], "", False),
+        with patch("elabora_scansioni.riconosci_carta", side_effect=[(dati_carta, letture_senza_titolo_a_60, "", False),
+                                                                   (dati_carta, letture_senza_titolo_a_60, "", False),
                                                                    (dati_carta, [lettura], "", False)]), \
                 patch("elabora_scansioni.registra_evento"), \
                 patch("elabora_scansioni.salva_foto", partial(salva_foto, cartella=self.dati / "foto")), \

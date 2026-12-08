@@ -122,9 +122,12 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
             registra_evento("OCR", f"{dati['Scatola']} · {dati['ID scansione']} · {esito['codice']} · "
                             f"{dati.get('Nome carta', '')} · {esito['motivo']}".rstrip(" ·"))
     motivo = motivo_foto_senza_recupero(esito["motivo"])
-    if esito["problemi_foto"]:
-        motivo = f"{TITOLO_PROBLEMI_FOTO}\n60° · {', '.join(esito['problemi_foto'])}"
-    if ((esito["problemi_foto"] or da_verificare(dati))
+    # Una scansione sospesa può avere ancora il vecchio motivo salvato.
+    problemi_foto = [problema for problema in esito["problemi_foto"]
+                     if problema != "titolo non confermato nella foto a 60°"]
+    if problemi_foto:
+        motivo = f"{TITOLO_PROBLEMI_FOTO}\n60° · {', '.join(problemi_foto)}"
+    if ((problemi_foto or da_verificare(dati))
             and foto_da_verificare is not None and (bozza is None or bozza.exists())):
         foto_da_verificare(dati["File foto"], motivo)
     riprova_permesso(percorso.unlink)

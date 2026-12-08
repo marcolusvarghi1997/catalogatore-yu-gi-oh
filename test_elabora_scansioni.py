@@ -168,7 +168,8 @@ class ElaboraScansioniTest(TestCase):
             registra(dati, **opzioni)
             raise OSError("Processo interrotto dopo la scrittura")
 
-        with patch.object(self.csv, "registra", side_effect=interrompi):
+        with patch.object(self.csv, "registra", side_effect=interrompi), \
+                patch.object(elabora, "analizza_foto_60", return_value=["titolo non confermato nella foto a 60°"]):
             with self.assertRaisesRegex(OSError, "dopo la scrittura"):
                 elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, None, id_foglio="foglio-1")
 
@@ -178,12 +179,14 @@ class ElaboraScansioniTest(TestCase):
         intestazioni, righe = self.csv.leggi()
         self.assertEqual(list(righe), ["000001"])
 
-        dati, _ = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, None, id_foglio="foglio-1")
+        avvisa = Mock()
+        dati, _ = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, avvisa, id_foglio="foglio-1")
 
         self.assertEqual(dati["ID scansione"], "000001")
         self.assertEqual(self.csv.leggi(), (intestazioni, righe))
         self.assertEqual(self.riconoscitore.leggi_fotogramma.call_count, 3)
         self.riconoscitore.riconosci.assert_called_once()
+        avvisa.assert_not_called()
         self.assertFalse(lavoro.exists())
         self.assertFalse(registro.exists())
 

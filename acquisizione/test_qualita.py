@@ -63,6 +63,17 @@ class QualitaFotoTest(TestCase):
         ImageDraw.Draw(foto).rectangle((214, 55, 231, 262), fill=(177, 115, 177))
         self.assertIn("seconda carta visibile", self.controlla(foto))
 
+    def test_la_guida_appena_visibile_al_bordo_non_e_un_taglio(self):
+        foto = Image.new("RGB", (240, 320), (36, 30, 25))
+        foto.paste(foto_di_carta(), (0, 24))
+        disegno = ImageDraw.Draw(foto)
+        disegno.rectangle((32, 315, 204, 319), fill=(234, 207, 166))
+        disegno.rectangle((74, 316, 111, 319), fill=(235, 32, 16))
+        for orientamento in (None, Image.Transpose.ROTATE_180):
+            with self.subTest(orientamento=orientamento):
+                scatto = foto if orientamento is None else foto.transpose(orientamento)
+                self.assertEqual(self.controlla(scatto), [])
+
     def test_vede_la_fascia_laterale_anche_con_una_parte_scura(self):
         foto = foto_di_carta()
         disegno = ImageDraw.Draw(foto)
@@ -99,15 +110,10 @@ class QualitaFotoTest(TestCase):
         self.assertNotIn("carta a testa in giù", self.controlla(foto, [lettura], rotazione=180))
         self.assertIn("si vede il retro della carta", self.controlla(foto, [{"angolo": 60, "retro": True}]))
 
-    def test_segnala_quando_gli_altri_scatti_confermano_un_titolo_che_manca_a_60(self):
+    def test_non_segnala_un_titolo_letto_solo_negli_altri_scatti(self):
         conferma = {"titoli": [("Kuriboh", .99)]}
         letture = [{"angolo": 60, "titoli": []}, {"angolo": 40, **conferma}, {"angolo": 80, **conferma}]
-        motivo = "titolo non confermato nella foto a 60°"
-        foto = foto_di_carta()
-        self.assertIn(motivo, self.controlla(foto, letture))
-        self.assertNotIn(motivo, self.controlla(foto, letture[:2]))
-        self.assertNotIn(motivo, self.controlla(foto, letture[1:]))
-        self.assertNotIn(motivo, self.controlla(foto, [*letture, {"angolo": 60, **conferma}]))
+        self.assertEqual(self.controlla(foto_di_carta(), letture, nomi={"KURIBOH": {123}}), [])
 
     def test_confronta_anche_i_titoli_ricostruiti_dalle_coordinate_salvate(self):
         letture = [{"angolo": 60, "righe": [("Mago Nero", .99)], "coordinate": [("Mago Nero", .4, .2)]},

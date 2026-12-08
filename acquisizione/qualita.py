@@ -26,10 +26,17 @@ def estremita_corte(rgb, grigio, hsv, rettangolo, proporzione):
     for inizio, fine, linee, luci, caldi, lati in (
             (altezza - y - h, altezza - y, salto[::-1], grigio[::-1, interno], riferimenti[::-1], verticale[::-1]),
             (y, y + h, salto, grigio[:, interno], riferimenti, verticale)):
-        fasce = [slice(riga + 6, riga + 18) for riga in np.flatnonzero(linee >= .72)
-                 if inizio + 1.38 * larghezza <= riga + 2 <= inizio + 1.65 * larghezza and riga + 18 <= fine]
+        salti = [riga for riga in np.flatnonzero(linee >= .72)
+                 if inizio + 1.33 * larghezza <= riga + 2 <= inizio + 1.65 * larghezza]
+        fasce = [slice(riga + 6, riga + 18) for riga in salti
+                 if inizio + 1.38 * larghezza <= riga + 2 and riga + 18 <= fine]
         hardware = bool(fasce and (caldi[-8:].mean() >= .23 or any(caldi[fascia].mean() >= .18 for fascia in fasce)))
-        sovrapposta = (not hardware and fine >= altezza - 12 and h >= 1.58 * larghezza and any(
+        # Se il ritaglio lascia solo poche righe di guida, il colore compare a ridosso del bordo.
+        hardware |= (fine >= altezza - 6 and any(riga >= altezza - 28 for riga in salti)
+                     and caldi[-24:-16].mean() < .08 and caldi[-8:].mean(axis=1).max() >= .16)
+        if h < 1.58 * larghezza:
+            fasce = [slice(riga + 6, riga + 18) for riga in salti if riga + 24 <= fine]
+        sovrapposta = (not hardware and fine >= altezza - 12 and h >= 1.46 * larghezza and any(
             (luci[fascia] > 75).mean(axis=1).min() >= .79
             and lati[fascia, sinistra].mean(axis=0).max(initial=0) >= .75
             and lati[fascia, destra].mean(axis=0).max(initial=0) >= .75 for fascia in fasce
@@ -196,9 +203,9 @@ def analizza_foto_60(foto, letture, area_60, rotazione, nomi, titoli_attesi):
     interi = {testo for testo in nomi_letti if not any(testo != altro and testo in altro for altro in nomi_letti)}
     titolo_atteso = any(testo in attesi and (testo not in nomi_letti or testo in interi) for testo, _ in fascia)
     ha_titolo = titolo_atteso or any(score >= .94 and testo in nomi for testo, score in fascia)
-    conferme = {lettura["angolo"] for lettura in letture if lettura["angolo"] != 60 and any(
-        score >= .95 and chiave(testo) in attesi for testo, score in titoli_fotogramma(lettura)
-    )}
+    confermato_altrove = any(score >= .95 and chiave(testo) in attesi
+                             for lettura in letture if lettura["angolo"] != 60
+                             for testo, score in titoli_fotogramma(lettura))
     if area_60 is not None:
         foto = foto.crop(area_pixel(area_60, foto.size))
     problemi = []
@@ -214,13 +221,11 @@ def analizza_foto_60(foto, letture, area_60, rotazione, nomi, titoli_attesi):
     due_titoli = len(identita) > 1 and not set.intersection(*identita)
     if due_titoli or any(piu_piedi_di_carta(lettura) for lettura in principali):
         problemi.append("più carte leggibili nello stesso scatto")
-    elif principali and not retro and not titolo_atteso and conferme:
+    elif principali and not retro and not titolo_atteso and confermato_altrove:
         identita_attese = set().union(*(nomi.get(testo, ()) for testo in attesi)) if interi else set()
         if identita_attese and any(identita_attese.isdisjoint(nomi[testo])
                                    and not any(testo in atteso for atteso in attesi) for testo in interi):
             problemi.append("titolo diverso da quello letto negli altri scatti")
-        elif len(conferme) >= 2:
-            problemi.append("titolo non confermato nella foto a 60°")
     foto = ruota_foto(foto, rotazione)
     if foto.width > foto.height:
         problemi.append("carta rimasta di lato")
