@@ -1,6 +1,7 @@
 import json
 from functools import partial
 from io import BytesIO
+from itertools import count
 from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -210,6 +211,25 @@ class ElaboraScansioniTest(TestCase):
         avvisa.assert_not_called()
         self.assertFalse(lavoro.exists())
         self.assertFalse(registro.exists())
+
+    def test_il_worker_riprova_un_guasto_senza_accodare_lo_stesso_avviso(self):
+        lavoro = self.accoda("000001")
+        chiudi = Mock()
+        chiudi.is_set.side_effect = [False, False, False, True]
+        with patch.multiple(servizio, BLOCCO_OCR=self.cartella / "ocr.lock", PENDENTE=self.pendente,
+                            RESET_IN_CORSO=self.cartella / "azzeramento.json", FILE_CATALOGO=self.csv.percorso), \
+                patch.object(servizio, "Riconoscitore"), patch.object(servizio, "registra_errore") as avviso, \
+                patch.object(servizio, "id_foglio_configurato", return_value="foglio-1"), \
+                patch.object(servizio, "leggi_area", return_value=None), \
+                patch.object(servizio, "monotonic", side_effect=count(step=20)), \
+                patch.object(servizio, "elabora_scansione",
+                             side_effect=[OSError("guasto"), OSError("guasto"), OSError("altro guasto")]) as elabora_lavoro:
+            servizio.esegui_ocr(chiudi, Mock())
+        self.assertEqual(elabora_lavoro.call_count, 3)
+        self.assertEqual([chiamata.args for chiamata in avviso.call_args_list], [
+            ("OCR scansione 000001", "OSError: guasto"), ("OCR scansione 000001", "OSError: altro guasto"),
+        ])
+        self.assertTrue(lavoro.is_file())
 
     def test_processo_ocr_raccoglie_nuovi_zip_senza_scansione_e_non_si_blocca_su_un_guasto(self):
         bloccato = self.accoda("000003")

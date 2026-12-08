@@ -15,7 +15,7 @@ from catalogo.schema import COLONNE
 
 from . import fotocamera_android as android
 from .area import area_pixel, leggi_area, salva_area
-from .ocr import OCRDaVerificare, Riconoscitore, dati_stampati
+from .ocr import MotoreOCRNonDisponibile, OCRDaVerificare, Riconoscitore, dati_stampati
 
 
 class InterruzioneFotoTest(TestCase):
@@ -30,6 +30,40 @@ class InterruzioneFotoTest(TestCase):
 
 
 class RiconoscimentoTest(TestCase):
+    def test_il_guasto_directml_riprova_su_cpu_e_disabilita_la_gpu_per_entrambi_i_modelli(self):
+        from rapidocr_onnxruntime.utils.infer_engine import ONNXRuntimeError
+
+        gpu_latino = Mock(return_value=(["lettura latina"], None))
+        gpu_coreano = Mock(side_effect=ONNXRuntimeError("GPU sospesa"))
+        cpu_coreano = Mock(return_value=(["lettura coreana"], None))
+        cpu_latino = Mock(return_value=(["lettura latina"], None))
+        with patch.dict("os.environ", {"CATALOGATORE_OCR": ""}), \
+                patch("onnxruntime.get_available_providers", return_value=["DmlExecutionProvider"]), \
+                patch("rapidocr_onnxruntime.RapidOCR", side_effect=[gpu_latino, gpu_coreano, cpu_coreano, cpu_latino]) as motori:
+            lettore = Riconoscitore([])
+            self.assertEqual(lettore.ocr("foto"), (["lettura latina"], None))
+            self.assertEqual(lettore.ocr_coreano("foto", use_cls=True), (["lettura coreana"], None))
+            self.assertEqual(lettore.ocr("altra foto"), (["lettura latina"], None))
+            self.assertEqual(lettore.ocr_coreano("altra foto"), (["lettura coreana"], None))
+
+        self.assertEqual([chiamata.kwargs["rec_use_dml"] for chiamata in motori.call_args_list], [True, True, False, False])
+        gpu_coreano.assert_called_once_with("foto", use_cls=True)
+        self.assertEqual(cpu_coreano.call_args_list[0].kwargs, {"use_cls": True})
+        self.assertEqual(motori.call_args_list[1].kwargs["rec_model_path"], motori.call_args_list[2].kwargs["rec_model_path"])
+
+    def test_se_fallisce_anche_la_cpu_conserva_la_causa_per_la_diagnostica(self):
+        from rapidocr_onnxruntime.utils.infer_engine import ONNXRuntimeError
+
+        guasto = ONNXRuntimeError("traceback del motore")
+        with patch.dict("os.environ", {"CATALOGATORE_OCR": "cpu"}), \
+                patch("rapidocr_onnxruntime.RapidOCR", return_value=Mock(side_effect=guasto)) as motori:
+            lettore = Riconoscitore([])
+            with self.assertRaisesRegex(MotoreOCRNonDisponibile, "resta in coda") as errore:
+                lettore.ocr("foto")
+        self.assertIs(errore.exception.__cause__, guasto)
+        motori.assert_called_once()
+        self.assertFalse(motori.call_args.kwargs["rec_use_dml"])
+
     def test_il_titolo_coreano_conferma_la_stampa_e_salva_originale_e_traduzione(self):
         percorso = Path(self.enterContext(TemporaryDirectory()))
         inglese = {"id": 89631139, "name": "Blue-Eyes White Dragon"}

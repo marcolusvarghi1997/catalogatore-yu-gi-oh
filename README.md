@@ -132,7 +132,7 @@ Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e t
 
 La scansione ha la precedenza su diagnosi, scatti richiesti a riposo e backup. Il bot avvia la sessione appena le periferiche sono state rilasciate. Un azzeramento già in corso termina prima dell’avvio. Dopo il primo allineamento con il foglio configurato, le scansioni Telegram iniziano dal catalogo locale e l’allineamento prosegue in background.
 
-Il display Turing mostra in bianco le carte scaricate e in turchese le carte riconosciute completamente su Google Sheets. Durante la scansione entrambi i conteggi riguardano la scatola attiva. A scanner fermo mostrano i totali di tutte le scatole. Il bianco tiene conto degli azzeramenti e delle carte scaricate ancora in attesa di OCR o di revisione. Il turchese si aggiorna con la sincronizzazione, di norma ogni 20 secondi, e conserva l’ultimo dato ricevuto se il collegamento manca. Le bozze e le carte **🟨 Da riguardare** entrano nel turchese dopo il completamento e la pubblicazione. Una carta usata soltanto per calibrare resta fuori dai conteggi.
+Il display Turing mostra in bianco le carte scaricate e in turchese le carte riconosciute completamente su Google Sheets. Durante la scansione entrambi i conteggi riguardano la scatola attiva. A scanner fermo mostrano i totali di tutte le scatole. Il bianco legge una versione completa del CSV anche mentre OCR e Sheets lo aggiornano e tiene conto degli azzeramenti e delle carte in attesa di OCR o di revisione. Il turchese si aggiorna con la sincronizzazione, di norma ogni 20 secondi, e conserva l’ultimo dato ricevuto se il collegamento manca. Le bozze e le carte **🟨 Da riguardare** entrano nel turchese dopo il completamento e la pubblicazione. Una carta usata soltanto per calibrare resta fuori dai conteggi.
 
 Al termine dello scarico, Telegram indica l’ora, il motivo, il numero di carte scaricate e l’eventuale coda OCR. Se l’invio fallisce, il bot conserva l’avviso su disco e riprova. Il motivo resta visibile in `/riepilogo`.
 
@@ -212,7 +212,8 @@ Per inserire un prezzo a mano, scrivi l’importo nella colonna del listino e la
 
 - `scanner.py --dispositivi` elenca le porte senza aprirle. L’adattatore ESP32 CH340 `1A86:7523` viene individuato automaticamente se è l’unico rilevato.
 - `scanner.py --stato-esp32`, `scanner.py --prova-foto dati/prova.png` e `scanner.py --verifica-foglio` verificano separatamente seriale, Android USB e accesso Google Sheets.
-- `scanner.py --stato-esp32` legge lo stato e l’IR a motori fermi. I firmware con protocollo 5–9 sono riconosciuti dalla diagnostica. Per riprendere dalla fotografia dopo un recupero, carica il firmware con protocollo 10. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate. `CATALOGATORE_OCR=cpu` seleziona la CPU anche quando DirectML è disponibile.
+- `scanner.py --stato-esp32` legge lo stato e l’IR a motori fermi. I firmware con protocollo 5–9 sono riconosciuti dalla diagnostica. Per riprendere dalla fotografia dopo un recupero, carica il firmware con protocollo 10. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate.
+- Se DirectML si interrompe durante l’OCR, il catalogatore riprova subito sulla CPU e la usa per entrambi i modelli fino al riavvio del riconoscitore. `CATALOGATORE_OCR=cpu` seleziona la CPU dall’avvio. Se il guasto persiste, il lavoro resta in coda e il bot evita di ripetere lo stesso avviso a ogni tentativo. I dettagli tecnici del motore restano nel terminale OCR.
 
 ## Test
 

@@ -110,7 +110,8 @@ class MinimonitorTest(unittest.TestCase):
                 self.assertEqual(leggi(), ("BOX01", 2, 1))
             self.assertEqual(leggi(), (None, 4, 3))
             scrivi_json(stato, {"scatola": "BOX01", "carte": 2, "fase": "fermo"})
-            self.assertEqual(leggi(), (None, 4, 3))
+            with catalogo.transazione():
+                self.assertEqual(leggi(), (None, 4, 3))
 
     def test_i_due_contatori_hanno_colori_diversi_e_si_aggiornano_indipendentemente(self):
         precedente = counter.render(99999, 270)

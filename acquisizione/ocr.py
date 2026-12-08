@@ -42,6 +42,10 @@ class OCRDaVerificare(ValueError):
         self.dati = dati
 
 
+class MotoreOCRNonDisponibile(RuntimeError):
+    pass
+
+
 def cataloghi_predefiniti():
     inglese = DATI / "cardinfo.json"
     return [inglese, *(p for lingua in ("it", "ko") if (p := DATI / f"cardinfo-{lingua}.json").is_file())]
@@ -92,6 +96,7 @@ def ridimensiona_ocr(foto):
 
 class Riconoscitore:
     def __init__(self, percorsi):
+        self._usa_cpu = os.environ.get("CATALOGATORE_OCR", "").lower() == "cpu"
         self.carica_cataloghi(percorsi)
 
     @cached_property
@@ -102,18 +107,36 @@ class Riconoscitore:
     def ocr_coreano(self):
         return self._motore_ocr(rec_model_path=str(MODELLO_COREANO))
 
-    @staticmethod
-    def _motore_ocr(**opzioni):
+    def _motore_ocr(self, **opzioni):
         directml = str(Path(sys.prefix) / "directml")
-        abilita_gpu = os.environ.get("CATALOGATORE_OCR", "").lower() != "cpu"
-        if abilita_gpu and Path(directml).is_dir() and directml not in sys.path:
+        if not self._usa_cpu and Path(directml).is_dir() and directml not in sys.path:
             sys.path.insert(0, directml)
         from onnxruntime import get_available_providers
+        from onnxruntime.capi.onnxruntime_pybind11_state import EPFail, Fail
         from rapidocr_onnxruntime import RapidOCR
+        from rapidocr_onnxruntime.utils.infer_engine import ONNXRuntimeError
 
-        usa_dml = abilita_gpu and "DmlExecutionProvider" in get_available_providers()
-        return RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, max_side_len=LATO_OCR,
-                        det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml, **opzioni)
+        usa_dml = not self._usa_cpu and "DmlExecutionProvider" in get_available_providers()
+        motore = None
+        guasti = (ONNXRuntimeError, EPFail, Fail, UnicodeDecodeError)
+
+        def riconosci(pixel, **parametri):
+            nonlocal motore, usa_dml
+            while True:
+                if usa_dml and self._usa_cpu:
+                    usa_dml, motore = False, None
+                try:
+                    if motore is None:
+                        motore = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, max_side_len=LATO_OCR,
+                                          det_use_dml=usa_dml, cls_use_dml=usa_dml, rec_use_dml=usa_dml, **opzioni)
+                    return motore(pixel, **parametri)
+                except guasti as errore:
+                    if not usa_dml:
+                        raise MotoreOCRNonDisponibile("OCR non disponibile. La scansione resta in coda e verrà riprovata.") from errore
+                    print("OCR · DirectML non disponibile, passo alla CPU.", file=sys.stderr, flush=True)
+                    self._usa_cpu = True
+
+        return riconosci
 
     def carica_cataloghi(self, percorsi):
         self.carte = {}

@@ -1226,7 +1226,10 @@ def testo_errore(evento):
     data = evento["data"]
     with suppress(ValueError):
         data = ora_di_roma(datetime.fromisoformat(data)).strftime("%d/%m/%Y · %H:%M:%S")
-    return f"{data}\nFase · {evento['fase']}\n{evento['messaggio']}"
+    dettaglio = evento["messaggio"]
+    if evento["fase"].startswith("OCR scansione ") and dettaglio.startswith("ONNXRuntimeError: Traceback"):
+        dettaglio = "Il motore OCR ha interrotto l’elaborazione. La scansione è stata conservata in coda."
+    return f"{data}\nFase · {evento['fase']}\n{dettaglio}"
 
 
 def errori_recenti():

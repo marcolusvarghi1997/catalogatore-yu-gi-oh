@@ -84,16 +84,16 @@ class CatalogoLocale:
                 yield riga
 
     def scaricate_totali(self):
-        with self.transazione():
-            pendenti = scarichi_in_attesa(lavori_pronti(self.percorso.with_name(PENDENTE.name)))
-            _, righe = self.leggi()
-            azzeramenti = self._leggi_azzeramenti_scatole()
-            for id_, riga in righe.items():
-                if riga[I_STATO_COPIA] == ESCLUSA:
-                    pendenti.pop(id_, None)
-                else:
-                    pendenti[id_] = scatola_corrente(riga)
-            return sum(self._oltre_azzeramento(id_, azzeramenti.get(scatola)) for id_, scatola in pendenti.items())
+        # La lettura condivisa del CSV atomico lascia scrivere OCR e Sheets mentre il display conta.
+        pendenti = scarichi_in_attesa(lavori_pronti(self.percorso.with_name(PENDENTE.name)))
+        _, righe = self.leggi()
+        azzeramenti = self._leggi_azzeramenti_scatole()
+        for id_, riga in righe.items():
+            if riga[I_STATO_COPIA] == ESCLUSA:
+                pendenti.pop(id_, None)
+            else:
+                pendenti[id_] = scatola_corrente(riga)
+        return sum(self._oltre_azzeramento(id_, azzeramenti.get(scatola)) for id_, scatola in pendenti.items())
 
     def catalogate_scatola(self, scatola):
         with self.transazione():

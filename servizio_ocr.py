@@ -4,9 +4,10 @@ from multiprocessing import get_context
 from pathlib import Path
 import sys
 from time import monotonic
+from traceback import print_exception
 
 from acquisizione.area import AREA_60, leggi_area
-from acquisizione.ocr import Riconoscitore, cataloghi_predefiniti
+from acquisizione.ocr import MotoreOCRNonDisponibile, Riconoscitore, cataloghi_predefiniti
 from archivio.foto import accoda_foto
 from archivio.stato import BLOCCO_OCR, PENDENTE, blocco_esclusivo, lavori_pronti, metadati_lavoro, registra_errore
 from catalogo.google_sheets import id_foglio_configurato
@@ -34,7 +35,7 @@ def _esegui_ocr(chiudi, svuota):
                 if libero and not RESET_IN_CORSO.exists():
                     pronti = lavori_pronti(PENDENTE)
                     ritentativi = {l: ora for l, ora in ritentativi.items() if l in pronti}
-                    lavoro = next((l for l in pronti if monotonic() >= ritentativi.get(l, 0)), None)
+                    lavoro = next((l for l in pronti if monotonic() >= ritentativi.get(l, (0, ""))[0]), None)
                 if lavoro is not None:
                     try:
                         dati = metadati_lavoro(lavoro)
@@ -49,10 +50,16 @@ def _esegui_ocr(chiudi, svuota):
                         print(f"OCR concluso · {dati['id']} · {riga.get('Nome carta') or 'nome da compilare'} · "
                               f"{riga.get('Codice set') or 'set da compilare'}", flush=True)
                     except Exception as errore:
-                        ritentativi[lavoro] = monotonic() + 15
-                        print(f"OCR scansione {lavoro.stem} · {type(errore).__name__}: {errore}",
-                              file=sys.stderr, flush=True)
-                        registra_errore(f"OCR scansione {lavoro.stem}", f"{type(errore).__name__}: {errore}")
+                        fase = f"OCR scansione {lavoro.stem}"
+                        guasto_motore = isinstance(errore, MotoreOCRNonDisponibile)
+                        messaggio = str(errore) if guasto_motore else f"{type(errore).__name__}: {errore}"
+                        _, precedente = ritentativi.get(lavoro, (0, ""))
+                        ritentativi[lavoro] = monotonic() + 15, messaggio
+                        if messaggio != precedente:
+                            print(f"{fase} · {messaggio}", file=sys.stderr, flush=True)
+                            if guasto_motore:
+                                print_exception(errore.__cause__, file=sys.stderr)
+                            registra_errore(fase, messaggio)
             if lavoro is None:
                 if svuota.is_set():
                     return

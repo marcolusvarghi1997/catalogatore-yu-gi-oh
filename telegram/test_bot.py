@@ -1265,6 +1265,17 @@ class TestBot(TestCase):
         self.assertEqual(self.errori.read_text(encoding="utf-8").count(occupato), 2)
         rimuovi.assert_not_called()
 
+    def test_gli_avvisi_ocr_storici_mostrano_l_esito_senza_traceback(self):
+        bot.registra_errore("OCR scansione 000001", "ONNXRuntimeError: Traceback\n  File C:/dati/privato.py", self.errori)
+        cursore = {}
+        invia = Mock()
+        bot.inoltra_errori(invia, cursore, cursore.update, Mock())
+        for testo in (invia.call_args.args[0], bot.errori_recenti()):
+            self.assertIn("OCR scansione 000001", testo)
+            self.assertIn("conservata in coda", testo)
+            self.assertNotIn("privato.py", testo)
+        self.assertIn("privato.py", self.errori.read_text(encoding="utf-8"))
+
     def test_con_la_risincronizzazione_rimuove_solo_gli_avvisi_sheets_e_ritenta_la_cancellazione(self):
         fase = bot.FASE_SINCRONIZZAZIONE
         bot.registra_errore(fase, "ReadTimeout: prima sincronizzazione fallita", self.errori)
