@@ -982,7 +982,7 @@ def inoltra_compilazione_ocr(token, chat_id, percorso, dati):
             "chat_id": chat_id, "message_id": dati["messaggio"],
             "caption": didascalia_foto(titolo_foto(riga), identificativo, riga, opzioni), "parse_mode": "HTML",
             "reply_markup": opzioni.get("tastiera") or tastiera_elimina(),
-        })
+        }, ignora_messaggio_assente=True)
     percorso.unlink()
 
 
@@ -1899,7 +1899,7 @@ def main():
     return 0
 
 
-def api_telegram(token, metodo, payload, *, sessione=None):
+def api_telegram(token, metodo, payload, *, sessione=None, ignora_messaggio_assente=False):
     url = f"https://api.telegram.org/bot{token}/{metodo}"
     if sessione is not None:
         risposta = sessione.post(url, json=payload, timeout=(5, payload.get("timeout", 5) + 10))
@@ -1914,7 +1914,9 @@ def api_telegram(token, metodo, payload, *, sessione=None):
         except HTTPError as errore:
             if metodo in {"editMessageText", "editMessageCaption", "editMessageReplyMarkup"} and errore.code == 400:
                 with suppress(ValueError, OSError):
-                    if "message is not modified" in json.load(errore).get("description", "").lower():
+                    descrizione = json.load(errore).get("description", "").lower()
+                    if ("message is not modified" in descrizione
+                            or (ignora_messaggio_assente and "message to edit not found" in descrizione)):
                         return None
             raise
     if not dati.get("ok"):

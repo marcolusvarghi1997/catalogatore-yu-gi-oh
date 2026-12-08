@@ -218,6 +218,34 @@ class TestBot(TestCase):
             self.assertEqual(completa.call_count, 2)
             self.assertFalse(percorso.exists())
 
+    def test_ocr_accodato_si_conclude_se_la_foto_in_chat_e_stata_cancellata(self):
+        locale = self.prepara_pulsanti()
+        identificativo = "000001"
+        jpeg = self.registra_foto_per_pulsanti(locale, identificativo, **{"Codice set OCR": "FUORI-IT001"})
+        _, opzioni = bot.verifica_foto(identificativo, jpeg.name)
+        tasto = next(t["callback_data"] for r in opzioni["tastiera"]["inline_keyboard"] for t in r
+                     if t["callback_data"].startswith("ocr:"))
+        foto = {"message_id": 81, "photo": [{"file_id": "foto"}], "from": {"id": 99, "is_bot": True},
+                "caption": f"ID scansione · {identificativo}", "reply_markup": opzioni["tastiera"]}
+        bot.compila_foto_da_ocr("99:token-finto", 123, foto, tasto[4:])
+        percorso, = bot.CODA_ARCHIVIAZIONI.glob("*.json")
+        google = Mock()
+        google.leggi.return_value = bot.COLONNE, {}
+        url = "https://example.com/editMessageCaption"
+        assente = io.BytesIO(b'{"description": "Bad Request: message to edit not found"}')
+        risposte = [HTTPError(url, 503, "Service Unavailable", {}, None),
+                    HTTPError(url, 400, "Bad Request", {}, assente)]
+        with patch.object(bot.CatalogoGoogle, "da_ambiente", return_value=google), \
+                patch.object(bot, "urlopen", side_effect=risposte) as invia, patch.object(bot, "registra_problema") as errore:
+            bot.inoltra_archiviazioni("99:token-finto", 123)
+            self.assertTrue(percorso.is_file())
+            self.assertEqual(bot.riga_foto(identificativo)["Codice set"], "FUORI-IT001")
+            bot.inoltra_archiviazioni("99:token-finto", 123)
+            self.assertFalse(percorso.exists())
+            bot.inoltra_archiviazioni("99:token-finto", 123)
+            self.assertEqual(invia.call_count, 2)
+            errore.assert_called_once()
+
     def test_rivedi_riapre_la_foto_e_permette_di_escludere_e_ripristinare(self):
         locale = self.prepara_pulsanti()
         identificativo = "000001"
