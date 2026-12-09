@@ -4,6 +4,7 @@ import csv
 from contextlib import contextmanager, suppress
 from io import StringIO
 import json
+from shutil import copyfileobj
 from zipfile import BadZipFile
 
 from archivio.file_locali import DATI, apri_lettura_condivisa, riprova_permesso, scrivi_atomico
@@ -21,6 +22,10 @@ FILE_CATALOGO = DATI / "catalogo_locale.csv"
 
 
 class CatalogoOccupato(OSError):
+    pass
+
+
+class CSVLocaleOccupato(OSError):
     pass
 
 
@@ -119,7 +124,7 @@ class CatalogoLocale:
     def transazione(self):
         with blocco_esclusivo(self.percorso.with_suffix(".lock"), attesa=2) as libero:
             if not libero:
-                raise OSError("CSV locale occupato.")
+                raise CSVLocaleOccupato("CSV locale occupato.")
             yield
 
     def leggi(self, *, durante_azzeramento=False):
@@ -165,12 +170,28 @@ class CatalogoLocale:
     def registra(self, dati, *, consenti_esistente=False):
         riga = riga_da_dati(dati)
         with self.transazione():
-            _, catalogo = self.leggi()
+            intestazioni, catalogo = self.leggi()
             if riga[0] in catalogo:
                 if consenti_esistente:
                     verifica_uguaglianza(riga, catalogo[riga[0]], consenti_completamento=True, ignora=COLONNE_VALORE)
                     return list(catalogo).index(riga[0]) + 2, catalogo[riga[0]]
                 raise ValueError("Scansione già registrata nel CSV locale.")
+            if intestazioni == COLONNE:
+                # Mantiene la sostituzione atomica senza serializzare di nuovo le righe già salvate.
+                with riprova_permesso(apri_lettura_condivisa, self.percorso) as origine:
+                    origine.seek(-1, 2)
+                    terminata = origine.read(1) == b"\n"
+                    if terminata:
+                        origine.seek(0)
+                        testo = StringIO(newline="")
+                        csv.writer(testo, delimiter=";").writerow(riga)
+
+                        def aggiungi(file):
+                            copyfileobj(origine, file, length=1024 * 1024)
+                            file.write(testo.getvalue().encode("utf-8"))
+
+                        scrivi_atomico(self.percorso, aggiungi)
+                        return len(catalogo) + 2, riga
             catalogo[riga[0]] = riga
             self.scrivi(catalogo)
-        return len(catalogo) + 1, riga
+            return len(catalogo) + 1, riga

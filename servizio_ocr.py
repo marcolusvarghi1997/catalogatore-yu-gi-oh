@@ -11,7 +11,7 @@ from acquisizione.ocr import MotoreOCRNonDisponibile, Riconoscitore, cataloghi_p
 from archivio.foto import accoda_foto
 from archivio.stato import BLOCCO_OCR, PENDENTE, blocco_esclusivo, lavori_pronti, metadati_lavoro, registra_errore
 from catalogo.google_sheets import id_foglio_configurato
-from catalogo.locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
+from catalogo.locale import CSVLocaleOccupato, FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale
 from elabora_scansioni import elabora_scansione
 
 
@@ -54,7 +54,8 @@ def _esegui_ocr(chiudi, svuota):
                         guasto_motore = isinstance(errore, MotoreOCRNonDisponibile)
                         messaggio = str(errore) if guasto_motore else f"{type(errore).__name__}: {errore}"
                         _, precedente = ritentativi.get(lavoro, (0, ""))
-                        ritentativi[lavoro] = monotonic() + 15, messaggio
+                        attesa = 1 if isinstance(errore, CSVLocaleOccupato) else 15
+                        ritentativi[lavoro] = monotonic() + attesa, messaggio
                         if messaggio != precedente:
                             print(f"{fase} · {messaggio}", file=sys.stderr, flush=True)
                             if guasto_motore:

@@ -212,6 +212,27 @@ class ElaboraScansioniTest(TestCase):
         self.assertFalse(lavoro.exists())
         self.assertFalse(registro.exists())
 
+    def test_il_csv_resta_intatto_se_la_copia_per_la_nuova_riga_si_interrompe(self):
+        precedente = {"ID scansione": "000001", "Nome carta": "Kuriboh",
+                      "Testo OCR": 'Riga "uno";\nriga due'}
+        nuova = {"ID scansione": "000002", "Nome carta": "Drago Bianco"}
+        self.csv.registra(precedente)
+        originale = self.csv.percorso.read_bytes()
+
+        def interrompi(origine, destinazione, *, length):
+            destinazione.write(origine.read(80))
+            raise OSError("Scrittura interrotta")
+
+        with patch.object(locale, "copyfileobj", side_effect=interrompi):
+            with self.assertRaisesRegex(OSError, "Scrittura interrotta"):
+                self.csv.registra(nuova)
+
+        self.assertEqual(self.csv.percorso.read_bytes(), originale)
+        numero, riga = self.csv.registra(nuova)
+        self.assertEqual(numero, 3)
+        self.assertTrue(self.csv.percorso.read_bytes().startswith(originale))
+        self.assertEqual(self.csv.leggi()[1]["000002"], riga)
+
     def test_il_worker_riprova_un_guasto_senza_accodare_lo_stesso_avviso(self):
         lavoro = self.accoda("000001")
         chiudi = Mock()

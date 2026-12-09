@@ -10,7 +10,7 @@ from archivio.stato import COUNT_SHEETS, registra_errore, scrivi_json
 
 from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi, dati_stampa_mancanti
 from .google_sheets import CatalogoGoogle, errore_sheets_temporaneo
-from .locale import FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, CatalogoOccupato
+from .locale import CSVLocaleOccupato, FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, CatalogoOccupato
 from .schema import (
     CAMPI_GESTIONE_COPIA, CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE,
     DA_COMPLETARE, DA_RIGUARDARE, ESCLUSA, ESITO, I_STATO_COPIA, METADATI_SCANSIONE, campi_mancanti, riga_da_dati,
@@ -68,6 +68,8 @@ def esegui_sincronizzazione(stop, *, prezzi=None):
             except CatalogoOccupato:
                 pass
             except Exception as errore:
+                if isinstance(errore, CSVLocaleOccupato):
+                    attesa = 1
                 messaggio = f"{type(errore).__name__}: {errore}"
                 if errore_sheets_temporaneo(errore):
                     attesa = ATTESE_RETE[min(errori_rete, len(ATTESE_RETE) - 1)]
@@ -124,8 +126,7 @@ class CatalogoSincronizzato:
             return len(online)
 
     def _sincronizza(self, pendente, tentativi=3):
-        with self.locale.transazione():
-            _, locali = self.locale.leggi()
+        _, locali = self.locale.leggi()
         intestazioni_google, online = self.google.leggi()
         if self.google.migra(intestazioni_google) is True:
             intestazioni_google, online = self.google.leggi()
