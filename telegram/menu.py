@@ -29,7 +29,7 @@ COMANDI = {
     "catalogo": "Invia il link al catalogo su Google Sheets",
     "catalogocsv": "Invia il catalogo locale aggiornato come file CSV",
     "scatole": "Mostra copie, riconoscimenti e valore stimato per scatola",
-    "servo": "Esegui un ciclo completo del servomotore",
+    "stepper": "Fai girare il motore passo-passo per 0,5 secondi",
     "motore": "Aziona il motore DC al 60% PWM per 0,5 s",
     "piattaforma": "Apri e richiudi la piattaforma, poi verifica l’IR",
     "ciclorecupero": "Libera l’IR in due fasi, fino a 5 tentativi con solo DC e 20 con DC e stepper",
@@ -53,7 +53,7 @@ CATEGORIE = {
     "archivio": ("🗂️ Archivio", ("catalogo", "catalogocsv", "aggiornavalori", "sincronizza", "backup")),
     "statistiche": ("📊 Statistiche", ("scatole", "riepilogo", "turing")),
     "diagnostica": ("🔎 Diagnostica", ("pendente", "archiviapendente", "codaocr", "errori", "terminali")),
-    "manutenzione": ("🛠️ Manutenzione", ("servo", "motore", "piattaforma", "ciclorecupero")),
+    "manutenzione": ("🛠️ Manutenzione", ("stepper", "motore", "piattaforma", "ciclorecupero")),
     "impostazioni": ("⚙️ Impostazioni", ("azzeracontatore", "azzerascatola", "azzeracatalogo",
                                       "azzeraconferma", "puliscichat")),
 }

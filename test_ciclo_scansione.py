@@ -109,7 +109,7 @@ class ArrestoScansioneTest(unittest.TestCase):
                 ciclo.esegui("COM1", sessione, catalogo=["catalogo.json"],
                              ir_active=0, once=False, locale=True, segnala=Mock(), arresto_richiesto=lambda: False)
             fotografa.assert_not_called()
-            collegamento.return_value.versione = ciclo.protocollo.VERSIONE_PROTOCOLLO
+            collegamento.return_value.versione = "10"
             with self.assertRaisesRegex(OSError, "Display scollegato"):
                 ciclo.esegui("COM1", sessione, catalogo=["catalogo.json"],
                              ir_active=0, once=False, locale=True, segnala=Mock(), arresto_richiesto=lambda: False,

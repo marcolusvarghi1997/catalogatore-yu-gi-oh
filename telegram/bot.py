@@ -67,7 +67,7 @@ CONFIG = DATI / "telegram.json"
 BLOCCO_BOT = DATI / "telegram.lock"
 BLOCCO_CARTE_CHAT = Lock()
 CICLI_MANUTENZIONE = {
-    "servo": "SERVO_CYCLE", "motore": "DC_PULSE", "piattaforma": "RECOVER",
+    "stepper": protocollo.CICLO_STEPPER, "motore": "DC_PULSE", "piattaforma": "RECOVER",
     "ciclorecupero": protocollo.CICLO_RECUPERO_IR,
 }
 INTERVALLO_VALORI = 12 * 60 * 60
@@ -769,7 +769,7 @@ def stato_corrente(recupero=None):
     componenti = "\n".join((
         "Componenti", f"ESP32 · {esp32}", f"IR · {ir_stato}",
         f"Motore DC · {motore({'FEED', 'STEPPER_OVERRUN', 'DC_OVERRUN', 'RECOVERY_DC', 'RECOVERY_FEED', 'MANUAL_DC'})}",
-        f"Motore passo-passo · {motore({'FEED', 'STEPPER_OVERRUN', 'RECOVERY_FEED'})}",
+        f"Motore passo-passo · {motore({'FEED', 'STEPPER_OVERRUN', 'RECOVERY_FEED', 'MANUAL_STEPPER'})}",
         f"Servo piattaforma · {servo}", f"Fotocamera · {fotocamera}", f"Display Turing · {display}",
         f"CSV · {'presente' if FILE_CATALOGO.is_file() else 'assente'}",
         f"OCR · {ocr}", f"Google Sheets · {foglio}",
@@ -1644,7 +1644,7 @@ class ControlloScansione:
                     self.avvisi.append(("recupero_ir", None))
                 esito = {
                     "piattaforma": "Piattaforma richiusa. Il sensore IR è libero.",
-                    "servo": "Ciclo del servomotore completato.",
+                    "stepper": "Prova del motore passo-passo completata.",
                     "motore": "Motore DC fermo dopo il ciclo al 60% PWM per 0,5 s.",
                     "ciclorecupero": "Sensore IR libero. Motore DC e stepper fermi.",
                 }[comando]

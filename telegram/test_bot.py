@@ -339,7 +339,7 @@ class TestBot(TestCase):
         chat = {"id": 123, "type": "private"}
         comandi = [
             {"text": "testo"}, {"photo": [{"file_id": "a"}]}, {"text": "/help"}, {"text": "/live"},
-            {"text": "/motore"}, {"text": "/servo", "date": 98}, {"text": "/servo", "chat": {"id": 456, "type": "private"}},
+            {"text": "/motore"}, {"text": "/stepper", "date": 98}, {"text": "/stepper", "chat": {"id": 456, "type": "private"}},
         ]
         aggiornamenti = [
             {"update_id": i, "message": {"chat": chat, "message_id": i, "date": 100, **comando}}
@@ -773,13 +773,16 @@ class TestBot(TestCase):
                 self.assertTrue(ricevuta.is_file())
                 ricevuta.unlink()
 
-    def test_menu_manutenzione_mostra_servo_motore_e_piattaforma_in_ordine(self):
+    def test_menu_manutenzione_mostra_stepper_motore_e_piattaforma_in_ordine(self):
         self.assertTrue(all(nome.isascii() and nome.isalnum() for nome in bot.COMANDI))
         pulsanti = bot.tastiera("manutenzione")["inline_keyboard"]
         self.assertEqual([riga[0]["text"] for riga in pulsanti],
-                         ["/servo", "/motore", "/piattaforma", "/ciclorecupero", "← Categorie"])
+                         ["/stepper", "/motore", "/piattaforma", "/ciclorecupero", "← Categorie"])
+        self.assertEqual(pulsanti[0][0]["callback_data"], "esegui:stepper")
         self.assertEqual(pulsanti[3][0]["callback_data"], "esegui:ciclorecupero")
         privato = {"chat": {"id": 123, "type": "private"}}
+        self.assertEqual(bot.comando_autorizzato({**privato, "text": "/stepper"}, 123), ("stepper", None))
+        self.assertIsNone(bot.comando_autorizzato({**privato, "text": "/servo"}, 123))
         for testo in ("/piattaforma", "/recupera", "/recupera_piattaforma"):
             self.assertEqual(bot.comando_autorizzato({**privato, "text": testo}, 123), ("piattaforma", None))
         for testo in ("/ciclorecupero", "/ciclo recupero", "/ciclo_recupero"):
@@ -1189,7 +1192,7 @@ class TestBot(TestCase):
         controllo = bot.ControlloScansione()
         with patch.object(bot, "PENDENTE", self.dati / "pendente.json"), \
                 patch("operazioni_scanner.controlla_esp32") as controlla:
-            cicli = (("servo", "SERVO_CYCLE"), ("motore", "DC_PULSE"), ("piattaforma", "RECOVER"),
+            cicli = (("stepper", "STEPPER_PULSE"), ("motore", "DC_PULSE"), ("piattaforma", "RECOVER"),
                      ("ciclorecupero", "RECOVERY_CYCLE"))
             for comando, ciclo in cicli:
                 with self.subTest(comando=comando):

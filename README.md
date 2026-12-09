@@ -35,7 +35,7 @@ arduino-cli upload --fqbn esp32:esp32:esp32 --port COM4 --input-dir build/firmwa
 .\.venv\Scripts\python.exe scanner.py --stato-esp32 --port COM4
 ```
 
-Il firmware attuale risponde `STATUS 10 IDLE <livello IR>` al comando seriale `STATUS` a 115200 baud. Il catalogatore richiede il protocollo 10 per le scansioni e per `/ciclorecupero`.
+Il firmware attuale risponde `STATUS 11 IDLE <livello IR>` al comando seriale `STATUS` a 115200 baud. Le scansioni e `/ciclorecupero` richiedono il protocollo 10 o successivo. `/stepper` richiede il protocollo 11.
 
 ### Fotocamera Android via USB
 
@@ -100,7 +100,7 @@ Il menu nativo mostra `/start` seguito da **📸 Scansione**, **🎥 Webcam**, *
 | `/sincronizza` | Allinea CSV e Google Sheets e completa eventuali salvataggi interrotti. |
 | `/azzeracatalogo` | Richiede l’azzeramento completo. Invia `/azzeraconferma CODICE` entro 5 minuti per eliminare il CSV, svuotare la scheda Carte, eliminare foto, code e scansioni sospese e azzerare contatori e progressivo. |
 | `/pendente`, `/archiviapendente ID` | Consultano e archiviano una scansione sospesa. |
-| `/servo` | Fa completare al servomotore un ciclo di apertura e chiusura. |
+| `/stepper` | Fa girare solo il motore passo-passo per 0,5 secondi, a scanner fermo. |
 | `/motore` | Fa girare il motore DC al 60% PWM per 0,5 secondi, poi lo ferma. |
 | `/piattaforma` | Apre e richiude la piattaforma e controlla che il sensore IR sia libero. |
 | `/ciclorecupero` | Prova a liberare l’IR con massimo 5 tentativi di solo motore DC al 45%, seguiti, se serve, da massimo 20 con DC e stepper. |
@@ -212,7 +212,7 @@ Per inserire un prezzo a mano, scrivi l’importo nella colonna del listino e la
 
 - `scanner.py --dispositivi` elenca le porte senza aprirle. L’adattatore ESP32 CH340 `1A86:7523` viene individuato automaticamente se è l’unico rilevato.
 - `scanner.py --stato-esp32`, `scanner.py --prova-foto dati/prova.png` e `scanner.py --verifica-foglio` verificano separatamente seriale, Android USB e accesso Google Sheets.
-- `scanner.py --stato-esp32` legge lo stato e l’IR a motori fermi. I firmware con protocollo 5–9 sono riconosciuti dalla diagnostica. Per riprendere dalla fotografia dopo un recupero, carica il firmware con protocollo 10. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate.
+- `scanner.py --stato-esp32` legge lo stato e l’IR a motori fermi. I firmware con protocollo 5–9 sono riconosciuti dalla diagnostica. Per riprendere dalla fotografia dopo un recupero, carica il firmware con protocollo 10 o successivo. Il programma conferma che il sensore IR sia libero prima di incrementare il contatore delle carte scaricate.
 - Se DirectML si interrompe durante l’OCR, il catalogatore riprova subito sulla CPU e la usa per entrambi i modelli fino al riavvio del riconoscitore. `CATALOGATORE_OCR=cpu` seleziona la CPU dall’avvio. Se il guasto persiste, il lavoro resta in coda e il bot evita di ripetere lo stesso avviso a ogni tentativo. I dettagli tecnici del motore restano nel terminale OCR.
 
 ## Test

@@ -27,7 +27,7 @@ class RipresaTest(TestCase):
 
     def test_manutenzione_isola_i_comandi_e_verifica_ir_solo_per_il_recupero(self):
         protocollo = operazioni.protocollo
-        for comando in ("SERVO_CYCLE", "DC_PULSE", "RECOVER", protocollo.CICLO_RECUPERO_IR):
+        for comando in ("STEPPER_PULSE", "DC_PULSE", "RECOVER", protocollo.CICLO_RECUPERO_IR):
             with self.subTest(comando=comando):
                 collegamento = Mock()
                 with patch.object(protocollo, "conferma_ir_libero") as conferma:
@@ -47,6 +47,7 @@ class RipresaTest(TestCase):
         self.assertEqual(collegamento.leggi_stato("STATUS 8 RECOVERY_DC 0"), ("RECOVERY_DC", 0))
         self.assertEqual(collegamento.leggi_stato("STATUS 9 RECOVERY_FEED 0"), ("RECOVERY_FEED", 0))
         self.assertEqual(collegamento.leggi_stato("STATUS 10 CAPTURE 1"), ("CAPTURE", 1))
+        self.assertEqual(collegamento.leggi_stato("STATUS 11 MANUAL_STEPPER 1"), ("MANUAL_STEPPER", 1))
         self.assertEqual(collegamento.versione, protocollo.VERSIONE_PROTOCOLLO)
 
     def test_configurazione_recupero_limita_i_tentativi_con_stepper(self):
@@ -58,6 +59,17 @@ class RipresaTest(TestCase):
         self.assertEqual(len(parametri), 20)
         self.assertEqual(parametri[11], "20")
         self.assertAlmostEqual(protocollo.tempo_massimo_recupero(), 110)
+
+    def test_stepper_richiede_firmware_11_prima_di_inviare_comandi_di_movimento(self):
+        with patch.object(windows, "porta_esp32", return_value="COM4"), \
+                patch.object(windows.protocollo, "apri_porta"), \
+                patch.object(windows.protocollo, "Collegamento") as collegamento:
+            seriale = collegamento.return_value
+            seriale.stato.return_value = ("IDLE", 1)
+            seriale.versione = "10"
+            with self.assertRaisesRegex(windows.protocollo.ErroreESP32, "protocollo 11"):
+                windows.diagnostica_esp32("COM4", 0, ciclo="STEPPER_PULSE")
+            seriale.invia.assert_not_called()
 
     def test_il_ciclo_manuale_conferma_stop_prima_di_cedere_la_seriale(self):
         seriale = Mock()

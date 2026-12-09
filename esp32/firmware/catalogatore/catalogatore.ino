@@ -14,9 +14,9 @@ constexpr uint8_t HALF_STEPS[] = {0b0001, 0b0011, 0b0010, 0b0110,
 constexpr uint32_t WATCHDOG_MS = 2000;
 constexpr uint32_t CLEAR_MS = 1000;
 constexpr uint32_t CLEAR_STABLE_MS = 250;
-constexpr int PROTOCOL_VERSION = 10;
+constexpr int PROTOCOL_VERSION = 11;
 constexpr int MANUAL_DC_DUTY = 600;
-constexpr uint32_t MANUAL_DC_MS = 500;
+constexpr uint32_t MANUAL_PULSE_MS = 500;
 constexpr int RECOVERY_DC_DUTY = 450;
 constexpr int RECOVERY_DC_ATTEMPTS = 5;
 constexpr int RECOVERY_BOTH_MAX = 20;
@@ -35,11 +35,12 @@ Settings settings{};
 enum Phase { IDLE, INITIAL_HOME, DC_START, FEED, STEPPER_OVERRUN, DC_OVERRUN,
              RECOVERY_START, RECOVERY_DC, RECOVERY_FEED, RECOVERY_PAUSE,
              WAIT_CAPTURE, RETAKE_POSITION, WAIT_RETAKE_CAPTURE,
-             EJECT_OPEN, EJECT_HOME, WAIT_CLEAR, MANUAL_DC };
+             EJECT_OPEN, EJECT_HOME, WAIT_CLEAR, MANUAL_DC, MANUAL_STEPPER };
 const char *const PHASE_NAMES[] = {"IDLE", "HOMING", "DC_START", "FEED", "STEPPER_OVERRUN",
                                    "DC_OVERRUN", "RECOVERY_START", "RECOVERY_DC",
                                    "RECOVERY_FEED", "RECOVERY_PAUSE", "CAPTURE",
-                                   "RETAKE_POSITION", "RETAKE_CAPTURE", "EJECT_OPEN", "EJECT_HOME", "WAIT_CLEAR", "MANUAL_DC"};
+                                   "RETAKE_POSITION", "RETAKE_CAPTURE", "EJECT_OPEN", "EJECT_HOME", "WAIT_CLEAR",
+                                   "MANUAL_DC", "MANUAL_STEPPER"};
 Phase phase = IDLE;
 bool dcPwmReady = false;
 bool dcBoost = false;
@@ -300,10 +301,11 @@ void command(const char *line) {
         }
         return;
     }
-    const bool platform = strcmp(line, "RECOVER") == 0 || strcmp(line, "SERVO_CYCLE") == 0;
+    const bool platform = strcmp(line, "RECOVER") == 0;
+    const bool stepper = strcmp(line, "STEPPER_PULSE") == 0;
     const bool motor = strcmp(line, "DC_PULSE") == 0;
     const bool recovery = strcmp(line, "RECOVERY_CYCLE") == 0;
-    if (platform || motor || recovery || strcmp(line, "BEGIN") == 0) {
+    if (platform || motor || stepper || recovery || strcmp(line, "BEGIN") == 0) {
         if (phase != IDLE) {
             Serial.println("ERR STATE");
             return;
@@ -318,6 +320,11 @@ void command(const char *line) {
             if (setDcDuty(MANUAL_DC_DUTY)) {
                 enter(MANUAL_DC, now);
             }
+            return;
+        }
+        if (stepper) {
+            lastStep = micros() - settings.stepUs;
+            enter(MANUAL_STEPPER, now);
             return;
         }
         platformOnly = platform;
@@ -402,7 +409,7 @@ void loop() {
             }
             break;
         case MANUAL_DC:
-            if (elapsed >= MANUAL_DC_MS) {
+            if (elapsed >= MANUAL_PULSE_MS) {
                 stopDc();
                 if (dcPwmReady) {
                     enter(IDLE, now);
@@ -410,6 +417,15 @@ void loop() {
                 } else {
                     fail("DC_PWM");
                 }
+            }
+            break;
+        case MANUAL_STEPPER:
+            if (elapsed >= MANUAL_PULSE_MS) {
+                stopStepper();
+                enter(IDLE, now);
+                Serial.println("DONE");
+            } else {
+                stepWhenDue(nowUs, settings.stepUs);
             }
             break;
         case DC_START: {

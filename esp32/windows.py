@@ -52,7 +52,10 @@ def diagnostica_esp32(nome, polarita, *, ciclo=None, segnala=print, telemetria=N
             aggiorna((stato, ir))
         segnala(f"ESP32 {stato}, IR D0={ir} ({'occupato' if ir == polarita else 'libero'})")
         if ciclo:
-            richiesto = int(protocollo.VERSIONE_PROTOCOLLO) if ciclo == protocollo.CICLO_RECUPERO_IR else 6
+            richiesto = {
+                protocollo.CICLO_STEPPER: int(protocollo.VERSIONE_PROTOCOLLO),
+                protocollo.CICLO_RECUPERO_IR: int(protocollo.VERSIONE_RECUPERO_IR),
+            }.get(ciclo, 6)
             if int(collegamento.versione) < richiesto:
                 raise protocollo.ErroreESP32(f"Carica il firmware ESP32 con protocollo {richiesto} per usare questo comando.")
             if stato != "IDLE":

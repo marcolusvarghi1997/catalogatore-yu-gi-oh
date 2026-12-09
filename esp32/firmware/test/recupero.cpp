@@ -48,10 +48,10 @@ void release_ir(const char *event) {
 
 int main() {
     setup();
-    assert(emitted("READY 10\n"));
+    assert(emitted("READY 11\n"));
     prepare(LOW);
     command("STATUS");
-    assert(emitted("STATUS 10 IDLE 0\n"));
+    assert(emitted("STATUS 11 IDLE 0\n"));
     command("RECOVERY_CYCLE");
     advance(55);
     assert(phase == RECOVERY_DC && pwm[DC_PWM] == 1843 && !stepper_on());
@@ -189,5 +189,26 @@ int main() {
     advance(WATCHDOG_MS + 2, false);
     assert(phase == IDLE && emitted("ERR LINK_TIMEOUT\n"));
     assert_stopped();
-    std::puts("12 scenari firmware ESP32 superati con IR, GPIO e PWM simulati.");
+    prepare(HIGH);
+    command("STEPPER_PULSE");
+    advance(2);
+    assert(phase == MANUAL_STEPPER && stepper_on());
+    command("SERVO_CYCLE");
+    command("DC_PULSE");
+    assert(emitted("ERR STATE") && emitted("ERR COMMAND"));
+    advance(MANUAL_PULSE_MS - 2);
+    assert(stepper_on() && !emitted("DONE"));
+    advance(2);
+    assert(phase == IDLE && emitted("DONE"));
+    assert_stopped();
+    assert(pulses[DC_PWM] == 0 && attachments[SERVO] == 0);
+
+    prepare(HIGH);
+    command("STEPPER_PULSE");
+    advance(2);
+    assert(stepper_on());
+    command("STOP");
+    assert(phase == IDLE && emitted("STOPPED") && !emitted("DONE"));
+    assert_stopped();
+    std::puts("14 scenari firmware ESP32 superati con IR, GPIO e PWM simulati.");
 }
