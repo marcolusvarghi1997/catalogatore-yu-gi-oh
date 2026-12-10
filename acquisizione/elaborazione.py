@@ -11,7 +11,15 @@ from .orientamento import rotazione_riferimenti, ruota_foto
 from .retro import is_retro_tcg
 
 
-def rotazione_condivisa(letture, fotogrammi=None):
+def rotazione_condivisa(letture, fotogrammi=None, area_60=None):
+    verticale = None
+    if fotogrammi is not None:
+        principale = fotogrammi[60]
+        larghezza, altezza = principale.size
+        if area_60 is not None:
+            x, y, destra, basso = area_pixel(area_60, principale.size)
+            larghezza, altezza = destra - x, basso - y
+        verticale = larghezza <= altezza
     riferimento_60 = next((r["rotazione_riferimenti"] for r in letture
                            if r["angolo"] == 60 and r.get("rotazione_riferimenti") is not None), None)
     ocr, piattaforma = {}, {}
@@ -24,20 +32,24 @@ def rotazione_condivisa(letture, fotogrammi=None):
         if riferimento is not None and riferimento_60 is not None:
             rotazione = (rotazione - riferimento + riferimento_60) % 360
         elif fotogrammi is not None and angolo != 60:
-            foto, principale = fotogrammi[angolo], fotogrammi[60]
+            foto = fotogrammi[angolo]
             # shortcut: senza entrambi i riferimenti, gli scatti dello stesso formato condividono il montaggio fisso.
             if (foto.width > foto.height) != (principale.width > principale.height):
                 continue
+        if verticale is not None and (rotazione % 180 == 0) != verticale:
+            continue
         voti = ocr if lettura.get("orientamento_ocr", True) else piattaforma
-        voti[angolo] = rotazione
+        voti.setdefault(angolo, rotazione)
 
+    if 60 in ocr:
+        return ocr[60]
     for voti in (ocr, piattaforma):
         migliori = multimode(voti.values())
         if len(migliori) == 1:
             return migliori[0]
         if voti.get(60) in migliori:
             return voti[60]
-    return None
+    return None if verticale is None else 0 if verticale else 90
 
 
 def riconosci_carta(riconoscitore, fotogrammi, area_60):

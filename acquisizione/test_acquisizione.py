@@ -191,6 +191,17 @@ class RiconoscimentoTest(TestCase):
         self.assertEqual(seconda.getpixel((0, 0)), prima.getpixel((99, 149)))
         self.assertNotEqual(seconda.getpixel((0, 0)), prima.getpixel((0, 0)))
 
+    def test_rilettura_a_risoluzione_nativa_ritrova_il_set_nel_tassello_inferiore(self):
+        lettore = Riconoscitore([])
+        punti = [(920, 600), (1070, 600), (1070, 625), (920, 625)]
+        lettore.ocr = Mock(side_effect=[(None, None), ([(punti, "ORCS-IT022", .99)], None)])
+
+        lettura = lettore.rileggi_fotogramma(Image.new("RGB", (1800, 3200)), 60, 0)
+
+        self.assertEqual([c.args[0].shape for c in lettore.ocr.call_args_list],
+                         [(2048, 1800, 3), (1664, 1800, 3)])
+        self.assertAlmostEqual(lettura["coordinate"][0][2], (1536 + 612.5) / 3200)
+
     def test_descrizione_bilingue_aiuta_a_identificare_senza_assegnare_la_stampa(self):
         inglese = ("When your opponent activates a monster effect,",
                    "return one card they control to the hand.")
@@ -383,11 +394,12 @@ class RiconoscimentoTest(TestCase):
             with self.subTest(righe=righe):
                 self.assertEqual(riconosci(righe)["Codice set"], "")
 
-        for codice in ("PROVA-IT014", "PROVA-ITO14"):
+        for codice in ("PROVA-IT014", "PROVA-ITO14", "PR0VA-II014"):
             with self.subTest(codice=codice):
                 dati = riconosci([(codice, .94)])
                 self.assertEqual((dati["Codice set"], dati["Codice set OCR"]), ("PROVA-IT014", codice))
                 self.assertEqual((dati["Rarità"], dati["Rarità possibili"]), ("", "Comune, Rara"))
+        self.assertEqual(riconosci([("PROVA-IT014", .96), ("PROVA-II014", .93)])["Codice set"], "PROVA-IT014")
 
         lettore = Riconoscitore([inglese, italiano])
         self.assertEqual(riconosci([("PROVA-IT01", .94)])["Codice set"], "")

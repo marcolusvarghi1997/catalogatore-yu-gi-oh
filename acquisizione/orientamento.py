@@ -17,7 +17,7 @@ def rotazione_riferimenti(foto):
     dimensioni = (800, 600) if foto.width > foto.height else (600, 800)
     anteprima = foto.resize(dimensioni, Image.Resampling.BOX).convert("RGB")
     migliore, rotazione = 1, None
-    for gradi in (0, 90, 180, 270):
+    for gradi in ((0, 180) if foto.width > foto.height else (90, 270)):
         lato = ruota_foto(anteprima, gradi)
         if lato.size != (800, 600):
             lato = lato.resize((800, 600), Image.Resampling.BOX)

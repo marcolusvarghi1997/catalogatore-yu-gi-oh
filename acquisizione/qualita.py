@@ -92,14 +92,16 @@ def inquadratura(rgb, grigio, hsv, proporzione):
     colore = (saturazione > 45) & (grigio > 75) & ~piattaforma
     lato_occupato = []
     for banda, luce in ((colore[centro], grigio[centro]), (colore[centro][:, ::-1], grigio[centro][:, ::-1])):
-        lato_occupato.append(banda[:, :8].mean() > .65 and (luce[:, 12:55] < 82).mean(axis=0).max() > .62)
+        lato_occupato.append(banda[:, :8].mean() > .65 and (luce[:, :12] > 95).mean() >= .50
+                             and (luce[:, 12:55] < 82).mean(axis=0).max() > .62)
     # La carta oltre la guida può occupare solo una fascia stretta del margine.
     righe_carta = slice(y + h // 10, y + h - h // 10)
     bordo_visibile = (grigio > 65) & ((saturazione > 36) | (grigio > 120)) & ~piattaforma
     for i, margine, luce, fascia in (
             (0, x, grigio[righe_carta], bordo_visibile[righe_carta, :12]),
             (1, larghezza - x - w, grigio[righe_carta, ::-1], bordo_visibile[righe_carta, -12:])):
-        if 14 <= margine <= 49 and fascia.mean() >= .47 and (fascia.mean(axis=1) > .40).mean() >= .53:
+        if (14 <= margine <= 49 and fascia.mean() >= .47 and (fascia.mean(axis=1) > .40).mean() >= .53
+                and (luce[:, :12] > 95).mean() >= .48):
             separazione = (luce[:, 12:margine + 7] < 79).mean(axis=0).max(initial=0)
             lato_occupato[i] |= separazione >= .70
     rettangolo_carta = (x, y, w, h)
@@ -216,9 +218,11 @@ def analizza_foto_60(foto, letture, area_60, rotazione, nomi, titoli_attesi):
     retro = any(lettura.get("retro") for lettura in principali)
     if retro:
         problemi.append("si vede il retro della carta")
-    capovolta = any((ha_titolo and lettura.get("orientamento_ocr") and lettura.get("rotazione") is not None
-                     and (lettura["rotazione"] - (rotazione or 0)) % 360 == 180)
-                    or testo_capovolto(lettura, rotazione) for lettura in principali)
+    orientamenti = [r["rotazione"] for r in principali if r.get("orientamento_ocr")
+                    and r.get("rotazione") is not None]
+    capovolta = (ha_titolo and orientamenti and all((gradi - (rotazione or 0)) % 360 == 180
+                                                   for gradi in orientamenti)
+                 or any(testo_capovolto(lettura, rotazione) for lettura in principali))
     if capovolta:
         problemi.append("carta a testa in giù")
     identita = [set(nomi[testo]) for testo in interi]

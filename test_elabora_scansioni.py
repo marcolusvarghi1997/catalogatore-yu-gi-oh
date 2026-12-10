@@ -66,7 +66,7 @@ class ElaboraScansioniTest(TestCase):
                 "durata": 1.25, "destinazione": "locale" if id_foglio is None else "google", "id_foglio": id_foglio}
         return salva_lavoro(self.pendente, dati, self.fotogrammi)
 
-    def test_archivia_solo_il_jpeg_originale_a_60_senza_indizi_e_legge_tre_fotogrammi(self):
+    def test_archivia_il_jpeg_a_60_in_verticale_anche_senza_indizi_e_legge_tre_fotogrammi(self):
         lavoro = self.accoda()
         dati, angolo = elabora.elabora_scansione(lavoro, self.riconoscitore, self.csv, None, None)
 
@@ -75,7 +75,8 @@ class ElaboraScansioniTest(TestCase):
         foto, = (self.foto / "BOX01").glob("*.jpg")
         self.assertEqual(foto.name, "BOX01_000001.jpg")
         self.assertEqual(foto.name, dati["File foto"])
-        self.assertEqual(foto.read_bytes(), self.fotogrammi[60])
+        with Image.open(foto) as jpeg:
+            self.assertEqual(jpeg.size, (60, 100))
         chiamate = self.riconoscitore.leggi_fotogramma.call_args_list
         self.assertEqual([(c.args[1], c.args[0].size) for c in chiamate],
                          [(40, (40, 100)), (60, (100, 60)), (80, (80, 100))])
@@ -284,7 +285,7 @@ class ElaboraScansioniTest(TestCase):
             processo.close()
 
     def test_crop_e_rotazione_ocr_di_fallback_del_jpeg(self):
-        casi = ((None, (70, 30)), (0, (70, 30)), (90, (30, 70)))
+        casi = ((None, (30, 70)), (0, (30, 70)), (90, (30, 70)))
         for numero, (rotazione, dimensioni) in enumerate(casi, 1):
             with self.subTest(rotazione=rotazione):
                 self.riconoscitore.leggi_fotogramma.side_effect = lambda foto, angolo: {

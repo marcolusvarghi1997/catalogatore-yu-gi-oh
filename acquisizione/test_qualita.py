@@ -81,6 +81,11 @@ class QualitaFotoTest(TestCase):
         disegno.rectangle((231, 130, 239, 196), fill=(55, 37, 61))
         self.assertIn("seconda carta visibile", self.controlla(foto))
 
+    def test_la_guida_laterale_colorata_ma_scura_non_e_una_carta(self):
+        foto = foto_di_carta()
+        ImageDraw.Draw(foto).rectangle((0, 40, 8, 265), fill=(117, 76, 64))
+        self.assertNotIn("seconda carta visibile", self.controlla(foto))
+
     def test_invia_anche_un_inquadratura_con_il_contorno_incerto(self):
         foto = Image.new("RGB", (240, 320), (36, 30, 25))
         disegno = ImageDraw.Draw(foto)

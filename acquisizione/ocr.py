@@ -197,20 +197,18 @@ class Riconoscitore:
                             for lato in (False, True))
         return inverso > diretto if abs(inverso - diretto) >= .65 else None
 
-    def leggi_fotogramma(self, immagine, angolo, *, orientata=False):
+    def leggi_fotogramma(self, immagine, angolo, *, orientata=False, dettaglio=False):
         import numpy as np
 
-        def leggi(foto, gradi):
-            larghezza, altezza = foto.size
-            righe = []
-            pixel = np.asarray(foto)[:, :, ::-1].copy()
+        def leggi_tassello(tassello, sinistra, alto, larghezza, altezza, cerca_coreano):
+            pixel = np.asarray(tassello)[:, :, ::-1].copy()
             risultati, _ = self.ocr(pixel, use_cls=True)
             risultati = risultati or []
             if self.coreano and MODELLO_COREANO.is_file() and (
                 any(lingua_stampa(codice) == "KR" for _, testo, _ in risultati
                     for codice in CODICE_GREZZO.findall(testo.upper()))
-                or (angolo == 60 and not any(score >= .85 and chiave(testo) in self.nomi
-                                           for _, testo, score in risultati))
+                or (cerca_coreano and not any(score >= .85 and chiave(testo) in self.nomi
+                                            for _, testo, score in risultati))
             ):
                 hangul, _ = self.ocr_coreano(pixel, use_cls=True)
                 risultati = [*risultati, *(riga for riga in hangul or () if HANGUL.search(riga[1]))]
@@ -218,9 +216,21 @@ class Riconoscitore:
                 xs, ys = zip(*punti)
                 if max(xs) - min(xs) < max(ys) - min(ys):
                     continue
-                x = sum(xs) / len(xs) / larghezza
-                y = sum(ys) / len(ys) / altezza
-                righe.append((testo, float(score), float(x), float(y)))
+                x = (sinistra + sum(xs) / len(xs)) / larghezza
+                y = (alto + sum(ys) / len(ys)) / altezza
+                yield testo, float(score), x, y
+
+        def leggi(foto, gradi):
+            larghezza, altezza = foto.size
+            sovrapposizione = 512
+            passo = LATO_OCR - sovrapposizione
+            righe = []
+            for alto in range(0, max(1, altezza - sovrapposizione), passo):
+                for sinistra in range(0, max(1, larghezza - sovrapposizione), passo):
+                    tassello = foto if max(foto.size) <= LATO_OCR else foto.crop((
+                        sinistra, alto, min(sinistra + LATO_OCR, larghezza), min(alto + LATO_OCR, altezza),
+                    ))
+                    righe.extend(leggi_tassello(tassello, sinistra, alto, larghezza, altezza, angolo == 60 and alto == 0))
             uniche = []
             for riga in sorted(righe, key=lambda riga: riga[1], reverse=True):
                 testo, _, x, y = riga
@@ -246,8 +256,8 @@ class Riconoscitore:
                     "coordinate": [[testo, x, y] for testo, _, x, y in uniche]}
 
         gradi = 90 if not orientata and immagine.width > immagine.height else 0
-        # shortcut: il testo minuto può perdersi, ripristinare la lettura a tasselli se aumenta la revisione.
-        immagine = ridimensiona_ocr(immagine)
+        if not dettaglio:
+            immagine = ridimensiona_ocr(immagine)
         lettura = leggi(ruota_foto(immagine, gradi), gradi)
         if lettura["rotazione"] is None:
             alternativa = (gradi + 90) % 360
@@ -261,15 +271,16 @@ class Riconoscitore:
         import numpy as np
 
         gradi = rotazione if rotazione is not None else (90 if immagine.width > immagine.height else 0)
-        foto = ridimensiona_ocr(ruota_foto(immagine, gradi))
+        foto = ruota_foto(immagine, gradi)
         luminanza = np.asarray(foto.convert("L"))
         contrasto = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(luminanza)
         foto_contrastata = Image.fromarray(contrasto).convert("RGB")
-        lettura = self.leggi_fotogramma(foto_contrastata, angolo, orientata=rotazione is not None)
+        lettura = self.leggi_fotogramma(foto_contrastata, angolo, orientata=True, dettaglio=True)
         correzione = lettura["rotazione"]
         if correzione:
             # Il classificatore può orientare le righe senza decifrare correttamente i caratteri.
-            altra = self.leggi_fotogramma(ruota_foto(foto_contrastata, correzione), angolo, orientata=True)
+            altra = self.leggi_fotogramma(ruota_foto(foto_contrastata, correzione), angolo,
+                                          orientata=True, dettaglio=True)
             if altra["rotazione"] == 0:
                 lettura = dict(altra, rotazione=correzione, orientamento_ocr=lettura.get("orientamento_ocr", True))
         if lettura["rotazione"] is not None:
@@ -581,8 +592,10 @@ def statistica_ocr(letture):
 def corrisponde_stampa(codice, testo):
     prefisso, separatore, atteso = codice.upper().partition("-")
     letto_prefisso, _, letto = testo.strip().upper().partition("-")
-    return (bool(separatore) and prefisso == letto_prefisso and len(atteso) == len(letto)
-            and all(a == b or (a.isdigit() and b.translate(CARATTERI_SIMILI) == a)
+    return (bool(separatore) and prefisso.translate(CARATTERI_SIMILI) == letto_prefisso.translate(CARATTERI_SIMILI)
+            and len(atteso) == len(letto)
+            and all(a == b or (a.isdigit() or b.isdigit()) and a.translate(CARATTERI_SIMILI) == b.translate(CARATTERI_SIMILI)
+                    or (a in "IT" and b in "IT1L")
                     for a, b in zip(atteso, letto)))
 
 

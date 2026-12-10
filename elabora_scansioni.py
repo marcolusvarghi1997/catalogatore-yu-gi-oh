@@ -70,7 +70,7 @@ def elabora_scansione(percorso, riconoscitore, catalogo, area_60, foto_da_verifi
                     fotogrammi[angolo] = leggi_fotogramma(archivio, nome)
             foto_60 = fotogrammi[60]
             dati, letture, motivo, retro = riconosci_carta(riconoscitore, fotogrammi, area_60)
-            rotazione = rotazione_condivisa(letture, fotogrammi)
+            rotazione = rotazione_condivisa(letture, fotogrammi, area_60)
             da_compilare = not retro and da_verificare(dati)
             codice = "RETRO" if retro else "ND" if da_compilare else dati["Codice set"]
             dati.update({"ID scansione": pendente["id"], "Scatola": pendente["scatola"],
