@@ -1112,6 +1112,77 @@ class TestBot(TestCase):
         self.assertEqual(invia.call_count, 3)
         self.assertIn("Operazione conclusa", invia.call_args.args[0])
 
+    def test_riusa_ritaglio_senza_tunnel_e_cataloga_la_prima_carta(self):
+        area = (.1, .2, .8, .9)
+        with patch("telegram.calibrazione.seleziona_area") as seleziona, \
+                patch("ciclo_scansione.avvia_scansione") as avvia, \
+                patch.object(bot, "accoda_fine_scansione"):
+            bot.esegui_acquisizione("BOX01", 2, Event(), MagicMock(), ("token", 123, None))
+            opzioni = avvia.call_args.kwargs
+            self.assertTrue(opzioni["conserva_calibrazione"])
+            self.assertEqual(opzioni["seleziona_crop"](None, area), area)
+            with self.assertRaises(ValueError):
+                opzioni["seleziona_crop"](None, None)
+            seleziona.assert_not_called()
+
+    def test_solo_il_pulsante_corrente_della_chat_autorizzata_puo_salvare(self):
+        controllo = bot.ControlloScansione()
+        canale = Mock()
+        controllo.ritaglio_attivo = (42, "nuova", canale)
+        eventi = []
+        for utente, versione in ((456, "nuova"), (123, "vecchia"), (123, "nuova"), (123, "nuova")):
+            dato = f"crop:{versione}:salva"
+            origine = {"message_id": 42, "from": {"id": 99}, "chat": {"id": 123, "type": "private"},
+                       "reply_markup": {"inline_keyboard": [[{"callback_data": dato}]]}}
+            indice = len(eventi) + 1
+            eventi.append({"update_id": indice, "callback_query": {
+                "id": str(indice), "message": origine, "from": {"id": utente}, "data": dato}})
+
+        def api(_token, metodo, payload, **_kwargs):
+            if metodo == "getUpdates":
+                if payload["offset"] > 4:
+                    raise KeyboardInterrupt
+                return eventi
+
+        with patch.object(bot, "ControlloScansione", return_value=controllo), \
+                patch.object(bot, "api_telegram", side_effect=api):
+            self.assertEqual(bot.ascolta("99:token", 123), 0)
+        canale.send.assert_called_once_with(("nuova", "salva"))
+
+    def test_ritaglio_chat_aggiorna_la_foto_e_ignora_il_doppio_tocco(self):
+        invio = MagicMock()
+        invio.recv.side_effect = [("a", "0+"), ("a", "0+"), ("b", "passo"), ("c", "3-"), ("d", "salva")]
+        mess = {"message_id": 42, "date": 100}
+        with patch.object(bot, "token_hex", side_effect=list("abcd")), patch.object(requests, "post") as post:
+            post.return_value.json.return_value = {"ok": True, "result": mess}
+            area = bot.ritaglio_chat(Image.new("RGB", (800, 600)), None, "token", 123, Event(), invio)
+        self.assertEqual(area, (.01, 0, 1, .95))
+        self.assertEqual(post.call_count, 4)
+        self.assertTrue(post.call_args_list[0].args[0].endswith("/sendPhoto"))
+        for richiesta in post.call_args_list[1:]:
+            self.assertTrue(richiesta.args[0].endswith("/editMessageMedia"))
+            self.assertEqual(richiesta.kwargs["data"]["message_id"], 42)
+            self.assertEqual(json.loads(richiesta.kwargs["data"]["media"])["media"], "attach://photo")
+        invio.send.assert_called_with(mess)
+
+    def test_pagina_irraggiungibile_apre_la_stessa_foto_in_chat(self):
+        area = (.1, .2, .8, .9)
+        foto = object()
+        arresto = Event()
+        with patch("telegram.calibrazione.seleziona_area", return_value=None), \
+                patch("ciclo_scansione.avvia_scansione") as avvia, \
+                patch.object(bot, "ritaglio_chat", return_value=area) as chat, \
+                patch.object(bot, "accoda_fine_scansione"):
+            invio = MagicMock()
+            bot.esegui_acquisizione("BOX01", 2, arresto, invio, ("token", 123, True))
+            ritaglio = avvia.call_args.kwargs["seleziona_crop"]
+            self.assertEqual(ritaglio(foto, area), area)
+            chat.assert_called_once_with(foto, area, "token", 123, arresto, invio)
+            arresto.set()
+            with self.assertRaisesRegex(OSError, "/stopscan"):
+                ritaglio(foto, area)
+            chat.assert_called_once()
+
     def test_il_link_calibrazione_viene_accodato_sia_al_salvataggio_sia_al_timeout(self):
         messaggio = {"message_id": 42, "date": 100}
         area = (.1, .2, .8, .9)
@@ -1772,7 +1843,7 @@ class TestBot(TestCase):
         avvia.assert_called_once_with("BOX7A", None, ("token-finto", 123, True), eseguito=ANY)
 
     def test_i_pulsanti_della_calibrazione_avviano_una_sola_volta_con_la_scelta_toccata(self):
-        for scelta, conserva in (("si", True), ("no", False)):
+        for scelta, conserva in (("si", True), ("no", False), ("riusa", None), ("chat_si", True), ("chat_no", False)):
             with self.subTest(scelta=scelta):
                 self.cursore.unlink(missing_ok=True)
                 chat = {"id": 123, "type": "private"}
@@ -1800,13 +1871,18 @@ class TestBot(TestCase):
                 controllo = bot.ControlloScansione()
                 with patch.object(bot, "ControlloScansione", return_value=controllo), \
                         patch.object(bot, "api_telegram", side_effect=api), patch.object(bot, "time", return_value=100), \
+                        patch.object(bot, "leggi_area", return_value=(0, 0, 1, 1)), \
                         patch.object(controllo, "avvia", return_value=None) as avvia:
                     self.assertEqual(bot.ascolta("99:token", 123), 0)
                 self.assertEqual(richiesta["reply_markup"]["inline_keyboard"], [
-                    [{"text": "Sì", "callback_data": "calibrazione:si"},
-                     {"text": "No", "callback_data": "calibrazione:no"}],
+                    [{"text": "Sì · in chat", "callback_data": "calibrazione:chat_si"},
+                     {"text": "No · in chat", "callback_data": "calibrazione:chat_no"}],
+                    [{"text": "Sì · Mini App", "callback_data": "calibrazione:si"},
+                     {"text": "No · Mini App", "callback_data": "calibrazione:no"}],
+                    [{"text": "Sì, riusa ritaglio salvato", "callback_data": "calibrazione:riusa"}],
                 ])
-                avvia.assert_called_once_with("BOX01", 12, ("99:token", 123, conserva), eseguito=ANY)
+                opzioni = ("99:token", 123, conserva) + (("chat",) if scelta.startswith("chat_") else ())
+                avvia.assert_called_once_with("BOX01", 12, opzioni, eseguito=ANY)
                 self.assertIn("text", risposte[0])
                 self.assertNotIn("text", risposte[1])
                 self.assertIn("text", risposte[2])

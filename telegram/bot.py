@@ -23,9 +23,10 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import requests
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from accesso_scanner import PrecedenzaScansione, accesso_secondario, richiesta_foto, scansione_prenotata
+from acquisizione.area import AREA_60, area_pixel, leggi_area, valida_area
 from acquisizione.fotocamera_android import fotografa
 from acquisizione.ocr import CODICE_GREZZO, MINIMO_TITOLO_FOTO, Riconoscitore, cataloghi_predefiniti
 from acquisizione.orientamento import rotazione_riferimenti, ruota_foto
@@ -406,7 +407,7 @@ def didascalia_foto(titolo, identificativo, riga, opzioni, *, problema=""):
     return messaggio(titolo, "\n".join(filter(None, dettagli)), problema, invita, limite=1024)
 
 
-def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None, come_documento=False):
+def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None, come_documento=False, modifica=None):
     grande = come_documento or file.seek(0, 2) > 10_000_000
     file.seek(0)
     if not grande:
@@ -419,6 +420,10 @@ def invia_foto(token, chat_id, nome, file, didascalia, *, tastiera=None, come_do
     metodo, campo = ("sendDocument", "document") if grande else ("sendPhoto", "photo")
     dati = {"chat_id": chat_id, "caption": didascalia, "parse_mode": "HTML",
             "reply_markup": json.dumps(tastiera or tastiera_elimina(), ensure_ascii=False)}
+    if modifica is not None:
+        metodo = "editMessageMedia"
+        dati = {"chat_id": chat_id, "message_id": modifica, "reply_markup": dati["reply_markup"],
+                "media": json.dumps({"type": "photo", "media": "attach://photo", "caption": didascalia})}
     return requests.post(
         f"https://api.telegram.org/bot{token}/{metodo}",
         data=dati,
@@ -1348,13 +1353,82 @@ def inoltra_fine_scansioni(invia):
         richiesta.unlink()
 
 
+def ritaglio_chat(foto, precedente, token, chat_id, arresto, invio):
+    base = foto.convert("RGB")
+    base.thumbnail((1280, 1280))
+    area = precedente or (0, 0, 1, 1)
+    passo = .01
+    mess = None
+    scadenza = monotonic() + 300
+    try:
+        while monotonic() < scadenza and not arresto.is_set():
+            versione = token_hex(4)
+
+            def tasto(testo, comando):
+                return {"text": testo, "callback_data": f"crop:{versione}:{comando}"}
+
+            righe = [[tasto(f"{nome} {meno}", f"{i}-"), tasto(f"{nome} {piu}", f"{i}+")]
+                     for i, (nome, meno, piu) in enumerate((
+                         ("Sinistra", "←", "→"), ("Alto", "↑", "↓"),
+                         ("Destra", "←", "→"), ("Basso", "↑", "↓")))]
+            righe.append([tasto("Passo 5%" if passo == .01 else "Passo 1%", "passo"),
+                          tasto("Ripristina", "reset")])
+            righe.append([tasto("✅ Salva ritaglio", "salva")])
+            anteprima = base.copy()
+            disegno = ImageDraw.Draw(anteprima)
+            x, y, dx, dy = area_pixel(area, base.size)
+            bordo = (x, y, dx - 1, dy - 1)
+            disegno.rectangle(bordo, outline="black", width=6)
+            disegno.rectangle(bordo, outline="lime", width=4)
+            testo = (f"Ritaglio a 60° · passo {passo:.0%}\n"
+                     "Sposta i bordi verdi fino a includere tutta la carta. Salva entro 5 minuti o usa /stopscan.")
+            with BytesIO() as file:
+                anteprima.save(file, "JPEG", quality=90)
+                risposta = invia_foto(token, chat_id, "ritaglio.jpg", file, testo,
+                                      tastiera={"inline_keyboard": righe},
+                                      modifica=mess["message_id"] if mess else None)
+            if not risposta.ok or not (messaggio_foto := risposta.json().get("result")):
+                raise OSError("Telegram non ha aggiornato il ritaglio.")
+            mess = messaggio_foto
+            invio.send(("crop", mess["message_id"], versione))
+            while monotonic() < scadenza and not arresto.is_set():
+                if not invio.poll(.3):
+                    continue
+                revisione, comando = invio.recv()
+                if revisione != versione:
+                    continue
+                if comando == "salva":
+                    return valida_area(area)
+                if comando == "passo":
+                    passo = .05 if passo == .01 else .01
+                elif comando == "reset":
+                    area = precedente or (0, 0, 1, 1)
+                elif re.fullmatch(r"[0-3][+-]", comando):
+                    i = int(comando[0])
+                    nuova = list(area)
+                    nuova[i] = min(1, max(0, area[i] + (passo if comando[1] == "+" else -passo)))
+                    with suppress(ValueError):
+                        area = valida_area(nuova)
+                break
+        raise OSError("Calibrazione interrotta da /stopscan." if arresto.is_set() else "Tempo della calibrazione scaduto.")
+    finally:
+        if mess:
+            invio.send(mess)
+
+
 def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
     from ciclo_scansione import RecuperoIREsaurito, avvia_scansione
     from telegram.calibrazione import seleziona_area
 
-    token, chat_id, conserva = calibrazione
+    token, chat_id, conserva = calibrazione[:3]
 
     def ritaglio(foto, area_precedente):
+        if conserva is None:
+            if area_precedente is None:
+                raise ValueError("Ritaglio assente. Ripeti la calibrazione.")
+            return area_precedente
+        if calibrazione[3:] == ("chat",):
+            return ritaglio_chat(foto, area_precedente, token, chat_id, arresto, invio)
         inviato = None
 
         def annuncia(url):
@@ -1364,8 +1438,13 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
                 "reply_markup": {"inline_keyboard": [[{"text": "Apri calibrazione", "web_app": {"url": url}}]]},
             })
         try:
-            return seleziona_area(foto, token, chat_id, annuncia, area_precedente=area_precedente,
+            area = seleziona_area(foto, token, chat_id, annuncia, area_precedente=area_precedente,
                                   arresto_richiesto=arresto.is_set)
+            if area is not None:
+                return area
+            if arresto.is_set():
+                raise OSError("Calibrazione interrotta da /stopscan.")
+            return ritaglio_chat(foto, area_precedente, token, chat_id, arresto, invio)
         finally:
             if inviato is not None:
                 invio.send(inviato)
@@ -1416,7 +1495,7 @@ def esegui_acquisizione(scatola, totale, arresto, invio, calibrazione):
             precedente = leggi_json(FILE_STATO).get("sessione")
             avvia_scansione(scatola, totale=totale, arresto_richiesto=arresto.is_set,
                             pronto=pronto, avviso_recupero=recupero, seleziona_crop=ritaglio,
-                            conserva_calibrazione=conserva, revisione_telegram=True, totale_sessione=True,
+                            conserva_calibrazione=conserva is not False, revisione_telegram=True, totale_sessione=True,
                             sincronizzazione_in_background=True)
         except Exception as eccezione:
             errore = str(eccezione)
@@ -1462,6 +1541,7 @@ class ControlloScansione:
         self.preventivi = {}
         self.prezzi = prezzi
         self.arresto = get_context("spawn").Event()
+        self.ritaglio_attivo = None
         self.avvisi = deque()
         self.arresti_in_attesa = []
 
@@ -1745,7 +1825,7 @@ class ControlloScansione:
 
     def esegui(self, scatola, totale, calibrazione, *, eseguito=None):
         contesto = get_context("spawn")
-        ricezione, invio = contesto.Pipe(duplex=False)
+        ricezione, invio = contesto.Pipe()
         with ricezione, invio:
             processo = contesto.Process(target=esegui_in_terminale, name="catalogatore-acquisizione",
                                         args=("Acquisizione", esegui_acquisizione,
@@ -1758,13 +1838,17 @@ class ControlloScansione:
                     if avviso is True:
                         if eseguito is not None:
                             eseguito()
+                    elif isinstance(avviso, tuple) and avviso[0] == "crop":
+                        self.ritaglio_attivo = (avviso[1], avviso[2], ricezione)
                     elif isinstance(avviso, dict):
+                        self.ritaglio_attivo = None
                         accoda_messaggi_da_eliminare(calibrazione[1], (avviso,))
                     else:
                         self.avvisi.append(avviso)
             except EOFError:
                 pass
             finally:
+                self.ritaglio_attivo = None
                 processo.join()
                 if processo.exitcode:
                     registra_problema("Processo di acquisizione terminato", processo.exitcode)
@@ -2040,9 +2124,16 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
         conteggio = totale if totale is not None else "automatico"
         testo = messaggio("Prima carta per calibrare il ritaglio",
                           f"Scatola · {scatola}\nCarte previste per la sessione · {conteggio}",
-                          "Vuoi catalogare anche la prima carta? Con No viene usata solo per calibrare.")
-        menu = {"inline_keyboard": [[{"text": "Sì", "callback_data": "calibrazione:si"},
-                                     {"text": "No", "callback_data": "calibrazione:no"}]]}
+                          "Vuoi catalogare anche la prima carta? Con No viene usata solo per calibrare.",
+                          "Riusa il ritaglio solo se l’inquadratura è invariata.")
+        menu = {"inline_keyboard": [
+            [{"text": "Sì · in chat", "callback_data": "calibrazione:chat_si"},
+             {"text": "No · in chat", "callback_data": "calibrazione:chat_no"}],
+            [{"text": "Sì · Mini App", "callback_data": "calibrazione:si"},
+             {"text": "No · Mini App", "callback_data": "calibrazione:no"}]]}
+        with suppress(OSError, ValueError):
+            if leggi_area(AREA_60) is not None:
+                menu["inline_keyboard"].append([{"text": "Sì, riusa ritaglio salvato", "callback_data": "calibrazione:riusa"}])
         inviato = invia(testo, reply_markup=menu)
         richiesta_parametri = (inviato, "salva_calibrazione", (scatola, totale),
                                monotonic() + 300, messaggi)
@@ -2153,11 +2244,15 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
                 scelta = argomento.strip().casefold()
                 if monotonic() >= risposta[3]:
                     testo = messaggio("Richiesta scaduta", "Invia di nuovo /startscan.")
-                elif scelta not in {"si", "sì", "no"}:
+                elif scelta not in {"si", "sì", "no", "riusa", "chat_si", "chat_no"}:
                     chiedi_carta_calibrazione(scatola, totale, messaggi)
                     testo = None
                 else:
-                    testo = scansione.avvia(scatola, totale, (token, chat_id, scelta != "no"), eseguito=eseguito)
+                    conserva = None if scelta == "riusa" else scelta not in {"no", "chat_no"}
+                    opzioni = (token, chat_id, conserva)
+                    if scelta.startswith("chat_"):
+                        opzioni += ("chat",)
+                    testo = scansione.avvia(scatola, totale, opzioni, eseguito=eseguito)
             elif comando in PARAMETRI_COMANDI:
                 testo = gestisci_parametri(comando, argomento, risposta, messaggi, eseguito)
             elif comando in {"pausescan", "resumescan"}:
@@ -2231,9 +2326,24 @@ def ascolta(token, chat_id, *, verifica_ocr=lambda: None, prezzi=None):
             return
         azione, _, voce = callback.get("data", "").partition(":")
         id_messaggio = origine["message_id"]
+        if azione == "crop":
+            versione, _, comando = voce.partition(":")
+            attivo = scansione.ritaglio_attivo
+            risposta = {"callback_query_id": callback["id"], "text": "Attendi la foto aggiornata."}
+            if (attivo and attivo[:2] == (id_messaggio, versione)
+                    and str(origine.get("from", {}).get("id")) == token.partition(":")[0]
+                    and pulsante_presente(origine, callback["data"])):
+                scansione.ritaglio_attivo = None
+                with suppress(OSError):
+                    attivo[2].send((versione, comando))
+                    risposta.pop("text")
+            with suppress(OSError, ValueError):
+                api_telegram(token, "answerCallbackQuery", risposta)
+            return
         if azione == "calibrazione":
             attesa = richiesta_parametri
-            valida = (voce in {"si", "no"} and attesa is not None and attesa[1] == "salva_calibrazione"
+            valida = (voce in {"si", "no", "riusa", "chat_si", "chat_no"}
+                      and attesa is not None and attesa[1] == "salva_calibrazione"
                       and attesa[0]["message_id"] == id_messaggio and monotonic() < attesa[3]
                       and str(origine.get("from", {}).get("id")) == token.partition(":")[0]
                       and pulsante_presente(origine, callback["data"]))

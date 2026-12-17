@@ -17,6 +17,8 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 New-Item -ItemType Directory -Force dati, risorse | Out-Null
 Invoke-WebRequest 'https://db.ygoprodeck.com/api/v7/cardinfo.php' -OutFile 'dati/cardinfo.json'
+Invoke-WebRequest 'https://db.ygoprodeck.com/api/v7/cardinfo.php?misc=yes' -OutFile 'dati/cardinfo-misc.json'
+Invoke-WebRequest 'https://db.ygoprodeck.com/api/v7/cardsets.php' -OutFile 'dati/cardsets.json'
 .\.venv\Scripts\python.exe -m catalogo.aggiorna_italiano
 .\.venv\Scripts\python.exe -m catalogo.aggiorna_coreano
 ```
@@ -24,6 +26,8 @@ Invoke-WebRequest 'https://db.ygoprodeck.com/api/v7/cardinfo.php' -OutFile 'dati
 Il catalogo inglese serve per riconoscimento e quotazioni. Il comando crea `dati/cardinfo-it.json` con i nomi e i testi italiani di YGOPRODeck e i codici delle stampe italiane disponibili nell’archivio YGOJSON, inclusi quelli storici come `LDD-I003`. Puoi rieseguirlo per aggiornare il file. Riavvia il catalogatore dopo l’aggiornamento. [API YGOPRODeck](https://ygoprodeck.com/api-guide/) · [Archivio YGOJSON](https://github.com/iconmaster5326/YGOJSON)
 
 Il comando `aggiorna_coreano` installa `dati/cardinfo-ko.json` e il modello ONNX coreano di RapidOCR. Il riconoscimento incrocia il titolo in hangul con il codice stampa o il passcode. Salva il nome e il testo originali e registra il nome e il testo italiani disponibili nelle colonne **Nome catalogo IT** e **Testo catalogo IT**. Le traduzioni assenti dalle fonti hanno celle vuote. Dopo l’installazione riavvia il catalogatore. [Modelli RapidOCR](https://github.com/RapidAI/RapidOCRDocs/blob/main/docs/model_list.md)
+
+**Data di uscita TCG** indica la prima uscita della carta secondo YGOPRODeck, anche per le ristampe. Per i segnalini si usa la data del set. **Formato di riferimento** indica il primo periodo selezionato che include quella data. Le soglie inclusive sono GOAT (16/08/2005), Edison (24/04/2010), Tengu Plant (17/09/2011), HAT (11/07/2014), Nekroz (27/06/2015) e TOSS (30/11/2019). Le uscite successive sono Post-TOSS. Le carte Abilità e i segnalini riportano Speed Duel e Token. La classificazione non verifica le banlist. Per aggiornare le fonti ripeti i due download di `cardinfo-misc.json` e `cardsets.json`, poi riavvia e sincronizza per compilare le celle vuote.
 
 ### Firmware ESP32
 
@@ -128,7 +132,9 @@ Per cancellare una scatola, ferma prima la scansione. Se la cancellazione si int
 
 Per ripartire da un archivio vuoto, ferma la scansione e usa `/azzeracatalogo` nella chat privata. La scheda **Carte** conserva intestazioni, formattazione e totali a zero. La scansione successiva riparte da `000001`. Restano disponibili configurazione, calibrazione, file di riferimento, registri operativi e cronologia della chat Telegram. Se l’azzeramento si interrompe, la sincronizzazione si ferma fino al prossimo `/azzeracatalogo` confermato.
 
-Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e totale, tocca **Sì** per catalogare anche la prima carta oppure **No** per usarla solo per calibrare. Il bot fotografa a 60°, scarica la carta e invia **Apri calibrazione**. Trascina il rettangolo intorno all’intera carta e salva entro cinque minuti. L’editor propone il ritaglio precedente, se disponibile. Le scansioni successive partono dopo la conferma. La Mini App usa `cloudflared` e verifica i dati firmati della chat autorizzata per accedere allo scatto. Da terminale si apre l’editor locale Windows.
+Il codice scatola comprende cinque lettere o cifre. Dopo aver scelto scatola e totale, tocca **Sì · in chat** per catalogare anche la prima carta oppure **No · in chat** per usarla solo per calibrare. Il bot invia nella chat privata lo scatto a 60° con un rettangolo verde. Usa le frecce sotto la foto per spostare ciascun bordo, attendi l’anteprima aggiornata e premi **Salva ritaglio** entro cinque minuti. Puoi cambiare il passo tra 1% e 5% o ripristinare il rettangolo iniziale. Se l’inquadratura è invariata, **Sì, riusa ritaglio salvato** include la prima carta e riparte subito.
+
+Le opzioni **Mini App** aprono l’editor con il rettangolo trascinabile tramite `cloudflared`. Se la pagina pubblica non risponde entro 45 secondi, il bot propone la stessa foto in chat. Da terminale si apre l’editor locale Windows.
 
 La scansione ha la precedenza su diagnosi, scatti richiesti a riposo e backup. Il bot avvia la sessione appena le periferiche sono state rilasciate. Un azzeramento già in corso termina prima dell’avvio. Dopo il primo allineamento con il foglio configurato, le scansioni Telegram iniziano dal catalogo locale e l’allineamento prosegue in background.
 
@@ -160,7 +166,9 @@ La diretta e i JPEG di `/snapshot` sono ruotati di 180° per compensare il monta
 
 Il programma conserva il CSV in `dati/catalogo_locale.csv` e sincronizza la scheda Carte. La prima riga mostra le scansioni, **Carte riconosciute** in D1:E1 e **Valore Stimato Collezione (TCG - Low,CM - Avg,CM)**, con tre totali in euro sopra le rispettive colonne. TCGplayer è azzurrino, Cardmarket Low è giallino e Cardmarket Avg è verdino. Le formule contano ogni copia attiva e includono anche le nuove scansioni. Le colonne A, B e C restano visibili durante lo scorrimento. Il foglio usa Arial 10. **Nome carta**, **Codice set**, **Codice univoco carta** e **Rarità** si adattano alle correzioni manuali alla sincronizzazione, anche quando una carta **Da riguardare** è stata compilata solo in parte. Il codice univoco corrisponde al precedente Passcode. Le nuove scansioni ricevono un ID progressivo da `000001` a `100000`. In Excel, importa gli identificativi come testo per conservare gli zeri iniziali.
 
-**Esito riconoscimento** indica se una carta è **Riconosciuta**, **Da completare**, **Carta capovolta**, **Modifica manuale** o **DA RIGUARDARE**. L’allineamento compila gli esiti mancanti anche per le righe esistenti.
+**Esito riconoscimento** indica se una carta è **Riconosciuta**, **Da completare**, **Carta capovolta**, **Modifica manuale**, **Verificata senza passcode** o **DA RIGUARDARE**. L’allineamento compila gli esiti mancanti anche per le righe esistenti.
+
+Usa **Verificata senza passcode** solo dopo aver verificato sulla foto una stampa di tipo **Token** o **Skill Card** priva del numero a otto cifre. Nome e codice set restano obbligatori. Il campo **Codice univoco carta** resta vuoto e l’eventuale identificativo del catalogo va in **ID YGOPRODeck**.
 
 La sincronizzazione crea **Carte coreane** nello stesso file Google Sheets. La prima colonna, **Nome in italiano**, precede le colonne della scheda **Carte**. La vista si aggiorna automaticamente e include le righe con lingua coreana o codice stampa coreano. Se codice stampa e passcode coincidono con il catalogo, la sincronizzazione completa anche le traduzioni mancanti delle carte già archiviate. Le correzioni si fanno in **Carte** o da Telegram.
 

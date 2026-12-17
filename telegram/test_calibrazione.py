@@ -7,7 +7,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from urllib.parse import urlencode
 
-from aiohttp import ClientConnectionError, ClientSession
+from aiohttp import ClientConnectionError, ClientConnectorDNSError, ClientSession
 from aiohttp.test_utils import TestClient, TestServer
 
 from telegram import calibrazione
@@ -29,18 +29,33 @@ class CalibrazioneTest(IsolatedAsyncioTestCase):
         non_raggiungibile, gateway, pronta = (MagicMock() for _ in range(3))
         non_raggiungibile.__aenter__.side_effect = ClientConnectionError()
         gateway.__aenter__.return_value = Mock(status=502)
-        pronta.__aenter__.return_value = Mock(status=200, read=AsyncMock(return_value=calibrazione.PAGINA.read_bytes()))
+        estranea = MagicMock()
+        estranea.__aenter__.return_value = Mock(status=200, headers={})
+        pronta.__aenter__.return_value = Mock(status=200, headers={"X-Calibrazione": "60"},
+                                             read=AsyncMock(return_value=calibrazione.PAGINA.read_bytes() + b"\n"))
         sessione = MagicMock()
-        get = Mock(side_effect=[non_raggiungibile, gateway, pronta])
+        get = Mock(side_effect=[non_raggiungibile, gateway, estranea, pronta])
         sessione.__aenter__.return_value.get = get
         with TemporaryDirectory() as directory:
             log = Path(directory) / "cloudflared.log"
-            log.write_text(f"{url}\nRegistered tunnel connection", encoding="utf-8")
+            log.write_text(url, encoding="utf-8")
             with patch.object(calibrazione, "ClientSession", return_value=sessione), \
                     patch.object(asyncio, "sleep", new_callable=AsyncMock):
                 self.assertEqual(await calibrazione.attendi_tunnel(processo, log, lambda: False), url)
-        self.assertEqual(get.call_count, 3)
+        self.assertEqual(get.call_count, 4)
         get.assert_called_with(url, allow_redirects=False)
+
+    async def test_dns_inesistente_non_pubblica_neanche_un_tunnel_registrato(self):
+        url = "https://crop.trycloudflare.com"
+        processo = Mock()
+        processo.poll.return_value = None
+        with TemporaryDirectory() as directory:
+            log = Path(directory) / "cloudflared.log"
+            log.write_text(url + "\nRegistered tunnel connection")
+            with patch.object(ClientSession, "get", side_effect=ClientConnectorDNSError(Mock(), OSError("DNS"))) as get, \
+                    patch.object(asyncio, "sleep", side_effect=TimeoutError):
+                self.assertIsNone(await calibrazione.attendi_tunnel(processo, log, lambda: False))
+            get.assert_called_once_with(url, allow_redirects=False)
 
     async def test_foto_privata_crop_valido_e_un_solo_salvataggio(self):
         area = asyncio.get_running_loop().create_future()
@@ -50,6 +65,9 @@ class CalibrazioneTest(IsolatedAsyncioTestCase):
         app = calibrazione.app_calibrazione(jpeg, "token-test", 42, area, conferma, precedente)
         with patch.object(calibrazione, "time", return_value=1000):
             async with TestClient(TestServer(app)) as client:
+                async with client.get("/") as risposta:
+                    self.assertEqual(risposta.headers["X-Calibrazione"], "60")
+                    self.assertEqual(await risposta.read(), calibrazione.PAGINA.read_bytes())
                 for headers in ({}, dati_telegram(43, 1000), dati_telegram(42, 600)):
                     async with client.get("/foto", headers=headers) as risposta:
                         self.assertEqual(risposta.status, 403)

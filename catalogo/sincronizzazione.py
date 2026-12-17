@@ -10,9 +10,10 @@ from archivio.stato import COUNT_SHEETS, registra_errore, scrivi_json
 
 from .correzioni import CAMPI_DERIVATI, CAMPI_EDITABILI, CAMPI_OCR, MANUALE, carica_catalogo, correggi, dati_stampa_mancanti
 from .google_sheets import CatalogoGoogle, errore_sheets_temporaneo
+from .formati import uscita
 from .locale import CSVLocaleOccupato, FILE_CATALOGO, RESET_IN_CORSO, CatalogoLocale, CatalogoOccupato
 from .schema import (
-    CAMPI_GESTIONE_COPIA, CAMPI_RICONOSCIMENTO, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE,
+    CAMPI_GESTIONE_COPIA, CAMPI_RICONOSCIMENTO, CAMPI_USCITA, CODICE_CARTA, COLONNA_EDIZIONE, COLONNE, COLONNE_VALORE,
     DA_COMPLETARE, DA_RIGUARDARE, ESCLUSA, ESITO, I_STATO_COPIA, METADATI_SCANSIONE, campi_mancanti, riga_da_dati,
     scatola_corrente, segnaposto_revisione, verifica_uguaglianza,
 )
@@ -24,8 +25,10 @@ I_ESITO = COLONNE.index(ESITO)
 I_LINGUA = COLONNE.index("Lingua")
 I_CODICE_SET = COLONNE.index("Codice set")
 I_TRADUZIONE = tuple(COLONNE.index(campo) for campo in ("Nome catalogo IT", "Testo catalogo IT"))
-I_RICONOSCIMENTO = tuple(COLONNE.index(campo) for campo in CAMPI_RICONOSCIMENTO)
+I_RICONOSCIMENTO = {campo: COLONNE.index(campo) for campo in (*CAMPI_RICONOSCIMENTO, ESITO, "Tipo")}
 I_GESTIONE_COPIA = tuple(COLONNE.index(campo) for campo in CAMPI_GESTIONE_COPIA)
+I_USCITA = tuple(COLONNE.index(campo) for campo in CAMPI_USCITA)
+I_DATI_USCITA = tuple(COLONNE.index(campo) for campo in (CODICE_CARTA, "ID YGOPRODeck", "Tipo", "Set"))
 FASE_SINCRONIZZAZIONE = "sincronizzazione Google Sheets"
 INTERVALLO_SYNC = 20
 ATTESE_RETE = (INTERVALLO_SYNC, 40, 80, 120)
@@ -38,7 +41,7 @@ def stampa_coreana(riga):
 def salva_conteggi_sheets(percorso, righe):
     riconosciute = Counter(scatola_corrente(riga) for riga in righe.values()
                            if riga[I_STATO_COPIA] != ESCLUSA and riga[I_ESITO] != DA_RIGUARDARE
-                           and all(riga[i] for i in I_RICONOSCIMENTO))
+                           and not campi_mancanti({c: riga[i] for c, i in I_RICONOSCIMENTO.items()}))
     scrivi_json(percorso, riconosciute)
 
 
@@ -176,18 +179,24 @@ class CatalogoSincronizzato:
         catalogo = None
         ridimensiona = False
 
-        def integra_traduzione(riga):
+        def integra_metadati(riga):
             nonlocal catalogo
+            celle = {}
+            if riga[I_ESITO] == DA_RIGUARDARE:
+                return celle
+            if any(not riga[i] for i in I_USCITA):
+                valori = uscita(*(riga[i] for i in I_DATI_USCITA))
+                celle = {i + 1: v for i, v in zip(I_USCITA, valori) if v and not riga[i]}
             da_compilare = [i for i in I_TRADUZIONE if not riga[i]]
-            if not da_compilare or not stampa_coreana(riga) or riga[I_ESITO] == DA_RIGUARDARE:
-                return {}
+            if not da_compilare or not stampa_coreana(riga):
+                return celle
             if catalogo is None:
                 try:
                     catalogo = carica_catalogo()
                 except FileNotFoundError:
-                    return {}
+                    return celle
             dati = dati_stampa_mancanti(catalogo, dict(zip(COLONNE, riga)))
-            return {i + 1: dati[COLONNE[i]] for i in da_compilare if dati.get(COLONNE[i])}
+            return celle | {i + 1: dati[COLONNE[i]] for i in da_compilare if dati.get(COLONNE[i])}
 
         for numero, (identificativo, riga_online) in enumerate(online.items(), 2):
             precedente = da_sincronizzare.get(identificativo)
@@ -220,7 +229,7 @@ class CatalogoSincronizzato:
         for numero, (identificativo, riga_online) in enumerate(online.items(), 2):
             precedente = da_sincronizzare.get(identificativo)
             aggiornata = unione[identificativo]
-            celle = integra_traduzione(aggiornata)
+            celle = integra_metadati(aggiornata)
             if precedente is not None:
                 celle.update({i + 1: precedente[i] for i in I_GESTIONE_COPIA if riga_online[i] != precedente[i]})
             if celle:
@@ -238,7 +247,7 @@ class CatalogoSincronizzato:
         for id_, riga in da_sincronizzare.items():
             if id_ in online:
                 continue
-            celle = integra_traduzione(riga)
+            celle = integra_metadati(riga)
             if celle:
                 riga = riga.copy()
                 for colonna, valore in celle.items():
@@ -270,6 +279,10 @@ class CatalogoSincronizzato:
                 riga = dict(zip(COLONNE, locali[identificativo]))
                 campi = campi_da_aggiungere(riga)
             compilata = riga | campi
+            if campi:
+                valori = uscita(*(compilata[COLONNE[i]] for i in I_DATI_USCITA))
+                campi = campi | {k: v for k, v in zip(CAMPI_USCITA, valori)
+                                 if v and not compilata[k] and (identificativo not in online or k in intestazioni)}
             if campi and not campi_mancanti(compilata):
                 derivati = {}
                 with suppress(FileNotFoundError):

@@ -352,7 +352,9 @@ class TestScritturaGoogle(TestCase):
         celle = richieste[0]["updateCells"]["rows"][0]["values"]
         self.assertEqual(celle[2:4], [{}, {"userEnteredValue": {"stringValue": "Carte riconosciute"}}])
         formula = celle[4]["userEnteredValue"]["formulaValue"]
-        self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
+        self.assertEqual(formula, '=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*'
+                                  '(((D3:D<>"")+(L3:L="Verificata senza passcode")*'
+                                  '((R3:R="Token")+(R3:R="Skill Card")))>0)*'
                                   '(L3:L<>"DA RIGUARDARE")*(BM3:BM<>"Esclusa"))')
 
     def test_codici_storici_diventano_testo_senza_toccare_le_formule(self):

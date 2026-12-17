@@ -12,7 +12,7 @@ from archivio.file_locali import DATI
 
 from .schema import (
     CODICE_CARTA, COLONNA_CARDMARKET_LOW, COLONNA_TCGPLAYER, COLONNE, COLONNE_NUMERICHE, COLONNE_PREZZO, COLONNE_VALORE,
-    DA_RIGUARDARE, ESCLUSA, ESITO,
+    COLONNE_SENZA_USCITA, DA_RIGUARDARE, ESCLUSA, ESITO, SENZA_PASSCODE,
     LINK_CARDMARKET, LINK_TCGPLAYER,
     I_STATO_COPIA, NUMERO, RINOMINA_COLONNE, SUFFISSO_STIMA_CARDMARKET, VECCHIO_CARDMARKET, VECCHIO_LINK, VECCHIO_PREZZO,
     codice_carta_testo, leggi_catalogo, riga_catalogo, testo_cella,
@@ -71,6 +71,7 @@ def colonna_a1(numero):
 
 
 COLONNA_ESITO_A1 = colonna_a1(COLONNE.index(ESITO) + 1)
+TIPO = colonna_a1(COLONNE.index("Tipo") + 1)
 COLONNA_COPIA_A1 = colonna_a1(I_STATO_COPIA + 1)
 I_CODICE_CARTA = COLONNE.index(CODICE_CARTA)
 FORMATO_CODICE_CARTA = {"numberFormat": {"type": "TEXT", "pattern": "@"}}
@@ -85,7 +86,9 @@ COLORI_TOTALI = (
 )
 STATISTICHE = (
     ETICHETTA_STATISTICHE, f'=SUMPRODUCT((A3:A<>"")*{COPIE_ATTIVE})', "", "Carte riconosciute",
-    f'=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*(D3:D<>"")*'
+    f'=SUMPRODUCT((A3:A<>"")*(B3:B<>"")*(C3:C<>"")*'
+    f'(((D3:D<>"")+({COLONNA_ESITO_A1}3:{COLONNA_ESITO_A1}="{SENZA_PASSCODE}")*'
+    f'(({TIPO}3:{TIPO}="Token")+({TIPO}3:{TIPO}="Skill Card")))>0)*'
     f'({COLONNA_ESITO_A1}3:{COLONNA_ESITO_A1}<>"{DA_RIGUARDARE}")*{COPIE_ATTIVE})',
     "Valore Stimato Collezione (TCG - Low,CM - Avg,CM)",
 ) + tuple(
@@ -190,7 +193,7 @@ class CatalogoGoogle:
             attuali = []
         else:
             attuali = self._valori(intervallo, modo="FORMULA")
-            if attuali and tuple(attuali[0]) != INTESTAZIONI_COREANE:
+            if attuali and tuple(attuali[0]) not in (INTESTAZIONI_COREANE, ("Nome in italiano", *COLONNE_SENZA_USCITA)):
                 raise ValueError(f"La scheda {SCHEDA_COREANE} contiene intestazioni diverse da quelle del catalogatore.")
         foglio = scheda["sheetId"]
         griglia = scheda["gridProperties"]
@@ -214,7 +217,7 @@ class CatalogoGoogle:
                 "properties": {"sheetId": foglio, "gridProperties": modifiche},
                 "fields": ",".join("gridProperties." + chiave for chiave in modifiche),
             }})
-        if len(attuali) < 2 or attuali[1][:1] != [formula]:
+        if len(attuali) < 2 or tuple(attuali[0]) != INTESTAZIONI_COREANE or attuali[1][:1] != [formula]:
             richieste.append({"updateCells": {
                 "start": {"sheetId": foglio, "rowIndex": 0, "columnIndex": 0},
                 "rows": [

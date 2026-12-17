@@ -29,7 +29,7 @@ def app_calibrazione(foto, token, chat_id, area_scelta, conferma_ricevuta, area_
             raise web.HTTPForbidden()
 
     async def pagina(_):
-        return web.FileResponse(PAGINA, headers=INTESTAZIONI)
+        return web.FileResponse(PAGINA, headers=INTESTAZIONI | {"X-Calibrazione": "60"})
 
     async def immagine(richiesta):
         autorizza(richiesta)
@@ -71,7 +71,6 @@ def seleziona_area(foto, token, chat_id, annuncia, *, area_precedente=None, arre
 
 
 async def attendi_tunnel(processo, log, arresto_richiesto):
-    pagina = PAGINA.read_bytes()
     url = None
     try:
         async with asyncio.timeout(45), ClientSession(timeout=ClientTimeout(total=3)) as client:
@@ -82,16 +81,19 @@ async def attendi_tunnel(processo, log, arresto_richiesto):
                 if url is None:
                     uscita = log.read_bytes()
                     trovato = re.search(rb"https://[a-z0-9-]+\.trycloudflare\.com", uscita)
-                    if trovato and b"Registered tunnel connection" in uscita:
+                    if trovato:
                         url = trovato[0].decode("ascii")
                 if url:
-                    with suppress(ClientError, TimeoutError):
+                    try:
                         async with client.get(url, allow_redirects=False) as risposta:
-                            if risposta.status == 200 and await risposta.read() == pagina:
+                            if (risposta.status == 200 and risposta.headers.get("X-Calibrazione") == "60"
+                                    and await risposta.read()):
                                 return url
+                    except (ClientError, TimeoutError):
+                        pass
                 await asyncio.sleep(.5)
-    except TimeoutError as errore:
-        raise OSError("La pagina pubblica di calibrazione non è diventata raggiungibile.") from errore
+    except TimeoutError:
+        return None
 
 
 async def servi(foto, token, chat_id, annuncia, area_precedente, arresto_richiesto):
@@ -113,6 +115,8 @@ async def servi(foto, token, chat_id, annuncia, area_precedente, arresto_richies
             terminale = mostra_log("Calibrazione - cloudflared", log)
             try:
                 url = await attendi_tunnel(proc, log, arresto_richiesto)
+                if url is None:
+                    return None
                 await asyncio.to_thread(annuncia, url)
                 async with asyncio.timeout(300):
                     while True:

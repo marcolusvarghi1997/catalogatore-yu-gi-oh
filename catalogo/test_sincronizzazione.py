@@ -23,6 +23,32 @@ from .sincronizzazione import CatalogoSincronizzato
 
 
 class TestSincronizzazione(TestCase):
+    def test_uscita_ristampa_e_migrazione_righe_esistenti(self):
+        from .formati import formato
+
+        self.assertEqual(formato("2005-08-16"), "GOAT")
+        self.assertEqual(formato("2005-08-17"), "Edison")
+        self.assertEqual(formato("2014-07-11"), "HAT")
+        with patch("catalogo.formati.date_catalogo", return_value=({"4674609": "2002-03-08"}, {})):
+            dati = {"ID scansione": self.id_scansione, CODICE_CARTA: "04674609", "Codice set": "MP21-IT001"}
+            riga = riga_da_dati(dati)
+            self.assertEqual(riga[-2:], ["2002-03-08", "GOAT"])
+            vecchia = riga_catalogo(riga[:-2])
+            self.locale.scrivi({self.id_scansione: vecchia})
+            online = self.modifica_google(vecchia)
+            self.catalogo.sincronizza()
+            self.assertEqual(online, riga)
+            self.assertEqual(self.locale.leggi()[1][self.id_scansione], riga)
+
+    def test_senza_passcode_solo_per_token_e_abilita_verificati(self):
+        carta = {"Nome carta": "Albaz l'Ammantato", "Codice set": "SDAZ-IT047", "Tipo": "Token"}
+        self.assertEqual(campi_mancanti(carta), [CODICE_CARTA])
+        carta[ESITO] = "Verificata senza passcode"
+        self.assertEqual(campi_mancanti(carta), [])
+        self.assertEqual(campi_mancanti(carta | {"Tipo": "Skill Card"}), [])
+        self.assertEqual(campi_mancanti(carta | {"Tipo": "Spell Card"}), [CODICE_CARTA])
+        self.assertEqual(campi_mancanti(carta | {"Codice set": ""}), ["Codice set"])
+
     def setUp(self):
         cartella = Path(self.enterContext(TemporaryDirectory()))
         self.locale = CatalogoLocale(cartella / "catalogo.csv")

@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from archivio.foto import NOME_FOTO, normalizza_id_scansione
+from .formati import uscita
 
 
 COLONNE_ORIGINALI = (
@@ -32,6 +33,7 @@ CAMPI_RICONOSCIMENTO = ("Nome carta", "Codice set", CODICE_CARTA)
 ESITO = "Esito riconoscimento"
 DA_RIGUARDARE = "DA RIGUARDARE"
 DA_COMPLETARE = "Da completare"
+SENZA_PASSCODE = "Verificata senza passcode"
 STATO_COPIA = "Stato copia"
 ESCLUSA = "Esclusa"
 SCATOLA_DESTINAZIONE = "Spostata in scatola"
@@ -75,10 +77,13 @@ COLONNE_SENZA_GESTIONE = tuple(
     for colonna in ((COLONNA_CARDMARKET_LOW, COLONNA_CARDMARKET_AVG)
                     if precedente == VECCHIO_CARDMARKET else (precedente,))
 )
-COLONNE = COLONNE_SENZA_GESTIONE + CAMPI_GESTIONE_COPIA
+COLONNE_SENZA_USCITA = COLONNE_SENZA_GESTIONE + CAMPI_GESTIONE_COPIA
+CAMPI_USCITA = ("Data di uscita TCG", "Formato di riferimento")
+COLONNE = COLONNE_SENZA_USCITA + CAMPI_USCITA
 SCHEMI_CATALOGO = (COLONNE_ORIGINALI, COLONNE_LEGACY, COLONNE_PRECEDENTI, COLONNE_CON_CARDMARKET,
                   COLONNE_LEGACY_RARITA, COLONNE_CON_EDIZIONE_ESTESA, COLONNE_PRIMA_DELLA_GUIDA,
-                  COLONNE_PRIMA_DELLA_GUIDA + CAMPI_GESTIONE_COPIA, COLONNE_SENZA_GESTIONE, COLONNE)
+                  COLONNE_PRIMA_DELLA_GUIDA + CAMPI_GESTIONE_COPIA, COLONNE_SENZA_GESTIONE,
+                  COLONNE_SENZA_USCITA, COLONNE)
 I_SCATOLA = COLONNE.index("Scatola")
 I_STATO_COPIA = COLONNE.index(STATO_COPIA)
 I_SCATOLA_DESTINAZIONE = COLONNE.index(SCATOLA_DESTINAZIONE)
@@ -103,7 +108,9 @@ def campi_mancanti(riga):
     segnaposto = segnaposto_revisione(riga.get("ID scansione")) if riga.get(ESITO) == DA_RIGUARDARE else {}
     valori = riga.get("Nome carta"), riga.get("Codice set"), riga.get(CODICE_CARTA) or riga.get("Passcode")
     return [campo for campo, valore in zip(CAMPI_RICONOSCIMENTO, valori)
-            if not valore or valore == segnaposto.get(campo)]
+            if (not valore or valore == segnaposto.get(campo))
+            and not (campo == CODICE_CARTA and riga.get(ESITO) == SENZA_PASSCODE
+                     and riga.get("Tipo") in ("Token", "Skill Card"))]
 
 
 def carta_capovolta(riga):
@@ -145,12 +152,16 @@ def riga_catalogo(valori, intestazioni=COLONNE):
         raise ValueError("ID scansione non valido.")
     if len(valori) > len(intestazioni):
         raise ValueError(f"Troppe colonne per la scansione {valori[0]}.")
-    return riga_da_dati(dict(zip(intestazioni, valori)))
+    return riga_da_dati(dict(zip(intestazioni, valori)), integra_uscita=False)
 
 
-def riga_da_dati(dati):
+def riga_da_dati(dati, *, integra_uscita=True):
     identificativo = normalizza_id_scansione(dati.get(PRIME_COLONNE[0], ""))
     codice = codice_carta_testo(dati.get(CODICE_CARTA, dati.get("Passcode")))
+    if integra_uscita:
+        valori = uscita(codice, dati.get("ID YGOPRODeck"), dati.get("Tipo"), dati.get("Set"))
+        if valori != ("", ""):
+            dati = dati | dict(zip(CAMPI_USCITA, valori))
     dati = dati | {CODICE_CARTA: codice,
                    COLONNA_EDIZIONE: dati.get(COLONNA_EDIZIONE, dati.get(TITOLO_ESTESO_EDIZIONE))}
     if VECCHIO_PREZZO in dati:
